@@ -8,7 +8,7 @@ const stripeControl=path.join(temp,'stripe.json'),stripeMarker=path.join(temp,'s
 const hash=v=>crypto.createHash('sha256').update(v).digest('hex');
 let child,base;
 function fixture(){return {
-  adminEmails:['owner@example.test'],users:[{id:1,role:'admin',email:'owner@example.test'},{id:2,email:'sales@example.test'},{id:3,email:'other@example.test'}],
+  adminEmails:['owner@example.test'],users:[{id:1,role:'admin',email:'owner@example.test'},{id:2,email:'sales@example.test',emailVerifiedAt:'2026-09-01T00:00:00Z'},{id:3,email:'other@example.test',emailVerifiedAt:'2026-09-01T00:00:00Z'}],
   sessions:[{userId:1,email:'owner@example.test',tokenHash:hash('owner')},{userId:2,email:'sales@example.test',tokenHash:hash('sales')},{userId:3,email:'other@example.test',tokenHash:hash('other')}],
   adminAccessGrants:[{email:'sales@example.test',active:true,acceptedAt:'2026-09-01',permissions:['crm_dashboard','leads','customers']},{email:'other@example.test',active:true,acceptedAt:'2026-09-01',permissions:['support']}],
   crmLeads:[{id:'L1',name:'Client One',email:'one@example.test',title:'Event one',createdAt:'2026-09-01T12:00:00Z',crm:{status:'new',owner:'sales@example.test'}},{id:'L2',name:'Client Two',email:'two@example.test',title:'Event two',createdAt:'2026-09-01T12:00:00Z',crm:{status:'new',owner:'owner@example.test'}}],
@@ -72,7 +72,7 @@ test('Calendar outages are reported honestly while CRM tasks stay saved',async()
 test('staff reports exclude unassigned customer purchases and support content respects permission',async()=>{
   const report=await request('/reporting',{token:'sales'});assert.equal(report.status,200);
   const summary=await request('/summary',{token:'sales'});assert.equal(summary.data.customers,1);
-  const restricted=await request('/customers/one%40example.test',{token:'sales'});assert.equal(restricted.data.support.length,0);assert.equal(restricted.data.summary.lifetimeSpend,100);assert(!restricted.data.timeline.some(x=>x.type==='support'));
+  const restricted=await request('/customers/one%40example.test',{token:'sales'});assert.equal(restricted.data.support.length,0);assert.equal(restricted.data.summary.lifetimeSpend,0);assert(!restricted.data.timeline.some(x=>x.type==='support'));
   const owner=await request('/customers/one%40example.test');assert.equal(owner.data.support.length,0);
 });
 test('manual interactions appear in client history and do not claim to send an email',async()=>{

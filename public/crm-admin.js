@@ -190,7 +190,7 @@ function renderCustomers(){
   if(state.errors.customers){p.innerHTML=crmNav('customers')+failure('customers');return}
   const rows=state.customers.filter(customerVisible);
   p.innerHTML=`${crmNav('customers')}
-    <div class="crm-head"><div><span>CRM</span><h2>${T('Clients','Customers')}</h2><p>${T('Une vue claire de chaque client, de ses projets et de votre relation.','A clear view of every client, their projects, and your relationship.')}</p></div><div class="crm-head-actions"><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.download('customers')">${T('Exporter CSV','Export CSV')}</button></div></div>
+    <div class="crm-head"><div><span>CRM</span><h2>${T('Clients','Customers')}</h2><p>${T('Une vue claire de chaque client, de ses projets et de votre relation.','A clear view of every client, their projects, and your relationship.')}</p></div><div class="crm-head-actions">${has('crm_export')?`<button class="btn btn-ghost btn-sm" onclick="ARTYCRM.download('customers')">${T('Exporter CSV','Export CSV')}</button>`:''}</div></div>
     <div class="crm-toolbar"><input aria-label="${T('Rechercher un client','Search customers')}" type="search" value="${attr(state.customerQuery)}" placeholder="${T('Rechercher nom, courriel, téléphone ou étiquette…','Search name, email, phone or tag…')}" oninput="ARTYCRM.searchCustomers(this.value)"><select onchange="ARTYCRM.filterCustomers(this.value)"><option value="all">${T('Tous les contacts','All contacts')}</option>${currentUser?.role==='staff'?`<option value="mine" ${state.customerFilter==='mine'?'selected':''}>${T('Mes clients','My clients')}</option>`:''}<option value="accounts" ${state.customerFilter==='accounts'?'selected':''}>${T('Comptes ARTY','ARTY accounts')}</option><option value="leads" ${state.customerFilter==='leads'?'selected':''}>${T('Avec prospect','With leads')}</option><option value="repeat" ${state.customerFilter==='repeat'?'selected':''}>${T('Clients récurrents','Repeat customers')}</option><option value="disabled" ${state.customerFilter==='disabled'?'selected':''}>${T('Comptes désactivés','Disabled accounts')}</option></select></div>
     <div class="crm-layout"><div class="crm-list"><div class="crm-table-head"><span>${T('Client','Customer')}</span><span>${T('Activité','Activity')}</span><span>${T('Valeur','Value')}</span></div>
       ${rows.map(c=>`<button class="crm-customer-row ${c.disabled?'disabled':''}" onclick="ARTYCRM.openCustomer('${encodeKey(c.email)}')"><span><strong>${esc(c.name)}</strong><small>${esc(c.email)}${c.phone?' · '+esc(c.phone):''}</small><i>${c.disabled?T('Compte désactivé','Account disabled'):c.hasAccount?T('Compte ARTY','ARTY account'):T('Contact seulement','Contact only')}</i></span><span><b>${c.orderCount} ${T('commande(s)','order(s)')}</b><small>${c.leadCount} ${T('prospect(s)','lead(s)')} · ${date(c.lastActivity)}</small></span><span><strong>${money(c.lifetimeSpend)}</strong><small>${(c.tags||[]).map(esc).join(' · ')||'—'}</small></span></button>`).join('')||`<div class="crm-empty">${T('Aucun client trouvé.','No customers found.')}</div>`}
@@ -215,12 +215,23 @@ function renderCustomerDetail(){
   <div class="crm-contact-actions"><a class="btn btn-ghost btn-sm" href="mailto:${attr(c.email)}">${T('Écrire','Email')}</a>${c.phone?`<a class="btn btn-ghost btn-sm" href="tel:${attr(c.phone)}">${T('Appeler','Call')}</a>`:''}</div>
   ${has('leads')?`<section class="crm-detail-section"><h4>${T('Projets et suivis','Projects & follow-ups')}</h4>${(d.leads||[]).map(l=>`<button class="crm-linked-project" onclick="ARTYCRM.openLeadByKey('${l.kind}','${encodeKey(l.id)}')"><span><strong>${esc(l.title)}</strong><small>${statusLabel(l.status)}${l.nextFollowUp?' · '+scheduleDate(l.nextFollowUp):''}</small></span><span aria-hidden="true">↗</span></button>`).join('')||`<p class="crm-muted">${T('Aucun projet de vente lié.','No linked sales projects.')}</p>`}</section>`:''}
   ${(d.support||[]).length&&has('support')?`<section class="crm-detail-section"><h4>${T('Demandes d’assistance','Support requests')}</h4>${d.support.map(t=>`<button class="crm-linked-project" onclick="ARTYCRM.openSupport('${encodeKey(t.id)}')"><span><strong>${esc(t.subject)}</strong><small>${esc(t.id)} · ${esc(t.status)}</small></span><span aria-hidden="true">↗</span></button>`).join('')}</section>`:''}
-      <section class="crm-detail-section"><div class="crm-form-block"><label>${T('Étiquettes internes','Internal tags')}</label><input id="crmCustomerTags" value="${attr((c.tags||[]).join(', '))}" placeholder="VIP, Corporate, Repeat"><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.saveCustomerTags()">${T('Sauvegarder','Save')}</button></div><div class="crm-form-block"><label>${T('Ajouter une note','Add note')}</label><textarea id="crmCustomerNote" rows="2" placeholder="${T('Préférences, contexte, prochain échange…','Preferences, context, next conversation…')}"></textarea><button class="btn btn-orange btn-sm" onclick="ARTYCRM.addCustomerNote()">${T('Ajouter','Add')}</button></div></section>
+
+   ${d.canAssign?`<section class="crm-detail-section"><div class="crm-form-block"><label for="crmCustomerOwner">${T('Responsable du dossier','Customer owner')}</label><select id="crmCustomerOwner">${ownerOptions(d.assignedOwner||'')}</select><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.saveCustomerOwner()">${T('Attribuer','Assign')}</button></div></section>`:''}
+   ${d.canEdit?`<section class="crm-detail-section"><div class="crm-form-block"><label for="crmCustomerTags">${T('Étiquettes internes','Internal tags')}</label><input id="crmCustomerTags" value="${attr((c.tags||[]).join(', '))}"><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.saveCustomerTags()">${T('Sauvegarder','Save')}</button></div><div class="crm-form-block"><label for="crmCustomerNote">${T('Ajouter une note','Add note')}</label><textarea id="crmCustomerNote" rows="2"></textarea><button class="btn btn-orange btn-sm" onclick="ARTYCRM.addCustomerNote()">${T('Ajouter','Add')}</button></div></section>`:''}
 
   <section class="crm-detail-section"><div class="crm-subhead"><h4>${T('L’histoire de votre relation','Your relationship history')}</h4><small>${all.length}</small></div><div class="crm-preset-row">${[['all',T('Tout','All')],['conversations',T('Échanges','Conversations')],['purchases',T('Achats','Purchases')]].map(([k,v])=>`<button aria-pressed="${filter===k}" class="${filter===k?'active':''}" onclick="ARTYCRM.activityFilter('${k}')">${v}</button>`).join('')}</div><div class="crm-client-timeline">${entries.map(timelineEntry).join('')||`<p class="crm-muted">${T('Aucune activité dans cette vue.','No activity in this view.')}</p>`}</div></section>
   <details class="crm-account-details"><summary>${T('Préférences et compte','Preferences & account')}</summary>    <section class="crm-detail-section"><div class="crm-subhead"><h4>${T('Préférences','Preferences')}</h4></div><div class="crm-preference-grid"><div><span>${T('Langue préférée','Preferred language')}</span><strong>${p.preferredLanguage==='en'?'English':p.preferredLanguage==='fr'?'Français':'—'}</strong></div><div><span>${T('Marketing','Marketing')}</span><strong>${p.marketingConsent?T('Consentement actif','Consented'):T('Non inscrit','Not subscribed')}</strong><small>${p.marketingConsentAt?dateTime(p.marketingConsentAt):''}</small></div></div><p class="crm-legal-note">${T('Le consentement marketing est contrôlé par le client depuis son compte.','Marketing consent is controlled by the customer from their account.')}</p></section>
-     ${a?`<section class="crm-detail-section"><div class="crm-subhead"><h4>${T('Gestion du compte','Account management')}</h4><small>${T('Dernière connexion','Last login')}: ${dateTime(a.lastLoginAt)}</small></div><div class="crm-account-form"><label>${T('Nom','Name')}<input id="crmAccountName" value="${attr(a.name||'')}"></label><label>${T('Téléphone','Phone')}<input id="crmAccountPhone" value="${attr(a.phone||'')}"></label></div><div class="crm-inline-actions"><button class="btn btn-orange btn-sm" onclick="ARTYCRM.saveAccount()">${T('Enregistrer','Save')}</button>${has('account_management')?`<button class="btn btn-ghost btn-sm" onclick="ARTYCRM.sendPasswordReset()">${T('Envoyer réinitialisation','Send password reset')}</button><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.resendWelcome()">${T('Renvoyer bienvenue','Resend welcome')}</button><button class="btn ${a.accountDisabledAt?'btn-teal':'btn-ghost'} btn-sm" onclick="ARTYCRM.toggleAccount(${a.accountDisabledAt?'false':'true'})">${a.accountDisabledAt?T('Réactiver','Reactivate'):T('Désactiver','Disable')}</button>`:''}</div></section>`:''}
+     ${a&&d.canManageAccount?`<section class="crm-detail-section"><div class="crm-subhead"><h4>${T('Gestion du compte','Account management')}</h4><small>${T('Dernière connexion','Last login')}: ${dateTime(a.lastLoginAt)}</small></div><div class="crm-account-form"><label>${T('Nom','Name')}<input id="crmAccountName" value="${attr(a.name||'')}"></label><label>${T('Téléphone','Phone')}<input id="crmAccountPhone" value="${attr(a.phone||'')}"></label></div><div class="crm-inline-actions"><button class="btn btn-orange btn-sm" onclick="ARTYCRM.saveAccount()">${T('Enregistrer','Save')}</button>${has('account_management')?`<button class="btn btn-ghost btn-sm" onclick="ARTYCRM.sendPasswordReset()">${T('Envoyer réinitialisation','Send password reset')}</button><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.resendWelcome()">${T('Renvoyer bienvenue','Resend welcome')}</button><button class="btn ${a.accountDisabledAt?'btn-teal':'btn-ghost'} btn-sm" onclick="ARTYCRM.toggleAccount(${a.accountDisabledAt?'false':'true'})">${a.accountDisabledAt?T('Réactiver','Reactivate'):T('Désactiver','Disable')}</button>`:''}</div></section>`:''}
 </details>`;
+}
+
+async function saveCustomerOwner(){
+  if(!state.customer?.canAssign)return;
+  const email=state.customer.summary.email,owner=document.getElementById('crmCustomerOwner')?.value;
+  try{
+    await api('/api/admin/crm/customers/'+encodeKey(email)+'/assignment',{method:'PUT',body:JSON.stringify({owner})});
+    await refreshCustomer();showToast(T('Attribution enregistrée','Assignment saved'),'success');
+  }catch(e){showToast(e.message,'error')}
 }
 
 async function saveAccount(){
@@ -276,14 +287,14 @@ function renderLeads(){
   if(state.errors.leads){p.innerHTML=crmNav('leads')+failure('leads');return}
   const leads=state.leadPreset==='archived'?[]:filteredLeads();
   const archive=state.leadPreset==='archived';
-  p.innerHTML=`${crmNav('leads')}<div class="crm-head"><div><span>CRM</span><h2>${T('Des échanges aux projets.','From conversations to projects.')}</h2><p>${T('Retrouvez chaque opportunité et sa prochaine action.','Find every opportunity and its next action.')}</p></div><div class="crm-head-actions"><button class="btn btn-ghost" onclick="ARTYCRM.download('leads')">${T('Exporter','Export')}</button><button class="crm-primary" onclick="ARTYCRM.newLead()">+ ${T('Nouveau prospect','New lead')}</button></div></div>
+  p.innerHTML=`${crmNav('leads')}<div class="crm-head"><div><span>CRM</span><h2>${T('Des échanges aux projets.','From conversations to projects.')}</h2><p>${T('Retrouvez chaque opportunité et sa prochaine action.','Find every opportunity and its next action.')}</p></div><div class="crm-head-actions">${has('crm_export')?`<button class="btn btn-ghost" onclick="ARTYCRM.download('leads')">${T('Exporter','Export')}</button>`:''}<button class="crm-primary" onclick="ARTYCRM.newLead()">+ ${T('Nouveau prospect','New lead')}</button></div></div>
   <div class="crm-preset-row" role="group" aria-label="${T('Vues rapides','Quick views')}">${[['open',T('En cours','Open')],['mine',T('Mes prospects','My leads')],['no_next',T('Sans suivi','No next action')],['closed',T('Terminés','Closed')],['all',T('Tous','All')],['archived',T('Retirés du CRM','Removed from CRM')]].map(([k,v])=>`<button aria-pressed="${state.leadPreset===k}" class="${state.leadPreset===k?'active':''}" onclick="ARTYCRM.leadPreset('${k}')">${v}</button>`).join('')}<div class="crm-view-toggle"><button aria-pressed="${state.leadView==='list'}" onclick="ARTYCRM.leadView('list')">${T('Liste','List')}</button><button aria-pressed="${state.leadView==='board'}" onclick="ARTYCRM.leadView('board')">${T('Tableau','Board')}</button></div></div>
   <div class="crm-toolbar"><input aria-label="${T('Rechercher un prospect','Search leads')}" type="search" value="${attr(state.leadQuery)}" placeholder="${T('Rechercher nom, courriel, sujet…','Search name, email, subject…')}" oninput="ARTYCRM.searchLeads(this.value)"><select aria-label="${T('Responsable','Owner')}" onchange="ARTYCRM.filterOwner(this.value)"><option value="all">${T('Toute l’équipe','All team')}</option>${state.team.map(t=>`<option value="${attr(t.email)}" ${state.leadOwner===t.email?'selected':''}>${esc(t.name)}</option>`).join('')}</select><select aria-label="${T('Étape','Stage')}" onchange="ARTYCRM.filterStatus(this.value)"><option value="all">${T('Toutes les étapes','All stages')}</option>${statusOrder.map(k=>`<option value="${k}" ${state.leadStatus===k?'selected':''}>${statusLabel(k)}</option>`).join('')}</select><span class="crm-result-count">${leads.length} ${T('résultat(s)','result(s)')}</span></div>
   ${archive?`<div class="crm-opportunity-list">${state.hiddenLeads.map(l=>`<div class="crm-opportunity"><span><strong>${esc(l.name||l.email)}</strong><small>${esc(l.title||'')}</small><small>${esc(l.kind==='event'?T('Demande événement','Event inquiry'):T('Prospect manuel','Manual lead'))}</small></span><span></span><span><small>${l.hiddenAt?date(l.hiddenAt):''}</small></span><button class="btn btn-ghost btn-sm" type="button" onclick="ARTYCRM.restoreLead('${attr(l.kind)}','${attr(encodeKey(l.id))}')">${T('Restaurer','Restore')}</button></div>`).join('')||`<div class="crm-empty">${T('Aucun prospect retiré.','No archived leads.')}</div>`}</div>`:
   state.leadView==='board'?`<div class="crm-kanban">${statusOrder.filter(k=>state.leadPreset!=='open'||!['won','refunded','lost'].includes(k)).map(k=>`<section class="crm-kanban-col" data-stage="${k}" ondragover="event.preventDefault()" ondrop="ARTYCRM.dropStage(event,'${k}')"><header><span class="crm-stage-dot ${k}"></span><strong>${statusLabel(k)}</strong><b>${leads.filter(l=>l.status===k).length}</b></header><div class="crm-kanban-list">${leads.filter(l=>l.status===k).map(leadCard).join('')||`<div class="crm-drop-empty">${T('Aucun prospect','No leads')}</div>`}</div></section>`).join('')}</div>`:`<div class="crm-opportunity-list"><div class="crm-opportunity-heading"><span>${T('Client / projet','Client / project')}</span><span>${T('Étape','Stage')}</span><span>${T('Prochain suivi','Next action')}</span><span>${T('Valeur','Value')}</span></div>${leads.map(l=>`<button class="crm-opportunity" onclick="ARTYCRM.openLeadActions('${l.kind}','${encodeKey(l.id)}')"><span><strong>${esc(l.name||l.email)}</strong><small>${esc(l.title||'')}</small><small>${esc(l.owner||T('Non assigné','Unassigned'))}</small></span><span><b class="crm-pill ${l.status}">${statusLabel(l.status)}</b></span><span><small>${l.nextFollowUp?scheduleDate(l.nextFollowUp):T('À planifier','Not scheduled')}</small><small>${l.nextFollowUp?taskType(l.followUpType):''}</small></span><strong>${leadPrimaryValue(l)}</strong></button>`).join('')||`<div class="crm-empty">${T('Aucun prospect dans cette vue.','No leads in this view.')}</div>`}</div>`}`;
 }
 
-function ownerOptions(selected=''){return `<option value="">${T('Non assigné','Unassigned')}</option>${state.team.map(t=>`<option value="${attr(t.email)}" ${selected===t.email?'selected':''}>${esc(t.name)}${t.role==='admin'?' · '+T('Admin','Admin'):''}</option>`).join('')}`}
+function ownerOptions(selected=''){return `${currentUser?.role==='admin'?`<option value="">${T('Non assigné','Unassigned')}</option>`:''}${state.team.map(t=>`<option value="${attr(t.email)}" ${selected===t.email?'selected':''}>${esc(t.name)}${t.role==='admin'?' · '+T('Admin','Admin'):''}</option>`).join('')}`}
 function modalLead(kind,idEncoded){
   const id=decodeURIComponent(idEncoded);
   return state.leads.find(l=>l.kind===kind&&String(l.id)===String(id))||null;
@@ -297,11 +308,6 @@ function openLeadActions(kind,idEncoded){
 }
 function leadPrimaryValue(l){return money(['won','refunded'].includes(l.status)?Number(l.finalValue||0):Number(l.value||l.expectedValue||0))}
 function leadPaymentLabel(l){if(l.quoteRefundStatus==='refunded'||l.quotePaymentStatus==='refunded')return T('Remboursé','Refunded');if(l.quoteRefundStatus==='partial_refund')return T('Partiellement remboursé','Partially refunded');if(l.quoteRefundStatus==='refund_pending'||l.quotePaymentStatus==='refund_pending')return T('Remboursement en cours','Refund in progress');if(l.quotePaymentStatus==='paid')return T('Payé','Paid');return l.quotePaymentStatus||'—'}
-function canDeleteManualLead(l){
-  if(!l||l.kind!=='manual')return false;
-  if(currentUser?.role==='admin')return true;
-  return currentUser?.role==='staff'&&String(l.createdBy||'').trim().toLowerCase()===String(currentUser?.email||'').trim().toLowerCase();
-}
 function renderLeadActions(){
   const host=document.getElementById('crmLeadEditorBody'),l=state.editingLead;if(!host||!l)return;
   const terminal=['won','refunded','lost'].includes(l.status);
@@ -325,7 +331,7 @@ function renderLeadActions(){
       ${!terminal?`<button class="crm-action-tile danger" onclick="ARTYCRM.renderLostAction()"><span>×</span><strong>${T('Marquer perdu','Mark lost')}</strong><small>${T('Enregistrer la raison','Record the reason')}</small></button>`:''}
       <button class="crm-action-tile secondary" onclick="ARTYCRM.renderLeadEditor()"><span>⋯</span><strong>${T('Modifier les détails','Edit details')}</strong><small>${T('Champs avancés du prospect','Advanced lead fields')}</small></button>
       ${['event','manual'].includes(l.kind)&&has('leads')?`<button class="crm-action-tile danger" onclick="ARTYCRM.archiveLead()"><span>−</span><strong>${T('Retirer du CRM','Remove from CRM')}</strong><small>${T('Garder les données et le service client','Keep original records')}</small></button>`:''}
-      ${canDeleteManualLead(l)?`<button class="crm-action-tile danger" onclick="ARTYCRM.deleteManualLead()"><span>⌫</span><strong>${T('Supprimer le prospect','Delete lead')}</strong><small>${T('Supprimer définitivement','Delete permanently')}</small></button>`:''}
+
     </div>
     ${l.kind==='event'&&l.paymentLinkUrl?`<div class="crm-secure-link"><div><strong>${T('Lien de devis sécurisé','Secure quote link')}</strong><small>${(l.quoteEmailStatus==='sent'?T('Courriel du devis envoyé.','Quote email sent.'):T('Vérifiez l’envoi du devis avant de relancer.','Check quote delivery before following up.'))}</small></div><button class="btn btn-ghost btn-sm" onclick="ARTYCRM.openSecureQuote()">${T('Ouvrir','Open')}</button></div>`:''}
     ${taskPanel(l)}<div class="crm-action-footer"><button class="btn btn-ghost" onclick="ARTYCRM.closeLeadEditor()">${T('Fermer','Close')}</button></div>
@@ -506,7 +512,7 @@ function renderLeadEditor(){
       <label>${T('Téléphone','Phone')}<input id="leadPhone" value="${attr(l.phone||'')}" ${manual?'':'disabled'}></label>
       <label>${T('Sujet / occasion','Title / occasion')}<input id="leadTitle" value="${attr(l.title||'')}" ${manual?'':'disabled'}></label>
       <label>${T('Étape','Stage')}<select id="leadStatus">${statusOrder.map(s=>`<option value="${s}" ${l.status===s?'selected':''}>${esc(statusLabel(s))}</option>`).join('')}</select></label>
-      <label>${T('Responsable','Owner')}<select id="leadOwner">${ownerOptions(l.owner||'')}</select></label>
+      <label>${T('Responsable','Owner')}<select id="leadOwner" ${has('crm_manager')?'':'disabled'}>${ownerOptions(l.owner||currentUser?.email||'')}</select></label>
       <label>${T('Valeur estimée','Expected value')}<input id="leadValue" type="number" min="0" step="0.01" value="${Number(l.expectedValue||l.value||0)}" ${manual?'':'disabled'}></label>
       <label>${T('Valeur finale','Final value')}<input id="leadFinalValue" type="number" min="0" step="0.01" value="${Number(l.finalValue||0)}"></label>
       <label>${T('Prochain suivi','Next follow-up')}<input id="leadFollow" type="datetime-local" value="${attr((l.nextFollowUp||'').slice(0,16))}"></label>
@@ -540,24 +546,13 @@ async function restoreLead(kind,idEncoded){
     renderLeads();showToast(T('Prospect restauré.','Lead restored.'),'success');
   }catch(e){showToast(e.message,'error')}
 }
-async function deleteManualLead(){
-  const l=state.editingLead;if(!canDeleteManualLead(l))return;
-  if(!confirm(T('Supprimer définitivement ce prospect? Cette action est irréversible.','Delete this lead permanently? This cannot be undone.')))return;
-  try{
-    await api('/api/admin/crm/leads/manual/'+encodeKey(l.id),{method:'DELETE'});
-    closeLeadEditor();
-    await Promise.all([loadLeads(),loadOverview(),loadCustomers()]);
-    renderLeads();
-    showToast(T('Prospect supprimé','Lead deleted'),'success');
-  }catch(e){showToast(e.message,'error')}
-}
 
 async function saveLeadEditor(){
   const l=state.editingLead;if(!l)return;const isNew=!l.id,manual=isNew||l.kind==='manual';
   const body={
     expectedRevision:l.revision,
     status:document.getElementById('leadStatus')?.value||'new',
-    owner:document.getElementById('leadOwner')?.value||'',
+    owner:has('crm_manager')?document.getElementById('leadOwner')?.value:undefined,
     nextFollowUp:document.getElementById('leadFollow')?.value||'',
     followUpType:document.getElementById('leadFollowType')?.value||'call',
     followUpDuration:Number(document.getElementById('leadFollowDuration')?.value)||30,
@@ -653,14 +648,14 @@ try{state.leadView=localStorage.getItem('arty-crm-view-mode')==='board'?'board':
 document.addEventListener('keydown',e=>{const m=document.getElementById('crmLeadModal');if(!m||m.hidden)return;if(e.key==='Escape'){e.preventDefault();closeLeadEditor()}if(e.key==='Tab'){const nodes=[...m.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary')].filter(n=>n.getAttribute('tabindex')!=='-1'&&!n.closest('[hidden]'));if(!nodes.length)return;const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}});
 
 window.ARTYCRM={
-  archiveLead,restoreLead,openTask,taskForm,newTaskForm,renderActivityForm,saveActivity:()=>guarded(saveActivity),retryCalendar:()=>guarded(retryCalendar),openClientFromLead,openSupport,
+  saveCustomerOwner,archiveLead,restoreLead,openTask,taskForm,newTaskForm,renderActivityForm,saveActivity:()=>guarded(saveActivity),retryCalendar:()=>guarded(retryCalendar),openClientFromLead,openSupport,
   activityFilter:q=>{state.activityFilter=q;renderCustomerDetail()},
   dayQueue:q=>{state.dayQueue=q;renderOverview()},dayOwner:q=>{state.dayOwner=q;renderOverview()},leadPreset:q=>{state.leadPreset=q;saveView('preset',q);renderLeads()},leadView:q=>{state.leadView=q;saveView('mode',q);renderLeads()},
   install,loadAll,renderOverview,renderCustomers,renderLeads,openCustomer,section,connectGoogleCalendar,disconnectGoogleCalendar,previewQuoteAction,
   searchCustomers:q=>{state.customerQuery=q;preserveSearch(renderCustomers)},filterCustomers:v=>{state.customerFilter=v;renderCustomers()},
   searchLeads:q=>{state.leadQuery=q;preserveSearch(renderLeads)},filterOwner:v=>{state.leadOwner=v;renderLeads()},filterStatus:v=>{state.leadStatus=v;renderLeads()},
   saveCustomerTags,addCustomerNote,saveAccount,toggleAccount,sendPasswordReset,resendWelcome,
-  newLead,openLeadActions,openLeadEditor,renderLeadEditor,renderLeadActions,renderFollowUpAction,saveFollowUpAction:()=>guarded(saveFollowUpAction),cancelTask:()=>guarded(cancelTask),renderQuoteAction,sendQuoteAction,renderLostAction,saveLostAction,refundEventLead,quickLeadStatus,emailLead,callLead,openLeadCalendar,openSecureQuote,closeLeadEditor,saveLeadEditor,deleteManualLead,dragStart,dropStage,openLeadByKey,download
+  newLead,openLeadActions,openLeadEditor,renderLeadEditor,renderLeadActions,renderFollowUpAction,saveFollowUpAction:()=>guarded(saveFollowUpAction),cancelTask:()=>guarded(cancelTask),renderQuoteAction,sendQuoteAction,renderLostAction,saveLostAction,refundEventLead,quickLeadStatus,emailLead,callLead,openLeadCalendar,openSecureQuote,closeLeadEditor,saveLeadEditor,dragStart,dropStage,openLeadByKey,download
 };
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();
 })();

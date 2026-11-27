@@ -1,7 +1,5 @@
 'use strict';
 
-const fs=require('fs');
-const path=require('path');
 const crypto=require('crypto');
 const commerceCore=require('./commerce-core');
 const marketingCore=require('./marketing-core');
@@ -10,6 +8,8 @@ const crmCore=require('./crm-core');
 const googleCalendar=require('./google-calendar');
 const crmWorkflow=require('./crm-workflow');
 const crmCalendar=require('./crm-calendar-sync');
+const access=require('./crm-access');
+const audit=require('./crm-audit');
 
 const DEFAULT_STUDIO_CONFIG={
   version:1,
@@ -19,74 +19,57 @@ const DEFAULT_STUDIO_CONFIG={
   ]
 };
 
-function resolveDbPath(){
-  if(process.env.ARTY_DB_PATH)return path.resolve(process.env.ARTY_DB_PATH);
-  const dataDir=process.env.ARTY_DATA_DIR||process.env.DATA_DIR||process.env.RENDER_DISK_PATH||(process.env.RENDER&&fs.existsSync('/var/data')?'/var/data':path.join(__dirname,'data'));
-  return path.resolve(dataDir,'db.json');
-}
-function readDb(){const file=resolveDbPath();if(!fs.existsSync(file))return {};return JSON.parse(fs.readFileSync(file,'utf8'))}
-function writeDb(db){const file=resolveDbPath(),dir=path.dirname(file);if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true});const tmp=`${file}.${process.pid}.${Date.now()}.ext.tmp`;if(fs.existsSync(file))fs.copyFileSync(file,file+'.bak');fs.writeFileSync(tmp,JSON.stringify(db,null,2));fs.renameSync(tmp,file)}
-function hashToken(token){return crypto.createHash('sha256').update(String(token||'')).digest('hex')}
-function extensionGrant(db,email){const normalized=String(email||'').trim().toLowerCase();return(db.adminAccessGrants||[]).find(grant=>grant.active!==false&&String(grant.email||'').trim().toLowerCase()===normalized&&(grant.emailVerifiedAt||grant.acceptedAt))||null}
-function extensionPermission(req){
-  const route=String(req.originalUrl||req.url||'').split('?')[0];
-  if(route.includes('/admin/crm/customers')||route.includes('/admin/crm/export/customers'))return'customers';
-  if(route.includes('/admin/crm/leads')||route.includes('/admin/crm/hidden-leads')||route.includes('/admin/crm/team')||route.includes('/admin/crm/export/leads'))return'leads';
-  if(route.includes('/admin/crm')||route.includes('/admin/crm/export'))return'crm_dashboard';
-  if(route.includes('/marketing-config')||route.includes('/marketing-insights'))return'marketing';
-  if(route.includes('/commerce-config'))return'settings';
-  if(route.includes('/studio-config'))return'products';
-  return'';
-}
-function adminOnly(req,res,next){
-  const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
-  if(!token)return res.status(401).json({error:'Non authentifié'});
-  const db=readDb(),hash=hashToken(token),session=(db.sessions||[]).find(item=>item.tokenHash===hash&&(!item.expiresAt||new Date(item.expiresAt).getTime()>Date.now()));
-  if(!session)return res.status(401).json({error:'Non authentifié'});
-  const user=(db.users||[]).find(item=>item.id===session.userId)||{},email=String(user.email||session.email||'').trim().toLowerCase();
-  const fullAdmin=user.role==='admin'||(db.adminEmails||[]).map(value=>String(value).toLowerCase()).includes(email);
-  if(fullAdmin){req.extensionSession={...session,role:'admin',email};return next()}
-  const grant=extensionGrant(db,email),permission=extensionPermission(req);
-  if(!grant||!permission||!(grant.permissions||[]).includes(permission))return res.status(403).json({error:'Permission insuffisante'});
-  req.extensionSession={...session,role:'staff',email,permissions:grant.permissions||[]};next();
-}
 function text(value,max=160){return String(value??'').replace(/\s+/g,' ').trim().slice(0,max)}
 function crmError(req,fr,en){return requestLanguage(req)==='en'?en:fr}
-function csvCell(value){const raw=String(value??'');const s=/^[=+@\-\t\r]/.test(raw)?"'"+raw:raw;return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
+function csvCell(value){const raw=String(value??'');const s=/^(?:[\t\r\n]|\s*[=+@-])/.test(raw)?"'"+raw:raw;return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
 function csv(rows,columns){return [columns.map(c=>csvCell(c.label)).join(','),...rows.map(row=>columns.map(c=>csvCell(typeof c.value==='function'?c.value(row):row[c.value])).join(','))].join('\r\n')}
-function crmSessionEmail(req){return String(req.extensionSession?.email||'').trim().toLowerCase()}
-function crmStaffScoped(req){return req.extensionSession?.role==='staff'&&!(req.extensionSession?.permissions||[]).includes('crm_manager')}
+function crmSessionEmail(req){return access.emailKey(req.session?.email)}
+
 function crmLeadRows(db,req){
-  const rows=crmCore.buildLeads(db);
-  if(!crmStaffScoped(req))return rows;
-  const email=crmSessionEmail(req);
-  return rows.filter(lead=>String(lead.owner||'').trim().toLowerCase()===email);
+  const scope=access.forActor(db,req.session);
+  return crmCore.buildLeads(db).filter(lead=>scope.owns(lead));
 }
+
 function crmCustomerRows(db,req){
-  const rows=crmCore.buildCustomerIndex(db);
-  if(!crmStaffScoped(req))return rows;
-  const email=crmSessionEmail(req);
-  return rows.filter(customer=>(customer.owners||[]).map(x=>String(x||'').trim().toLowerCase()).includes(email));
+  return crmCore.buildCustomerIndex(crmScopedDb(db,req));
 }
+
 function crmScopedDb(db,req){
-  if(!crmStaffScoped(req))return db;
-  const email=crmSessionEmail(req),owned=item=>String(item?.crm?.owner||'').trim().toLowerCase()===email;
-  const keys=new Set(crmCustomerRows(db,req).map(c=>c.email));
-  const users=(db.users||[]).filter(u=>keys.has(crmCore.emailKey(u.email))),ids=new Set(users.map(u=>String(u.id)));
-  return{...db,users,orders:(db.orders||[]).filter(o=>keys.has(crmCore.emailKey(o.customer?.email||o.guestEmail))||ids.has(String(o.userId))),bookings:(db.bookings||[]).filter(b=>keys.has(crmCore.emailKey(b.email||b.customer?.email))),crmCustomers:Object.fromEntries(Object.entries(db.crmCustomers||{}).filter(([key])=>keys.has(key))),supportRequests:(db.supportRequests||[]).filter(t=>keys.has(crmCore.emailKey(t.customer?.email))),eventRequests:(db.eventRequests||[]).filter(owned),contactRequests:(db.contactRequests||[]).filter(owned),crmLeads:(db.crmLeads||[]).filter(owned)};
+  const actor=req.session,scope=access.forActor(db,actor);
+  if(scope.all)return db;
+  const assignments=access.has(actor,'customers')?access.customerAssignments(db,scope):{};
+  const users=(db.users||[]).filter(user=>{
+    const accountId=assignments[access.emailKey(user.email)]?.accountUserId;
+    return accountId!=null&&String(accountId)===String(user.id);
+  });
+  const userIds=new Set(users.map(user=>String(user.id)));
+  const history=access.has(actor,'crm_customer_history');
+  const canReadPurchase=(item,email)=>history&&(item.userId!=null&&item.userId!==''?userIds.has(String(item.userId)):Object.hasOwn(assignments,access.emailKey(email)));
+  const owned=item=>access.has(actor,'leads')&&scope.owns(item.crm||{});
+  return {
+    ...db,
+    users:history||access.has(actor,'account_management')?users:[],
+    orders:(db.orders||[]).filter(order=>canReadPurchase(order,order.customer?.email||order.guestEmail)),
+    bookings:(db.bookings||[]).filter(booking=>canReadPurchase(booking,booking.email||booking.customer?.email)),
+    crmCustomerAssignments:assignments,
+    crmCustomers:Object.fromEntries(Object.entries(db.crmCustomers||{}).filter(([key])=>Object.hasOwn(assignments,key))),
+    supportRequests:[],
+    contactRequests:[],
+    eventRequests:(db.eventRequests||[]).filter(owned),
+    crmLeads:(db.crmLeads||[]).filter(owned),
+  };
 }
-function crmCanAccessCustomer(db,email,req){
-  if(!crmStaffScoped(req))return true;
-  const key=String(email||'').trim().toLowerCase();
-  return crmCustomerRows(db,req).some(customer=>String(customer.email||'').trim().toLowerCase()===key);
+
+function crmCanEditCustomer(db,email,req){
+  const scope=access.forActor(db,req.session);
+  return scope.all||Object.hasOwn(access.customerAssignments(db,scope),access.emailKey(email));
 }
+
 function crmCanAccessLead(db,kind,id,req){
-  // Admin privileges do not turn an unrelated support ticket into a sales lead.
   const lead=crmCore.buildLeads(db).find(item=>item.kind===kind&&String(item.id)===String(id));
-  if(!lead)return false;
-  if(!crmStaffScoped(req))return true;
-  return crmLeadRows(db,req).some(item=>item.key===lead.key);
+  return Boolean(lead&&access.forActor(db,req.session).owns(lead));
 }
+
 function crmRawLeadItem(db,kind,id){
   const collection=kind==='event'?(db.eventRequests||[]):kind==='contact'?(db.contactRequests||[]):kind==='manual'?(db.crmLeads||[]):[];
   return collection.find(item=>String(item.id)===String(id))||null;
@@ -94,7 +77,6 @@ function crmRawLeadItem(db,kind,id){
 function googleCalendarIntegration(db){
   return db.crmIntegrations?.googleCalendar||{};
 }
-function syncCrmCalendar(lead){return crmCalendar.sync({kind:lead.kind,id:lead.id,read:readDb,write:writeDb})}
 function crmFailure(req,res,error){return res.status(error.status||500).json({error:requestLanguage(req)==='fr'?(error.fr||'Impossible d’enregistrer la modification'):(error.status?error.message:'Could not save the change')})}
 
 function num(value,fallback=0,min=0,max=100000){const n=Number(value);return Number.isFinite(n)?Math.min(max,Math.max(min,n)):fallback}
@@ -104,15 +86,68 @@ function normalizeOptions(raw){return(Array.isArray(raw)?raw:[]).slice(0,30).map
 function normalizePrintArea(raw={}){const x=num(raw.x,20,0,95),y=num(raw.y,20,0,95),w=num(raw.w,60,5,100-x),h=num(raw.h,60,5,100-y);return{x,y,w,h}}
 function normalizeStudioProduct(raw={},index=0){const type=['canvas','bag','template'].includes(raw.type)?raw.type:'template',id=slug(raw.id||raw.nameFr||raw.nameEn,`product-${index+1}`),basePrice=num(raw.basePrice,type==='bag'?34.99:49.99,0,100000);return{id,type,active:raw.active!==false,nameFr:text(raw.nameFr||raw.name||id,100),nameEn:text(raw.nameEn||raw.nameFr||raw.name||id,100),descriptionFr:text(raw.descriptionFr||raw.description||'',260),descriptionEn:text(raw.descriptionEn||raw.descriptionFr||raw.description||'',260),templateImage:text(raw.templateImage||'',500),basePrice,extraImagePrice:num(raw.extraImagePrice,0,0,10000),sizes:normalizeSizes(raw.sizes,basePrice),options:normalizeOptions(raw.options),printArea:normalizePrintArea(raw.printArea)}}
 function normalizeStudioConfig(raw){const source=raw&&typeof raw==='object'?raw:DEFAULT_STUDIO_CONFIG;let products=(Array.isArray(source.products)?source.products:[]).slice(0,40).map(normalizeStudioProduct);if(!products.length)products=DEFAULT_STUDIO_CONFIG.products.map(normalizeStudioProduct);const ids=new Set();products=products.map((product,index)=>{let id=product.id;if(ids.has(id))id=`${id}-${index+1}`;ids.add(id);return{...product,id}});return{version:1,products}}
-function getStudioConfig(){const db=readDb();return normalizeStudioConfig(db.studioConfig||DEFAULT_STUDIO_CONFIG)}
-function getCommerceConfig(){const db=readDb();return commerceCore.normalizeCommerceConfig(db.commerceConfig||commerceCore.DEFAULT_COMMERCE_CONFIG)}
-function getMarketingConfig(){const db=readDb();return marketingCore.normalizeMarketingConfig(db.marketingConfig||marketingCore.DEFAULT_MARKETING_CONFIG)}
-
 function escapeHtml(value){return String(value??'').replace(/[&<>\"]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[char]))}
-function requestLanguage(req){return String(req.query?.lang||req.headers['accept-language']||'fr').toLowerCase().startsWith('en')?'en':'fr'}
+function requestLanguage(req){return req.locale==='en'?'en':'fr'}
 
-function installExtensionRoutes(app){
-  if(app.__artyExtensionsInstalled)return;app.__artyExtensionsInstalled=true;
+function installExtensionRoutes(app,{readDb,writeDb,adminOnly,resolveSession,hashToken}){
+  const getStudioConfig=()=>normalizeStudioConfig(readDb().studioConfig||DEFAULT_STUDIO_CONFIG);
+  const getCommerceConfig=()=>commerceCore.normalizeCommerceConfig(readDb().commerceConfig||commerceCore.DEFAULT_COMMERCE_CONFIG);
+  const getMarketingConfig=()=>marketingCore.normalizeMarketingConfig(readDb().marketingConfig||marketingCore.DEFAULT_MARKETING_CONFIG);
+
+  function currentActor(db,req){
+    return resolveSession(db,(db.sessions||[]).find(session=>session.tokenHash===req.session.tokenHash));
+  }
+
+  function syncCrmCalendar(lead,req){
+    return crmCalendar.sync({
+      kind:lead.kind,id:lead.id,read:readDb,write:writeDb,
+      authorize(db,current){
+        const actor=currentActor(db,req);
+        return access.has(actor,'leads')&&access.forActor(db,actor).owns(current);
+      }
+    });
+  }
+
+  function currentLead(req,kind,id){
+    const db=readDb(),actor=currentActor(db,req);
+    if(!access.has(actor,'leads'))return null;
+    const lead=crmCore.buildLeads(db).find(lead=>lead.kind===kind&&String(lead.id)===String(id));
+    return lead&&access.forActor(db,actor).owns(lead)?lead:null;
+  }
+
+  function assignmentPatch(db,req,existing){
+    const actor=req.session,scope=access.forActor(db,actor),requested=req.body?.owner;
+    if(!scope.canAssign){
+      const owner=existing?.owner||crmSessionEmail(req);
+      if(requested!==undefined&&requested!==''&&access.emailKey(requested)!==access.emailKey(owner)){
+        const error=new Error('You cannot reassign this lead');
+        error.fr='Vous ne pouvez pas réattribuer ce prospect';error.status=403;throw error;
+      }
+      return {owner,ownerUserId:existing?existing.ownerUserId:String(actor.userId)};
+    }
+    if(requested===undefined)return existing?{}:{owner:crmSessionEmail(req),ownerUserId:String(actor.userId)};
+    const person=scope.assignee(requested);
+    if(person===undefined)crmWorkflow.invalid('Responsable actif invalide','Select an active owner in your team');
+    return {owner:person?.email||'',ownerUserId:person?.id??null};
+  }
+
+  function setLeadVisibility(req,res,kind,hidden){
+    const db=readDb(),id=String(req.params.id||''),key=kind+':'+id;
+    if(!['event','manual'].includes(kind)||typeof hidden!=='boolean')return res.status(400).json({error:crmError(req,'Demande invalide','Invalid request')});
+    const item=crmRawLeadItem(db,kind,id);
+    if(!item)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
+    if(item.convertedEventRequestId)return res.status(409).json({error:crmError(req,'Le prospect a été converti','The lead has been converted')});
+    if(!access.forActor(db,req.session).owns(item.crm||{}))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
+    db.crmHiddenLeads=Array.isArray(db.crmHiddenLeads)?db.crmHiddenLeads:[];
+    if(crmCore.hiddenCrmLeadKeys(db).has(key)!==hidden){
+      db.crmHiddenLeads=db.crmHiddenLeads.filter(entry=>(typeof entry==='string'?entry:entry?.key)!==key);
+      if(hidden)db.crmHiddenLeads.push({key,hiddenAt:new Date().toISOString(),hiddenBy:crmSessionEmail(req)});
+      audit.record(db,req.session,hidden?'lead.archived':'lead.restored',key);
+      writeDb(db);
+    }
+    return res.json({success:true,id,key,hidden});
+  }
+
   marketingInsights.install(app,{adminOnly,readDb});
   app.get('/api/studio-config',(req,res)=>res.json(getStudioConfig()));
   app.get('/api/admin/studio-config',adminOnly,(req,res)=>res.json(getStudioConfig()));
@@ -124,31 +159,42 @@ function installExtensionRoutes(app){
   app.get('/api/admin/marketing-config',adminOnly,(req,res)=>res.json(getMarketingConfig()));
   app.put('/api/admin/marketing-config',adminOnly,(req,res)=>{const db=readDb(),config=marketingCore.normalizeMarketingConfig(req.body||{});db.marketingConfig=config;writeDb(db);res.json({success:true,config})});
   app.get('/api/admin/crm/google-calendar/status',adminOnly,(req,res)=>{
-    if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
+    if(req.session?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
     res.json(googleCalendar.status(googleCalendarIntegration(readDb())));
   });
   app.post('/api/admin/crm/google-calendar/connect',adminOnly,(req,res)=>{
-    if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
+    if(req.session?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
     if(!googleCalendar.oauthReady())return res.status(503).json({error:crmError(req,'Google Calendar OAuth doit être configuré dans Render','Google Calendar OAuth must be configured in Render')});
     const db=readDb(),rawState=crypto.randomBytes(32).toString('hex'),stateHash=hashToken(rawState),now=Date.now();
     db.googleCalendarOAuthStates=(db.googleCalendarOAuthStates||[]).filter(item=>Number(item.expiresAt||0)>now);
-    db.googleCalendarOAuthStates.push({stateHash,email:crmSessionEmail(req),createdAt:now,expiresAt:now+10*60*1000});
+    db.googleCalendarOAuthStates.push({stateHash,sessionHash:req.session.tokenHash,connectionVersion:db.crmCalendarConnectionVersion||'',createdAt:now,expiresAt:now+10*60*1000});
     writeDb(db);
     res.json({url:googleCalendar.authorizationUrl(rawState)});
   });
   app.post('/api/admin/crm/google-calendar/disconnect',adminOnly,(req,res)=>{
-    if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
-    const db=readDb();db.crmIntegrations=db.crmIntegrations||{};delete db.crmIntegrations.googleCalendar;writeDb(db);res.json({success:true});
+    if(req.session?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
+    const db=readDb();
+    db.crmIntegrations=db.crmIntegrations||{};
+    delete db.crmIntegrations.googleCalendar;
+    db.googleCalendarOAuthStates=[];
+    db.crmCalendarConnectionVersion=crypto.randomUUID();
+    writeDb(db);res.json({success:true});
   });
   app.get('/api/google-calendar/oauth/callback',async(req,res)=>{
     try{
       const state=String(req.query?.state||''),code=String(req.query?.code||''),db=readDb(),now=Date.now(),stateHash=hashToken(state);
       const found=(db.googleCalendarOAuthStates||[]).find(item=>item.stateHash===stateHash&&Number(item.expiresAt||0)>now);
-      if(!found||!code)throw new Error('Google Calendar authorization could not be verified.');
-      const integration=await googleCalendar.exchangeCode(code);
-      db.crmIntegrations=db.crmIntegrations||{};db.crmIntegrations.googleCalendar={...integration,connectedBy:found.email||'',updatedAt:new Date().toISOString()};
-      db.googleCalendarOAuthStates=(db.googleCalendarOAuthStates||[]).filter(item=>item.stateHash!==stateHash&&Number(item.expiresAt||0)>now);
+      const activeOwner=current=>found?.sessionHash&&resolveSession(current,(current.sessions||[]).find(item=>item.tokenHash===found.sessionHash));
+      if(!code||activeOwner(db)?.role!=='admin')throw new Error('Invalid Google Calendar authorization');
+      db.googleCalendarOAuthStates=db.googleCalendarOAuthStates.filter(item=>item.stateHash!==stateHash&&Number(item.expiresAt||0)>now);
       writeDb(db);
+      const integration=await googleCalendar.exchangeCode(code);
+      const latest=readDb(),actor=activeOwner(latest);
+      if(actor?.role!=='admin'||(latest.crmCalendarConnectionVersion||'')!==found.connectionVersion)throw new Error('Connection changed');
+      latest.crmIntegrations=latest.crmIntegrations||{};
+      latest.crmIntegrations.googleCalendar={...integration,connectedBy:actor.email,updatedAt:new Date().toISOString()};
+      latest.crmCalendarConnectionVersion=crypto.randomUUID();
+      writeDb(latest);
       res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>ARTY Google Calendar</title></head><body style="font-family:Arial,sans-serif;padding:40px;text-align:center"><h2>Google Calendar connected</h2><p>You can close this window and return to ARTY.</p><script>try{window.opener&&window.opener.postMessage({type:'ARTY_GOOGLE_CALENDAR_CONNECTED'},location.origin);setTimeout(()=>window.close(),1200)}catch(e){}</script></body></html>`);
     }catch(error){
       res.status(400).type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>ARTY Google Calendar</title></head><body style="font-family:Arial,sans-serif;padding:40px;text-align:center"><h2>Google Calendar connection failed</h2><p>${escapeHtml(error.message||'Unknown error')}</p></body></html>`);
@@ -164,79 +210,103 @@ function installExtensionRoutes(app){
   });
   app.get('/api/admin/crm/summary',adminOnly,(req,res)=>res.json(crmCore.crmSummary(crmScopedDb(readDb(),req))));
   app.get('/api/admin/crm/action-center',adminOnly,(req,res)=>{
-    const db=readDb(),data=crmCore.crmActionCenter(crmScopedDb(db,req)),permissions=new Set(req.extensionSession?.permissions||[]);
-    if(req.extensionSession?.role!=='admin'&&!permissions.has('orders')){data.recentOrders=[];data.paymentPending=data.eventPaymentsPending;data.orderPaymentsPending=0}
-    if(req.extensionSession?.role!=='admin'&&!permissions.has('inventory'))data.lowInventory=[];
+    const db=readDb(),data=crmCore.crmActionCenter(crmScopedDb(db,req)),permissions=new Set(req.session?.permissions||[]);
+    if(req.session?.role!=='admin'&&!permissions.has('orders')){data.recentOrders=[];data.paymentPending=data.eventPaymentsPending;data.orderPaymentsPending=0}
+    if(req.session?.role!=='admin'&&!permissions.has('inventory'))data.lowInventory=[];
     res.json(data);
   });
   app.get('/api/admin/crm/reporting',adminOnly,(req,res)=>res.json(crmCore.crmReporting(crmScopedDb(readDb(),req))));
   app.get('/api/admin/crm/team',adminOnly,(req,res)=>{
-    if(crmStaffScoped(req))return res.json([{email:crmSessionEmail(req),name:crmSessionEmail(req),role:'staff'}]);
-    const db=readDb(),seen=new Set(),team=[];
-    for(const email of (db.adminEmails||[])){const key=String(email||'').toLowerCase();if(!key||seen.has(key))continue;seen.add(key);const user=(db.users||[]).find(u=>String(u.email||'').toLowerCase()===key);team.push({email:key,name:user?.name||key,role:'admin'})}
-    for(const grant of (db.adminAccessGrants||[])){const key=String(grant.email||'').toLowerCase();if(!key||seen.has(key)||grant.active===false||!(grant.permissions||[]).includes('leads'))continue;seen.add(key);team.push({email:key,name:grant.name||key,role:'staff'})}
-    res.json(team.sort((a,b)=>a.name.localeCompare(b.name)));
+    const scope=access.forActor(readDb(),req.session),email=crmSessionEmail(req);
+    const team=scope.canAssign?scope.people:[{email,name:email,role:'staff'}];
+    res.json(team.map(({email,name,role})=>({email,name,role})).sort((a,b)=>a.name.localeCompare(b.name)));
   });
   app.get('/api/admin/crm/customers',adminOnly,(req,res)=>res.json(crmCustomerRows(readDb(),req)));
   app.get('/api/admin/crm/customers/:email',adminOnly,(req,res)=>{
-    const db=readDb();if(!crmCanAccessCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
-    const detail=crmCore.customerDetail(crmScopedDb(db,req),req.params.email,{includeSupport:req.extensionSession.role==='admin'||(req.extensionSession.permissions||[]).includes('support')});if(!detail)return res.status(404).json({error:crmError(req,'Client introuvable','Customer not found')});res.json(detail);
+    const db=readDb(),email=access.emailKey(req.params.email),scope=access.forActor(db,req.session);
+    const detail=crmCore.customerDetail(crmScopedDb(db,req),email);
+    if(!detail)return res.status(scope.all?404:403).json({error:crmError(req,'Dossier client inaccessible','Customer profile unavailable')});
+    detail.canEdit=crmCanEditCustomer(db,email,req);
+    detail.canManageAccount=access.canManageCustomerAccount(db,req.session,email);
+    detail.assignedOwner=detail.canEdit?db.crmCustomerAssignments[email]?.owner||'':'';
+    detail.canAssign=scope.canAssign&&detail.canEdit;
+    if(!scope.all){
+      if(detail.account){
+        const {id,name,email,phone,createdAt,lastLoginAt,accountDisabledAt}=detail.account;
+        detail.account={id,name,email,phone,createdAt,lastLoginAt,accountDisabledAt};
+      }
+      detail.orders=detail.orders.map(({id,status,total,paymentStatus,createdAt})=>({id,status,total,paymentStatus,createdAt}));
+      detail.bookings=detail.bookings.map(({id,eventId,status,bookedAt})=>({id,eventId,status,bookedAt}));
+      detail.eventRequests=detail.eventRequests.map(({id,reference,status,quoteAmount})=>({id,reference,status,quoteAmount}));
+    }
+    res.json(detail);
+  });
+  app.put('/api/admin/crm/customers/:email/assignment',adminOnly,(req,res)=>{
+    const db=readDb(),email=access.emailKey(req.params.email),scope=access.forActor(db,req.session);
+    if(!scope.canAssign||!crmCanEditCustomer(db,email,req))return res.status(403).json({error:crmError(req,'Attribution non autorisée','Assignment is not authorized')});
+    const account=db.users.find(user=>access.emailKey(user.email)===email);
+    if(!account&&!crmCore.buildCustomerIndex(db).some(row=>row.email===email))return res.status(404).json({error:crmError(req,'Client introuvable','Customer not found')});
+    const person=scope.assignee(req.body?.owner);
+    if(person===undefined)return res.status(400).json({error:crmError(req,'Responsable actif invalide','Select an active owner in your team')});
+    const previous=db.crmCustomerAssignments[email];
+    const next=person?{owner:person.email,ownerUserId:person.id,accountUserId:account?String(account.id):null}:null;
+    if(next)db.crmCustomerAssignments[email]=next;
+    else delete db.crmCustomerAssignments[email];
+    audit.assignmentChange(db,req.session,'customer:'+email,previous,next);
+    writeDb(db);
+    res.json({success:true,owner:next?.owner||''});
   });
   app.put('/api/admin/crm/customers/:email/tags',adminOnly,(req,res)=>{
-    const db=readDb();if(!crmCanAccessCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
+    const db=readDb();if(!crmCanEditCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
     const meta=crmCore.updateCustomerTags(db,req.params.email,req.body?.tags);if(!meta)return res.status(400).json({error:crmError(req,'Client invalide','Invalid customer')});writeDb(db);res.json({success:true,tags:meta.tags||[]});
   });
   app.post('/api/admin/crm/customers/:email/notes',adminOnly,(req,res)=>{
-    const db=readDb();if(!crmCanAccessCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
+    const db=readDb();if(!crmCanEditCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
     const note=crmCore.addCustomerNote(db,req.params.email,req.body?.note,crmSessionEmail(req)||'admin');if(!note)return res.status(400).json({error:crmError(req,'Une note est requise','A note is required')});writeDb(db);res.json({success:true,note});
   });
   app.put('/api/admin/crm/customers/:email/preferences',adminOnly,(req,res)=>{
-    const db=readDb();if(!crmCanAccessCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
+    const db=readDb();if(!crmCanEditCustomer(db,req.params.email,req))return res.status(403).json({error:crmError(req,'Ce client ne vous est pas assigné','This customer is not assigned to you')});
     if(req.body?.marketingConsent!==undefined)return res.status(400).json({error:crmError(req,'Le consentement marketing est modifié par le client depuis son compte','Marketing consent is changed by the customer from their account')});
     const preferences=crmCore.updateCustomerPreferences(db,req.params.email,req.body||{},crmSessionEmail(req)||'admin');if(!preferences)return res.status(400).json({error:crmError(req,'Client invalide','Invalid customer')});writeDb(db);res.json({success:true,preferences});
   });
   app.get('/api/admin/crm/leads',adminOnly,(req,res)=>res.json(crmLeadRows(readDb(),req)));
   app.get('/api/admin/crm/hidden-leads',adminOnly,(req,res)=>{
-    const db=readDb(),hidden=(db.crmHiddenLeads||[]),rows=[];
+    const db=readDb(),hidden=(db.crmHiddenLeads||[]),rows=[],scope=access.forActor(db,req.session);
     for(const item of hidden){
-      const key=String(item?.key||''),match=/^(event|manual):(.+)$/.exec(key);if(!match)continue;
+      const key=typeof item==='string'?item:String(item?.key||''),match=/^(event|manual):(.+)$/.exec(key);if(!match)continue;
       const [kind,id]=match.slice(1),raw=crmRawLeadItem(db,kind,id);
       if(!raw)continue;
-      if(crmStaffScoped(req)&&String(raw.crm?.owner||'').toLowerCase()!==crmSessionEmail(req))continue;
+      if(!scope.owns(raw.crm||{}))continue;
       rows.push({kind,id,key,name:raw.name||'',title:raw.eventType||raw.title||'',email:raw.email||'',hiddenAt:item.hiddenAt||'',hiddenBy:item.hiddenBy||''});
     }
     res.json(rows.sort((a,b)=>String(b.hiddenAt).localeCompare(String(a.hiddenAt))));
   });
-  app.patch('/api/admin/crm/leads/:kind/:id/visibility',adminOnly,(req,res)=>{
-    const db=readDb(),kind=String(req.params.kind||''),id=String(req.params.id||''),key=kind+':'+id,hidden=req.body?.hidden;
-    if(!['event','manual'].includes(kind)||typeof hidden!=='boolean')return res.status(400).json({error:crmError(req,'Demande invalide','Invalid request')});
-    const item=crmRawLeadItem(db,kind,id);if(!item)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
-    if(crmStaffScoped(req)&&String(item.crm?.owner||'').toLowerCase()!==crmSessionEmail(req))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
-    // Hiding affects only the CRM display, never customer messages, quote
-    // payments, event requests, tickets or their audit history.
-    db.crmHiddenLeads=Array.isArray(db.crmHiddenLeads)?db.crmHiddenLeads:[];
-    db.crmHiddenLeads=db.crmHiddenLeads.filter(entry=>String(entry?.key||'')!==key);
-    if(hidden)db.crmHiddenLeads.push({key,hiddenAt:new Date().toISOString(),hiddenBy:crmSessionEmail(req)||'admin'});
-    writeDb(db);
-    res.json({success:true,key,hidden});
-  });
+  app.patch('/api/admin/crm/leads/:kind/:id/visibility',adminOnly,(req,res)=>setLeadVisibility(req,res,req.params.kind,req.body?.hidden));
   app.post('/api/admin/crm/leads',adminOnly,async(req,res)=>{
-    try{const db=readDb(),body={...(req.body||{})};if(crmStaffScoped(req))body.owner=crmSessionEmail(req);
+    try{
+    const db=readDb(),body={...(req.body||{}),...assignmentPatch(db,req)};
     const lead=crmCore.createManualLead(db,body,crmSessionEmail(req)||'admin');if(!lead)return res.status(400).json({error:crmError(req,'Nom et courriel requis','Name and email are required')});
-    writeDb(db);const calendarSync=await syncCrmCalendar(lead);res.json({success:true,lead:crmCore.buildLeads(readDb()).find(l=>l.key===lead.key)||lead,calendarSync});}catch(error){crmFailure(req,res,error)}
+    audit.record(db,req.session,'lead.created',lead.key);
+    audit.assignmentChange(db,req.session,lead.key,null,lead);
+    writeDb(db);
+    const calendarSync=await syncCrmCalendar(lead,req),latest=currentLead(req,lead.kind,lead.id);
+    if(!latest)return res.status(403).json({error:crmError(req,'Prospect inaccessible','Lead unavailable')});
+    res.json({success:true,lead:latest,calendarSync});
+    }catch(error){crmFailure(req,res,error)}
   });
   app.post('/api/admin/crm/leads/:kind/:id/convert-event',adminOnly,(req,res)=>{
     const db=readDb(),kind=String(req.params.kind||''),id=String(req.params.id||'');
     if(!['manual','event'].includes(kind))return res.status(400).json({error:crmError(req,'Type de prospect invalide','Invalid lead type')});
-    if(!crmCanAccessLead(db,kind,id,req))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
+    const source=crmRawLeadItem(db,kind,id),scope=access.forActor(db,req.session);
+    if(!source||!scope.owns(source.crm||{})||crmCore.hiddenCrmLeadKeys(db).has(kind+':'+id))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
+    if(source.convertedEventRequestId){
+      const existing=crmCore.buildLeads(db).find(lead=>lead.kind==='event'&&String(lead.id)===String(source.convertedEventRequestId));
+      if(!existing||!scope.owns(existing))return res.status(403).json({error:crmError(req,'Événement inaccessible','Event unavailable')});
+      return res.json({success:true,lead:existing,converted:false});
+    }
     const currentLead=crmCore.buildLeads(db).find(lead=>lead.kind===kind&&String(lead.id)===id);
     if(!currentLead)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
     if(kind==='event')return res.json({success:true,lead:currentLead,converted:false});
-    const source=crmRawLeadItem(db,kind,id);if(!source)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
-    if(source.convertedEventRequestId){
-      const existing=crmCore.buildLeads(db).find(lead=>lead.kind==='event'&&String(lead.id)===String(source.convertedEventRequestId));
-      if(existing)return res.json({success:true,lead:existing,converted:false});
-    }
     if(crmCalendar.isSyncing(kind,id))return res.status(409).json({error:crmError(req,'La synchronisation est en cours. Réessayez dans un instant.','Calendar sync is in progress. Try again in a moment.')});
     let eventId=Date.now();while((db.eventRequests||[]).some(item=>String(item.id)===String(eventId)))eventId++;
     const body=req.body||{},now=new Date().toISOString(),rawAddress=body.address&&typeof body.address==='object'?body.address:{},location=text(rawAddress.line1||body.location||'',240),crm=crmCore.crmMeta(source.crm||{});
@@ -260,15 +330,27 @@ function installExtensionRoutes(app){
     db.eventRequests=Array.isArray(db.eventRequests)?db.eventRequests:[];
     db.eventRequests.push(request);
     source.convertedEventRequestId=eventId;source.convertedAt=now;source.updatedAt=now;
+    audit.record(db,req.session,'lead.converted',kind+':'+id,{eventId:String(eventId)});
     writeDb(db);
     const lead=crmCore.buildLeads(db).find(item=>item.kind==='event'&&String(item.id)===String(eventId));
     res.json({success:true,lead,converted:true});
   });
   app.patch('/api/admin/crm/leads/:kind/:id',adminOnly,async(req,res)=>{
-    try{const db=readDb();if(!crmCanAccessLead(db,req.params.kind,req.params.id,req))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
-    const body={...(req.body||{})};if(crmStaffScoped(req))body.owner=crmSessionEmail(req);
-    const lead=crmCore.updateLead(db,req.params.kind,req.params.id,body,crmSessionEmail(req)||'admin');if(!lead)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
-    writeDb(db);const calendarSync=await syncCrmCalendar(lead);res.json({success:true,lead:crmCore.buildLeads(readDb()).find(l=>l.key===lead.key)||lead,calendarSync});}catch(error){crmFailure(req,res,error)}
+    try{
+      const db=readDb(),{kind,id}=req.params,item=crmRawLeadItem(db,kind,id);
+      if(!item||!crmCanAccessLead(db,kind,id,req))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
+      const before=crmCore.crmMeta(item.crm||{}),body={...(req.body||{})};
+      delete body.ownerUserId;
+      Object.assign(body,assignmentPatch(db,req,before));
+      const lead=crmCore.updateLead(db,kind,id,body,crmSessionEmail(req)||'admin');
+      if(!lead)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
+      audit.assignmentChange(db,req.session,lead.key,before,lead);
+      if(before.status!==lead.status)audit.record(db,req.session,'lead.stageChanged',lead.key,{from:before.status,to:lead.status});
+      writeDb(db);
+      const calendarSync=await syncCrmCalendar(lead,req),latest=currentLead(req,kind,id);
+      if(!latest)return res.status(403).json({error:crmError(req,'Prospect inaccessible','Lead unavailable')});
+      res.json({success:true,lead:latest,calendarSync});
+    }catch(error){crmFailure(req,res,error)}
   });
   for(const [method,path,operation] of [
     ['post','/api/admin/crm/leads/:kind/:id/tasks','create'],
@@ -289,51 +371,72 @@ function installExtensionRoutes(app){
       if(!result)return res.status(404).json({error:crmError(req,'Suivi introuvable','Task not found')});
       if(body.nextTask)crmWorkflow.createTask(meta,{...body.nextTask,requestKey:'next:'+result.id},actor);
       meta.updatedAt=new Date().toISOString();meta.updatedBy=actor;meta.revision++;item.crm=meta;item.updatedAt=meta.updatedAt;
+      audit.record(db,req.session,operation==='activity'?'activity.logged':operation==='create'?'task.created':'task.updated',kind+':'+id,{recordId:result.id});
       writeDb(db);
-      const calendarSync=operation==='activity'&&!body.nextTask?{action:'none'}:await syncCrmCalendar({kind,id});
-      res.json({success:true,result,calendarSync,lead:crmCore.buildLeads(readDb()).find(l=>l.kind===kind&&String(l.id)===String(id))});
+      const calendarSync=operation==='activity'&&!body.nextTask?{action:'none'}:await syncCrmCalendar({kind,id},req);
+      const lead=currentLead(req,kind,id);
+      if(!lead)return res.status(403).json({error:crmError(req,'Prospect inaccessible','Lead unavailable')});
+      res.json({success:true,result,calendarSync,lead});
     }catch(error){crmFailure(req,res,error)}
   });
   app.post('/api/admin/crm/leads/:kind/:id/calendar-sync',adminOnly,async(req,res)=>{
     try{if(!crmCanAccessLead(readDb(),req.params.kind,req.params.id,req))return res.status(403).json({error:crmError(req,'Ce prospect ne vous est pas assigné','This lead is not assigned to you')});
-      const calendarSync=await syncCrmCalendar(req.params);res.json({success:true,calendarSync});
+       const calendarSync=await syncCrmCalendar(req.params,req);
+       if(!currentLead(req,req.params.kind,req.params.id))return res.status(403).json({error:crmError(req,'Prospect inaccessible','Lead unavailable')});
+       res.json({success:true,calendarSync});
     }catch(error){crmFailure(req,res,error)}
   });
-  app.delete('/api/admin/crm/leads/:kind/:id',adminOnly,async(req,res)=>{
-    const db=readDb(),kind=String(req.params.kind||''),id=String(req.params.id||'');
-    if(kind!=='manual')return res.status(409).json({error:crmError(req,'Les prospects créés automatiquement par le système ne peuvent pas être supprimés','System-created leads cannot be deleted')});
-    const index=(db.crmLeads||[]).findIndex(item=>String(item.id)===id);
-    if(index<0)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
-    const raw=db.crmLeads[index],crm=crmCore.crmMeta(raw.crm||{}),actor=crmSessionEmail(req);
-    if(raw.convertedEventRequestId)return res.status(409).json({error:crmError(req,'Ce prospect est lié à un événement et ne peut plus être supprimé','This lead is linked to an event and can no longer be deleted')});
-    if(req.extensionSession?.role!=='admin'&&String(crm.createdBy||'').toLowerCase()!==actor)return res.status(403).json({error:crmError(req,'Vous pouvez supprimer uniquement les prospects que vous avez créés','You can delete only leads you created')});
-    if(crmCalendar.isSyncing(kind,id))return res.status(409).json({error:crmError(req,'La synchronisation est en cours. Réessayez dans un instant.','Calendar sync is in progress. Try again in a moment.')});
-    const tasks=crmWorkflow.tasks(crm);
-    if(tasks.some(t=>t.status==='open'||t.calendar?.eventId))return res.status(409).json({error:crmError(req,'Annulez les suivis et synchronisez le calendrier avant de supprimer ce prospect','Cancel follow-ups and sync the calendar before deleting this lead')});
-    db.crmLeads.splice(index,1);writeDb(db);res.json({success:true,id});
+  app.delete('/api/admin/crm/leads/:kind/:id',adminOnly,(req,res)=>setLeadVisibility(req,res,req.params.kind,true));
+  app.delete('/api/admin/crm/leads/manual/:id/purge',adminOnly,(req,res)=>{
+    if(req.session.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
+    const retention=process.env.ARTY_CRM_PURGE_MIN_AGE_DAYS;
+    if(!/^\d{1,5}$/.test(retention||''))return res.status(409).json({error:crmError(req,'La purge exige une politique de conservation','Purge requires a retention policy')});
+    const id=String(req.params.id),db=readDb(),key='manual:'+id;
+    const reason=typeof req.body?.reason==='string'?text(req.body.reason,160):'';
+    if(!reason)return res.status(400).json({error:crmError(req,'Motif requis','A reason is required')});
+    const lead=crmRawLeadItem(db,'manual',id);
+    if(!lead)return res.status(404).json({error:crmError(req,'Prospect introuvable','Lead not found')});
+    const archive=(db.crmHiddenLeads||[]).find(entry=>entry?.key===key);
+    const archivedAt=Date.parse(archive?.hiddenAt);
+    const linked=lead.convertedEventRequestId||db.eventRequests.some(item=>item.convertedFromLead?.kind==='manual'&&String(item.convertedFromLead.id)===id);
+    if(!(archivedAt<=Date.now()-Number(retention)*86400000)||linked||crmCalendar.isSyncing('manual',id)||crmWorkflow.tasks(lead.crm).some(task=>task.status==='open'||task.calendar?.eventId)){
+      return res.status(409).json({error:crmError(req,'Ce prospect ne peut pas être purgé','This lead is ineligible for purge')});
+    }
+    db.crmLeads=db.crmLeads.filter(item=>String(item.id)!==id);
+    db.crmHiddenLeads=db.crmHiddenLeads.filter(entry=>(typeof entry==='string'?entry:entry?.key)!==key);
+    audit.record(db,req.session,'lead.purged',key,{reason});writeDb(db);
+    return res.json({success:true,id});
   });
   app.get('/api/admin/crm/export/customers.csv',adminOnly,(req,res)=>{
-    const rows=crmCustomerRows(readDb(),req),body=csv(rows,[
+    if(!access.has(req.session,'crm_export'))return res.status(403).json({error:crmError(req,'Exportation non autorisée','Export is not authorized')});
+    const db=readDb(),rows=crmCustomerRows(db,req),body=csv(rows,[
       {label:'Name',value:'name'},{label:'Email',value:'email'},{label:'Phone',value:'phone'},{label:'Account',value:r=>r.hasAccount?'yes':'no'},
       {label:'Disabled',value:r=>r.disabled?'yes':'no'},{label:'Orders',value:'orderCount'},{label:'Paid orders',value:'paidOrderCount'},
       {label:'Lifetime spend',value:'lifetimeSpend'},{label:'Events',value:'eventRequestCount'},{label:'Last activity',value:'lastActivity'},
       {label:'Tags',value:r=>(r.tags||[]).join('|')},{label:'Preferred language',value:'preferredLanguage'},{label:'Marketing consent',value:r=>r.marketingConsent?'yes':'no'}
     ]);
-    res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="arty-customers.csv"');res.send('\uFEFF'+body);
+    audit.record(db,req.session,'export.customers','crm',{rows:rows.length});writeDb(db);
+    res.set('Cache-Control','private, no-store').set('Content-Type','text/csv; charset=utf-8').set('Content-Disposition','attachment; filename="arty-customers.csv"').send('\uFEFF'+body);
   });
   app.get('/api/admin/crm/export/leads.csv',adminOnly,(req,res)=>{
-    const rows=crmLeadRows(readDb(),req),body=csv(rows,[
+    if(!access.has(req.session,'crm_export'))return res.status(403).json({error:crmError(req,'Exportation non autorisée','Export is not authorized')});
+    const db=readDb(),rows=crmLeadRows(db,req),body=csv(rows,[
       {label:'Reference',value:'reference'},{label:'Name',value:'name'},{label:'Email',value:'email'},{label:'Phone',value:'phone'},
       {label:'Title',value:'title'},{label:'Status',value:'status'},{label:'Owner',value:'owner'},{label:'Expected value',value:'expectedValue'},
       {label:'Final value',value:'finalValue'},{label:'Source',value:'source'},{label:'Campaign',value:'campaign'},{label:'Next follow-up',value:'nextFollowUp'},
       {label:'Lost reason',value:'lostReason'},{label:'Created',value:'createdAt'},{label:'Won at',value:'wonAt'},{label:'Tags',value:r=>(r.tags||[]).join('|')}
     ]);
-    res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="arty-leads.csv"');res.send('\uFEFF'+body);
+    audit.record(db,req.session,'export.leads','crm',{rows:rows.length});writeDb(db);
+    res.set('Cache-Control','private, no-store').set('Content-Type','text/csv; charset=utf-8').set('Content-Disposition','attachment; filename="arty-leads.csv"').send('\uFEFF'+body);
   });
   app.get('/api/admin/crm/export/backup.json',adminOnly,(req,res)=>{
-    if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
-    const db=readDb(),backup={version:3,exportedAt:new Date().toISOString(),customers:crmCore.buildCustomerIndex(db),leads:crmCore.buildLeads(db),crmCustomers:db.crmCustomers||{},crmLeads:db.crmLeads||[],eventRequests:db.eventRequests||[],contactRequests:db.contactRequests||[]};
-    res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="arty-crm-backup.json"');res.send(JSON.stringify(backup,null,2));
+    if(req.session?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
+    const db=readDb();
+    const leads=crmCore.buildLeads(db).map(({paymentLinkUrl,...lead})=>lead);
+    const eventRequests=db.eventRequests.map(({paymentTokenHash,paymentLinkUrl,...request})=>request);
+    const backup={version:3,exportedAt:new Date().toISOString(),customers:crmCore.buildCustomerIndex(db),leads,crmCustomers:db.crmCustomers||{},crmLeads:db.crmLeads||[],eventRequests,contactRequests:db.contactRequests||[]};
+    audit.record(db,req.session,'export.crmSnapshot','crm',{leads:leads.length,eventRequests:eventRequests.length});writeDb(db);
+    res.set('Cache-Control','private, no-store').set('Content-Type','application/json; charset=utf-8').set('Content-Disposition','attachment; filename="arty-crm-backup.json"').send(JSON.stringify(backup,null,2));
   });
 }
 

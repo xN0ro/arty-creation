@@ -1,5 +1,7 @@
 'use strict';
 
+const crmAccess=require('./crm-access');
+
 // Small, per-user admin notifications. Only actionable new customer
 // messages, confirmed sales, and new commercial leads appear here.
 const CATEGORIES=['support','orders','crm'];
@@ -15,7 +17,7 @@ function visibleSections(session={}){
   };
 }
 function makeFeed(db,session={}){
-  const allowed=visibleSections(session),actor=String(session.email||'').toLowerCase();
+  const allowed=visibleSections(session);
   const messages=[];
   if(allowed.support)for(const item of db.supportRequests||[]){
     const lastCustomer=(item.messages||[]).filter(m=>m.role==='customer').sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0];
@@ -40,11 +42,12 @@ function makeFeed(db,session={}){
     }
   }
   if(allowed.crm){
+    const scope=crmAccess.forActor(db,session);
     const hidden=new Set((db.crmHiddenLeads||[]).map(x=>typeof x==='string'?x:String(x.key||'')));
     for(const [kind,collection] of [['event',db.eventRequests||[]],['manual',db.crmLeads||[]]]){
       for(const lead of collection){
         if(lead.convertedEventRequestId||hidden.has(kind+':'+lead.id))continue;
-        if(session.role!=='admin'&&!new Set(session.permissions||[]).has('crm_manager')&&String(lead.crm?.owner||'').toLowerCase()!==actor)continue;
+        if(!scope.owns(lead.crm||{}))continue;
         const at=validAt(lead.createdAt);
         if(at)messages.push({id:'lead:'+kind+':'+lead.id,kind:'crm',at,title:kind==='event'?'New event opportunity':'New sales lead',detail:String(lead.name||''),targetId:String(lead.id)});
       }

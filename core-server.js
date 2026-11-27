@@ -11,6 +11,9 @@ const { optimizeImageBuffer, createOptimizedUploadMiddleware } = require('./imag
 const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');
 const commerceCore = require('./commerce-core');
 const crmCore = require('./crm-core');
+const crmAccess = require('./crm-access');
+const crmAudit = require('./crm-audit');
+const { findActiveGrant: getStaffGrant, verifiedAccount } = crmAccess;
 const contactCore = require('./contact-core');
 const googleCalendar = require('./google-calendar');
 const ticketPricing = require('./public/ticket-pricing-core');
@@ -100,13 +103,14 @@ app.use(express.static(PUBLIC_DIR, {
   }
 }));
 app.use('/api', localeMiddleware);
-require('./app-server').installExtensionRoutes(app);
+require('./app-server').installExtensionRoutes(app, {readDb:readDB, writeDb:writeDB, adminOnly, resolveSession, hashToken});
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
 // In Render, create a Persistent Disk and set ARTY_DATA_DIR to the disk mount path, for example /var/data.
 // Keep this addition when loading an existing persistent database, without replacing its admins.
-const VERIFIED_ADMIN_EMAILS = ['info@creationarty.com'];
+const VERIFIED_ADMIN_EMAILS = (process.env.ARTY_ADMIN_EMAILS || 'info@creationarty.com')
+  .split(',').map(crmAccess.emailKey).filter(Boolean);
 const DEFAULT_DB = {
   adminEmails: [...VERIFIED_ADMIN_EMAILS],
   adminAccessGrants: [],
@@ -270,6 +274,8 @@ function normalizeDB(db = {}) {
       permissions:Array.isArray(grant.permissions) ? [...new Set(grant.permissions.map(String))] : [],
       active:grant.active !== false
     })).filter(grant => grant.email) : [],
+    crmAuditEvents: Array.isArray(db.crmAuditEvents) ? db.crmAuditEvents : [],
+    crmCustomerAssignments: db.crmCustomerAssignments && typeof db.crmCustomerAssignments === 'object' && !Array.isArray(db.crmCustomerAssignments) ? db.crmCustomerAssignments : {},
     categories: Array.isArray(db.categories) ? db.categories : [],
     kits: Array.isArray(db.kits) ? db.kits.map(({ tags, badges, difficulty, ...kit }) => kit) : [],
     events: Array.isArray(db.events) ? db.events : [],
@@ -302,7 +308,9 @@ function normalizeDB(db = {}) {
 }
 
 function safeReadJSON(filePath) {
-  return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const value=JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid database snapshot');
+  return value;
 }
 
 function newEventUid() {
@@ -349,24 +357,38 @@ function findEventForBooking(db, booking) {
   return bookingBelongsToEvent(booking, event) ? event : null;
 }
 
-function writeDB(data) {
+function replaceSnapshot(from,to) {
+  for(let attempt=0;;attempt++){
+    try { fs.renameSync(from,to); return; }
+    catch(error){
+      if(process.platform!=='win32'||attempt>=5||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(attempt+1));
+    }
+  }
+}
+
+function writeDB(data, {backup=true} = {}) {
   ensureDBDir();
   const normalized = normalizeDB(data);
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-
-  // Keep a last-known-good backup before replacing the database.
+  const suffix=`.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const tmpPath=DB_PATH+suffix,backupTmp=DB_BACKUP_PATH+suffix;
   try {
-    if (fs.existsSync(DB_PATH)) fs.copyFileSync(DB_PATH, DB_BACKUP_PATH);
-  } catch (err) {
-    console.warn('Could not create DB backup:', err.message);
+    fs.writeFileSync(tmpPath,JSON.stringify(normalized,null,2),{flag:'wx',mode:0o600,flush:true});
+    if(backup&&fs.existsSync(DB_PATH)){
+      fs.copyFileSync(DB_PATH,backupTmp,fs.constants.COPYFILE_EXCL);
+      replaceSnapshot(backupTmp,DB_BACKUP_PATH);
+    }
+    replaceSnapshot(tmpPath,DB_PATH);
+  } finally {
+    for(const file of [tmpPath,backupTmp]){
+      try { fs.rmSync(file,{force:true}); } catch { /* The active snapshots remain intact. */ }
+    }
   }
-
-  fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2));
-  fs.renameSync(tmpPath, DB_PATH);
 }
 
 function initializeDB() {
   ensureDBDir();
+  const hosted = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
 
   if (fs.existsSync(DB_PATH)) {
     try {
@@ -375,16 +397,21 @@ function initializeDB() {
       writeDB(db);
       return;
     } catch (err) {
+      if(hosted)throw new Error('Database startup stopped. Verify and restore the active database from a known backup.');
       console.error('DB file is unreadable. Trying backup...', err.message);
       if (fs.existsSync(DB_BACKUP_PATH)) {
         const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
         ensureEventIdentityState(backup);
-        writeDB(backup);
+        writeDB(backup,{backup:false});
         return;
       }
+      throw err;
     }
   }
 
+  if(hosted&&(fs.existsSync(DB_BACKUP_PATH)||process.env.ARTY_ALLOW_DB_BOOTSTRAP!=='1')){
+    throw new Error('The active database is missing. Check the persistent data directory and restore the database.');
+  }
   // A fresh environment can start from the bundled catalog fixture.
   const bundledSeedPath = path.join(APP_DATA_DIR, 'seed.json');
   if (fs.existsSync(bundledSeedPath) && bundledSeedPath !== DB_PATH) {
@@ -405,16 +432,9 @@ function initializeDB() {
 function readDB() {
   try {
     return normalizeDB(safeReadJSON(DB_PATH));
-  } catch (err) {
-    console.error('Could not read DB. Trying backup...', err.message);
-    if (fs.existsSync(DB_BACKUP_PATH)) {
-      const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
-      writeDB(backup);
-      return backup;
-    }
-    const empty = { ...DEFAULT_DB };
-    writeDB(empty);
-    return empty;
+  } catch {
+    console.error('Could not read the database snapshot.');
+    throw new Error('Data storage is unavailable.');
   }
 }
 
@@ -438,32 +458,23 @@ function cleanExpiredSessions(db) {
   return db.sessions.length !== before;
 }
 
-const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','account_management','products','inventory','promotions','orders','support','events','categories','marketing','settings'];
+const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_customer_history','crm_export','account_management','products','inventory','promotions','orders','support','events','categories','marketing','settings'];
 
 function normalizeStaffPermissions(value) {
   const allowed = new Set(ADMIN_PERMISSION_KEYS);
   return [...new Set((Array.isArray(value) ? value : []).map(item => String(item || '').trim()).filter(item => allowed.has(item)))];
 }
-function getStaffGrant(db, email) {
-  const normalized = String(email || '').trim().toLowerCase();
-  return (db.adminAccessGrants || []).find(grant => grant.active !== false && String(grant.email || '').trim().toLowerCase() === normalized) || null;
-}
-function staffEmailVerified(user, grant) {
-  return Boolean(grant?.emailVerifiedAt || user?.emailVerifiedAt || user?.googleLinkedAt || user?.provider === 'google');
-}
 function effectiveAccountRole(db, user) {
-  if (!user) return 'user';
-  const email = String(user.email || '').trim().toLowerCase();
+  if (!user || user.accountDisabledAt) return 'user';
   if (user.role === 'admin' || canPromoteAdmin(db, user)) return 'admin';
-  const grant = getStaffGrant(db, email);
-  if (grant && staffEmailVerified(user, grant)) return 'staff';
+  if (crmAccess.activeStaffGrant(db, user)) return 'staff';
   return 'user';
 }
 function effectiveAccountPermissions(db, user) {
   const role = effectiveAccountRole(db, user);
   if (role === 'admin') return [...ADMIN_PERMISSION_KEYS];
   if (role !== 'staff') return [];
-  return normalizeStaffPermissions(getStaffGrant(db, user.email)?.permissions);
+  return normalizeStaffPermissions(crmAccess.activeStaffGrant(db, user)?.permissions);
 }
 function syncUserAccessRole(db, user) {
   if (!user) return 'user';
@@ -472,12 +483,13 @@ function syncUserAccessRole(db, user) {
   return role;
 }
 function adminPermissionRequirement(req) {
-  const path = String(req.originalUrl || req.url || '').split('?')[0].replace(/^\/api\/admin\/?/,'');
+  const registeredPath=typeof req.route?.path==='string'?(req.baseUrl||'')+req.route.path:'';
+  const path = String(registeredPath || req.originalUrl || req.url || '').split('?')[0].replace(/^\/api\/admin\/?/,'').replace(/\/+$/,'');
   const method = String(req.method || 'GET').toUpperCase();
   if (path.startsWith('access-grants')) return '__owner';
-  if (path.startsWith('crm/customers') && (path.endsWith('/disable') || path.endsWith('/password-reset') || path.endsWith('/resend-welcome'))) return 'account_management';
-  if (path.startsWith('crm/customers')) return 'customers';
-  if (path.startsWith('crm/leads')) return 'leads';
+  if (/^crm\/customers\/[^/]+\/(account|disable|password-reset|resend-welcome)$/.test(path)) return 'account_management';
+  if (path.startsWith('crm/customers') || path === 'crm/export/customers.csv') return 'customers';
+  if (path.startsWith('crm/leads') || ['crm/team','crm/hidden-leads','crm/export/leads.csv'].includes(path)) return 'leads';
   if (path.startsWith('crm')) return 'crm_dashboard';
   if (/^event-requests\/[^/]+\/(payment-link|quote-preview)$/.test(path)) return ['events','leads'];
   if (/^event-requests\/[^/]+\/refund$/.test(path)) return 'events';
@@ -495,7 +507,7 @@ function adminPermissionRequirement(req) {
   if (path.startsWith('support-requests') || path.startsWith('support/')) return 'support';
   if (path.startsWith('events') || path.startsWith('bookings') || path.startsWith('tickets') || path.startsWith('event-requests') || path.startsWith('event-options')) return 'events';
   if (path.startsWith('categories')) return method === 'GET' ? ['categories','products','promotions'] : 'categories';
-  if (path.startsWith('marketing-config')) return 'marketing';
+  if (path.startsWith('marketing-config') || path.startsWith('marketing-insights')) return 'marketing';
   if (path.startsWith('announcement') || path.startsWith('commerce-config')) return 'settings';
   return '__owner';
 }
@@ -506,21 +518,12 @@ function sessionHasAdminPermission(session, requirement) {
   if (Array.isArray(requirement)) return requirement.some(permission => owned.has(permission));
   return owned.has(requirement);
 }
-function sessionHasCrmManagerAccess(session) {
-  return session?.role === 'admin' || (session?.role === 'staff' && Array.isArray(session.permissions) && session.permissions.includes('crm_manager'));
-}
-function sessionCanAccessCrmCustomer(db, session, email) {
-  if (sessionHasCrmManagerAccess(session)) return true;
-  if (session?.role !== 'staff') return false;
-  const key=String(email||'').trim().toLowerCase(),actor=String(session.email||'').trim().toLowerCase();
-  const customer=crmCore.buildCustomerIndex(db).find(item=>String(item.email||'').trim().toLowerCase()===key);
-  return Boolean(customer&&(customer.owners||[]).some(owner=>String(owner||'').trim().toLowerCase()===actor));
-}
 function fullAdminOnly(req, res, next) {
   const s = getSession(req);
   if (!s) return res.status(401).json({ error:I18n.t('Non authentifié') });
   if (s.role !== 'admin') return res.status(403).json({ error:I18n.t('Accès propriétaire requis') });
   req.session = s;
+  res.set('Cache-Control','private, no-store');
   next();
 }
 function createStaffInviteToken(grant) {
@@ -530,6 +533,24 @@ function createStaffInviteToken(grant) {
   grant.invitedAt = new Date().toISOString();
   return token;
 }
+
+function revokeAccountSessions(db, user, email = user?.email) {
+  const key = crmAccess.emailKey(email);
+  db.sessions = (db.sessions || []).filter(session => session.userId != null
+    ? user?.id == null || String(session.userId) !== String(user.id)
+    : !key || crmAccess.emailKey(session.email) !== key);
+}
+
+function setStaffGrantState(db, grant, user, active) {
+  const wasActive = grant.active !== false;
+  grant.active = active;
+  if (user) syncUserAccessRole(db, user);
+  if (wasActive === active) return;
+  revokeAccountSessions(db, user, grant.email);
+  grant.deactivatedAt = active ? '' : new Date().toISOString();
+  grant.inviteTokenHash = '';
+  grant.inviteExpiresAt = '';
+}
 function publicStaffGrant(db, grant) {
   const user = (db.users || []).find(item => String(item.email || '').trim().toLowerCase() === String(grant.email || '').trim().toLowerCase());
   return {
@@ -537,6 +558,7 @@ function publicStaffGrant(db, grant) {
     email:grant.email,
     name:grant.name || user?.name || '',
     permissions:normalizeStaffPermissions(grant.permissions),
+    crmTeamId:crmAccess.normalizeTeamId(grant.crmTeamId) || '',
     active:grant.active !== false,
     createdAt:grant.createdAt || '',
     updatedAt:grant.updatedAt || '',
@@ -564,26 +586,29 @@ function createToken(user) {
   return token;
 }
 
+function bearerToken(req) {
+  return /^Bearer[ \t]+(\S+)$/i.exec(String(req.headers.authorization || ''))?.[1] || '';
+}
+
+function resolveSession(db, session) {
+  if (!session || (session.expiresAt && !(Date.parse(session.expiresAt) > Date.now()))) return null;
+  const users = db.users || [];
+  const user = session.userId != null
+    ? users.find(item => String(item.id) === String(session.userId))
+    : users.find(item => crmAccess.emailKey(session.email) && crmAccess.emailKey(item.email) === crmAccess.emailKey(session.email));
+  if (!user || user.accountDisabledAt) return null;
+  const role=effectiveAccountRole(db,user);
+  if(session.userId==null&&role!=='user')return null;
+  return { ...session, userId:user.id, email:user.email, role, permissions:effectiveAccountPermissions(db,user) };
+}
+
 function getSession(req) {
-  const token = req.headers['authorization']?.replace('Bearer ', '');
+  const token = bearerToken(req);
   if (!token) return null;
   const db = readDB();
   const tokenHash = hashToken(token);
   const session = (db.sessions || []).find(s => s.tokenHash === tokenHash);
-  if (!session) return null;
-  if (session.expiresAt && new Date(session.expiresAt).getTime() <= Date.now()) {
-    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
-    writeDB(db);
-    return null;
-  }
-  const user = (db.users || []).find(item => item.id === session.userId) || (db.users || []).find(item => String(item.email || '').trim().toLowerCase() === String(session.email || '').trim().toLowerCase());
-  if (!user) return session;
-  if (user.accountDisabledAt) {
-    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
-    writeDB(db);
-    return null;
-  }
-  return { ...session, email:user.email, role:effectiveAccountRole(db,user), permissions:effectiveAccountPermissions(db,user) };
+  return resolveSession(db, session);
 }
 
 function auth(req, res, next) {
@@ -599,6 +624,7 @@ function adminOnly(req, res, next) {
   const requirement = adminPermissionRequirement(req);
   if (!sessionHasAdminPermission(s, requirement)) return res.status(403).json({ error:I18n.t('Vous n’avez pas la permission pour cette section') });
   req.session = s;
+  res.set('Cache-Control','private, no-store');
   next();
 }
 function optionalAuth(req, res, next) {
@@ -649,7 +675,10 @@ app.get('/api/config', (req, res) => {
   });
 });
 app.get('/api/announcement', (req, res) => res.json(readDB().announcement || DEFAULT_DB.announcement));
-app.get('/api/storage-health', (req, res) => res.json({ ...getStorageHealth(), collectionCounts: getCollectionCountsSafe() }));
+app.get('/api/storage-health', (req, res) => {
+  const ok=getStorageHealth().ok&&fs.existsSync(DB_PATH);
+  res.status(ok?200:503).set('Cache-Control','no-store').json({ok});
+});
 app.get('/api/kits', (req, res) => res.json(getPublicKits(readDB())));
 app.get('/api/kits/:id', (req, res) => { const db = readDB(); const k = getPublicKits(db).find(k => k.id === parseInt(req.params.id)); k ? res.json(k) : res.status(404).json({ error: I18n.t('Non trouvé') }); });
 app.get('/api/categories', (req, res) => res.json(readDB().categories || []));
@@ -686,7 +715,7 @@ function canPromoteAdmin(db, user) {
   const email = String(user.email || '').trim().toLowerCase();
   if (!(db.adminEmails || []).includes(email)) return false;
   // Typing the business address into public registration does not prove ownership.
-  return user.role === 'admin' || Boolean(user.emailVerifiedAt || user.googleLinkedAt || user.provider === 'google');
+  return user.role === 'admin' || verifiedAccount(user);
 }
 function normalizeAccountAddress(raw = {}, existing = {}) {
   const value = raw && typeof raw === 'object' ? raw : {};
@@ -723,7 +752,6 @@ function cleanExpiredPasswordResets(db) {
 }
 app.post('/api/users/register', async (req, res) => {
   try {
-    const db = readDB();
     const name = String(req.body.name || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
@@ -732,11 +760,13 @@ app.post('/api/users/register', async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: I18n.t('Courriel invalide') });
     if (password.length < 6) return res.status(400).json({ error: I18n.t('Mot de passe: 6+ caractères') });
     if (password !== confirmPassword) return res.status(400).json({ error: I18n.t('Les mots de passe ne correspondent pas') });
-    db.users = db.users || [];
-    if (db.users.find(u => String(u.email || '').toLowerCase() === email)) return res.status(400).json({ error: I18n.t('Courriel déjà utilisé') });
     const hashed = await bcrypt.hash(password, 10);
+    const db = readDB();
+    if(db.users.some(u=>crmAccess.emailKey(u.email)===email))return res.status(400).json({error:I18n.t('Courriel déjà utilisé')});
+    let userId=Date.now();
+    while(db.users.some(user=>String(user.id)===String(userId)))userId++;
     const isAdmin = canPromoteAdmin(db, { email, provider: 'local' });
-    const user = { locale:req.locale, id: Date.now(), name, email, password: hashed, role: isAdmin ? 'admin' : 'user', provider: 'local', linkedProviders:['local'], picture: '', phone: '', defaultAddress: normalizeAccountAddress(), createdAt: new Date().toISOString() };
+    const user = { locale:req.locale, id:userId, name, email, password:hashed, role:isAdmin?'admin':'user', provider:'local', linkedProviders:['local'], picture:'', phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString() };
     syncUserAccessRole(db, user);
     db.users.push(user); writeDB(db);
     const token = createToken(user);
@@ -747,12 +777,13 @@ app.post('/api/users/register', async (req, res) => {
 
 app.post('/api/users/login', async (req, res) => {
   try {
-    const db = readDB();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
-    const user = (db.users || []).find(u => String(u.email || '').toLowerCase() === email && u.provider === 'local');
-    if (!user) return res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
-    if (!(await bcrypt.compare(password, user.password))) return res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
+    const initial=readDB().users.find(u=>crmAccess.emailKey(u.email)===email&&u.provider==='local');
+    if(!initial||!(await bcrypt.compare(password,initial.password)))return res.status(401).json({error:I18n.t('Courriel ou mot de passe invalide')});
+    const db=readDB();
+    const user=db.users.find(u=>u.id===initial.id&&crmAccess.emailKey(u.email)===email&&u.provider==='local');
+    if(!user||user.password!==initial.password)return res.status(401).json({error:I18n.t('Courriel ou mot de passe invalide')});
     if (user.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
     if (canPromoteAdmin(db, user)) user.role = 'admin';
     else syncUserAccessRole(db, user);
@@ -768,20 +799,19 @@ app.post('/api/users/google', async (req, res) => {
     const { credential } = req.body; if (!credential) return res.status(400).json({ error: I18n.t('Pas de credential') });
     const g = await verifyGoogleToken(credential); const db = readDB();
     db.users = db.users || [];
-    const staffGrant = getStaffGrant(db, g.email);
-    if (staffGrant && !staffGrant.emailVerifiedAt) staffGrant.emailVerifiedAt = new Date().toISOString();
     let user = db.users.find(u => String(u.email || '').toLowerCase() === g.email);
+    const staffGrant = getStaffGrant(db, g.email);
+    const staffMailbox = staffGrant && (staffGrant.userId == null || String(staffGrant.userId) === String(user?.id));
     const isAdmin = (db.adminEmails||[]).map(e=>String(e).toLowerCase()).includes(g.email);
     const isNewAccount = !user;
     if (!user) {
       user = { id: Date.now(), name:g.name, email:g.email, password:'', role:isAdmin?'admin':'user', provider:'google', linkedProviders:['google'], picture:g.picture||'', phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString(), googleLinkedAt:new Date().toISOString() };
       db.users.push(user);
     } else {
-      if (isAdmin && user.role !== 'admin' && user.provider === 'local' && !user.emailVerifiedAt && !user.googleLinkedAt) {
-        // An unverified signup may belong to someone else. The mailbox owner can set
-        // their own local password through the emailed reset link after Google sign-in.
+      if ((isAdmin || staffMailbox) && user.role !== 'admin' && user.provider === 'local' && !verifiedAccount(user)) {
+        // A pre-existing local credential is separate from verified mailbox ownership.
         user.password = '';
-        db.sessions = (db.sessions || []).filter(session => session.userId !== user.id);
+        revokeAccountSessions(db,user);
       }
       user.role = isAdmin ? 'admin' : (user.role || 'user');
       user.name = user.name || g.name;
@@ -793,7 +823,12 @@ app.post('/api/users/google', async (req, res) => {
     user.emailVerifiedAt = user.emailVerifiedAt || new Date().toISOString();
     user.lastLoginAt = new Date().toISOString();
     syncUserAccessRole(db, user);
-    if (staffGrant && !staffGrant.acceptedAt) staffGrant.acceptedAt = new Date().toISOString();
+    if (staffMailbox) {
+      if (!staffGrant.acceptedAt) crmAudit.record(db,{userId:user.id},'staff.inviteAccepted',staffGrant.id);
+      staffGrant.acceptedAt ||= new Date().toISOString();
+      staffGrant.emailVerifiedAt ||= staffGrant.acceptedAt;
+      staffGrant.userId = String(user.id);
+    }
     user.locale = req.locale; writeDB(db);
     const token = createToken(user);
     const emailResult = isNewAccount ? await sendAccountWelcomeEmail(user) : await sendLoginAlertEmail(user);
@@ -802,7 +837,7 @@ app.post('/api/users/google', async (req, res) => {
 });
 
 app.post('/api/users/logout', (req, res) => {
-  const t = req.headers['authorization']?.replace('Bearer ','');
+  const t = bearerToken(req);
   if (t) {
     const db = readDB();
     const tokenHash = hashToken(t);
@@ -847,20 +882,23 @@ app.post('/api/users/reset-password', async (req, res) => {
     if (!token) return res.status(400).json({ error:I18n.t('Lien de réinitialisation invalide') });
     if (password.length < 6) return res.status(400).json({ error:I18n.t('Le mot de passe doit contenir au moins 6 caractères') });
     if (password !== confirmPassword) return res.status(400).json({ error:I18n.t('Les mots de passe ne correspondent pas') });
-    const db = readDB();
-    cleanExpiredPasswordResets(db);
     const tokenHash = hashToken(token);
+    const initial=readDB().passwordResetTokens.find(item=>item.tokenHash===tokenHash&&!item.usedAt&&Date.parse(item.expiresAt)>Date.now());
+    if(!initial)return res.status(400).json({error:I18n.t('Lien de réinitialisation invalide ou expiré')});
+    const hashed=await bcrypt.hash(password,10);
+    const db=readDB();
+    cleanExpiredPasswordResets(db);
     const reset = (db.passwordResetTokens || []).find(item => item.tokenHash === tokenHash && !item.usedAt);
     if (!reset) return res.status(400).json({ error:I18n.t('Ce lien est invalide ou expiré. Demandez un nouveau lien.') });
     const user = (db.users || []).find(item => item.id === reset.userId && item.provider === 'local');
     if (!user) return res.status(400).json({ error:I18n.t('Compte introuvable') });
-    user.password = await bcrypt.hash(password, 10);
+    user.password = hashed;
     reset.usedAt = new Date().toISOString();
     user.emailVerifiedAt = user.emailVerifiedAt || reset.usedAt;
     if (canPromoteAdmin(db, user)) user.role = 'admin';
     else syncUserAccessRole(db, user);
     db.passwordResetTokens = (db.passwordResetTokens || []).filter(item => item.userId !== user.id || item.tokenHash === tokenHash);
-    db.sessions = (db.sessions || []).filter(item => item.userId !== user.id);
+    revokeAccountSessions(db,user);
     writeDB(db);
     const emailResult = await sendPasswordChangedEmail(user);
     res.json({ success:true, message:I18n.t('Votre mot de passe a été modifié. Vous pouvez maintenant vous connecter.'), emailStatus:emailResult.status });
@@ -883,7 +921,11 @@ app.get('/api/staff-invite/accept', (req,res) => {
   grant.inviteTokenHash = '';
   grant.inviteExpiresAt = '';
   const user = (db.users || []).find(item => String(item.email || '').trim().toLowerCase() === String(grant.email || '').trim().toLowerCase());
-  if (user && user.role !== 'admin') { user.emailVerifiedAt = user.emailVerifiedAt || acceptedAt; syncUserAccessRole(db,user); }
+  if (user && verifiedAccount(user) && (grant.userId == null || String(grant.userId) === String(user.id))) {
+    grant.userId = String(user.id);
+    syncUserAccessRole(db,user);
+  }
+  crmAudit.record(db,user&&verifiedAccount(user)?{userId:user.id}:null,'staff.inviteAccepted',grant.id);
   writeDB(db);
   const site = normalizePublicUrl() || '/';
   res.redirect(site === '/' ? '/?staff=accepted' : site + '/?staff=accepted');
@@ -893,45 +935,119 @@ app.get('/api/admin/access-grants', fullAdminOnly, (req,res) => {
   const db=readDB();
   res.json((db.adminAccessGrants || []).map(grant => publicStaffGrant(db,grant)).sort((a,b)=>String(a.name||a.email).localeCompare(String(b.name||b.email))));
 });
+
+app.get('/api/admin/access-grants/audit', fullAdminOnly, (req,res) => {
+  const db=readDB(),events=db.crmAuditEvents;
+  const before=String(req.query.before||'');
+  const index=before?events.findIndex(event=>event.id===before):events.length;
+  if(index<0)return res.status(400).json({error:'Invalid audit cursor'});
+  const rows=events.slice(Math.max(0,index-100),index).reverse();
+  res.set('Cache-Control','private, no-store');
+  res.json({events:rows,nextBefore:index>rows.length?rows.at(-1).id:null});
+});
+
 app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   const db=readDB(), email=String(req.body.email||'').trim().toLowerCase(), name=String(req.body.name||'').replace(/\s+/g,' ').trim().slice(0,80);
   if (!validEmail(email)) return res.status(400).json({error:I18n.t('Courriel invalide')});
-  if ((db.adminEmails||[]).includes(email)) return res.status(400).json({error:I18n.t('Ce compte possède déjà un accès administrateur complet')});
+  if ((db.adminEmails||[]).includes(email)||db.users.some(user=>crmAccess.emailKey(user.email)===email&&user.role==='admin')) return res.status(400).json({error:I18n.t('Ce compte possède déjà un accès administrateur complet')});
   if ((db.adminAccessGrants||[]).some(grant=>String(grant.email||'').toLowerCase()===email)) return res.status(400).json({error:I18n.t('Un accès existe déjà pour ce courriel')});
-  const permissions=normalizeStaffPermissions(req.body.permissions);
+  const permissions=normalizeStaffPermissions(req.body.permissions),crmTeamId=crmAccess.normalizeTeamId(req.body.crmTeamId??'');
   if (!permissions.length) return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
-  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,active:true,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
+  if(crmTeamId===null)return res.status(400).json({error:req.locale==='en'?'Invalid CRM team ID':'Identifiant d’équipe CRM invalide'});
+  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,crmTeamId,active:true,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
   const existingUser=(db.users||[]).find(user=>String(user.email||'').trim().toLowerCase()===email);
-  if(existingUser&&staffEmailVerified(existingUser,grant)){grant.emailVerifiedAt=now;grant.acceptedAt=now;syncUserAccessRole(db,existingUser)}
+  if(existingUser&&verifiedAccount(existingUser)){grant.emailVerifiedAt=now;grant.acceptedAt=now;grant.userId=String(existingUser.id)}
   const rawToken=createStaffInviteToken(grant);
-  db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);writeDB(db);
+  db.adminAccessGrants.push(grant);
+  if(existingUser)syncUserAccessRole(db,existingUser);
+  crmAudit.record(db,req.session,'staff.grantCreated',grant.id,{after:crmAudit.grantState(grant)});
+  writeDB(db);
   const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
   res.json({success:true,grant:publicStaffGrant(db,grant),emailStatus:emailResult.status});
 });
 app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
-  const permissions=normalizeStaffPermissions(req.body.permissions);
+  const permissions=req.body.permissions===undefined?normalizeStaffPermissions(grant.permissions):normalizeStaffPermissions(req.body.permissions);
   if(!permissions.length)return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
-  grant.name=String(req.body.name??grant.name??'').replace(/\s+/g,' ').trim().slice(0,80);grant.permissions=permissions;grant.active=req.body.active===undefined?grant.active:req.body.active!==false;grant.updatedAt=new Date().toISOString();
-  const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(grant.email||'').trim().toLowerCase());if(user&&user.role!=='admin')syncUserAccessRole(db,user);
+  const crmTeamId=crmAccess.normalizeTeamId(req.body.crmTeamId??grant.crmTeamId??'');
+  if(crmTeamId===null|| (req.body.active!==undefined&&typeof req.body.active!=='boolean')){
+    return res.status(400).json({error:req.locale==='en'?'Invalid team or access status':'Équipe ou statut d’accès invalide'});
+  }
+  const previous=crmAudit.grantState(grant);
+  grant.name=String(req.body.name??grant.name??'').replace(/\s+/g,' ').trim().slice(0,80);
+  grant.permissions=permissions;grant.crmTeamId=crmTeamId;grant.updatedAt=new Date().toISOString();
+  const user=db.users.find(item=>crmAccess.emailKey(item.email)===crmAccess.emailKey(grant.email));
+  setStaffGrantState(db,grant,user,req.body.active??previous.active);
+  const next=crmAudit.grantState(grant);
+  if(JSON.stringify(previous)!==JSON.stringify(next))crmAudit.record(db,req.session,'staff.grantChanged',grant.id,{before:previous,after:next});
   writeDB(db);res.json({success:true,grant:publicStaffGrant(db,grant)});
 });
 app.post('/api/admin/access-grants/:id/resend', fullAdminOnly, async (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
-  grant.active=true;grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);writeDB(db);
+  if(grant.active===false)return res.status(409).json({error:req.locale==='en'?'Reactivate this staff grant first':'Réactivez d’abord cet accès'});
+  grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);
+  crmAudit.record(db,req.session,'staff.inviteResent',grant.id);writeDB(db);
   const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);res.json({success:true,emailStatus:emailResult.status,grant:publicStaffGrant(db,grant)});
 });
 app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
-  const db=readDB(), index=(db.adminAccessGrants||[]).findIndex(item=>String(item.id)===String(req.params.id));
-  if(index<0)return res.status(404).json({error:I18n.t('Accès introuvable')});
-  const [removed]=db.adminAccessGrants.splice(index,1);const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(removed.email||'').trim().toLowerCase());if(user&&user.role==='staff')user.role='user';
+  const db=readDB(),grant=db.adminAccessGrants.find(item=>String(item.id)===String(req.params.id));
+  if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
+  if(grant.active===false)return res.json({success:true});
+  const user=db.users.find(item=>crmAccess.emailKey(item.email)===crmAccess.emailKey(grant.email));
+  const before=crmAudit.grantState(grant);
+  setStaffGrantState(db,grant,user,false);
+  grant.updatedAt=new Date().toISOString();
+  crmAudit.record(db,req.session,'staff.deactivated',grant.id,{before,after:crmAudit.grantState(grant)});
   writeDB(db);res.json({success:true});
 });
+
+app.post('/api/admin/access-grants/:id/transfer', fullAdminOnly, (req,res) => {
+  const db=readDB(),grant=db.adminAccessGrants.find(item=>String(item.id)===String(req.params.id));
+  if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
+  const email=crmAccess.emailKey(grant.email);
+  const user=db.users.find(item=>crmAccess.emailKey(item.email)===email);
+  const target=crmAccess.forActor(db,req.session).assignee(req.body.ownerEmail);
+  if(!target||target.email===email)return res.status(400).json({error:req.locale==='en'?'Choose a different active sales owner':'Choisissez un autre responsable actif'});
+  let leads=0,customers=0;
+  const matches=record=>record?.ownerUserId!=null && record.ownerUserId!==''
+    ? String(record.ownerUserId)===String(grant.userId??user?.id??'')
+    : crmAccess.emailKey(record?.owner)===email;
+  function transfer(record,key) {
+    const next={owner:target.email,ownerUserId:target.id};
+    crmAudit.assignmentChange(db,req.session,key,record,next);
+    Object.assign(record,next);
+  }
+  for(const [kind,rows] of [['manual',db.crmLeads||[]],['event',db.eventRequests]]) {
+    for(const item of rows) {
+      if(!matches(item.crm))continue;
+      transfer(item.crm,kind+':'+item.id);
+      item.crm.revision=(Number(item.crm.revision)||0)+1;
+      item.crm.updatedAt=new Date().toISOString();
+      item.crm.updatedBy=req.session.email;
+      leads++;
+    }
+  }
+  for(const [key,record] of Object.entries(db.crmCustomerAssignments)) {
+    if(!matches(record))continue;
+    transfer(record,'customer:'+key);
+    customers++;
+  }
+  if(leads||customers){
+    crmAudit.record(db,req.session,'staff.ownershipTransferred',grant.id,{to:target.id,leads,customers});
+    writeDB(db);
+  }
+  res.json({success:true,leads,customers});
+});
+function canManageWebsiteAccount(db, actor, user, email) {
+  return crmAccess.canManageCustomerAccount(db,actor,email) &&
+    (actor.role==='admin'|| !user || (user.role!=='admin'&&!getStaffGrant(db,user.email)&&(db.adminEmails||[]).every(item=>item!==email)));
+}
+
 app.patch('/api/admin/crm/customers/:email/account', adminOnly, (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
-  if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
+  if(!canManageWebsiteAccount(db,req.session,user,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
   if(req.body?.name!==undefined)user.name=String(req.body.name||'').replace(/\s+/g,' ').trim().slice(0,100);
   if(req.body?.phone!==undefined)user.phone=String(req.body.phone||'').replace(/\s+/g,' ').trim().slice(0,30);
@@ -940,17 +1056,18 @@ app.patch('/api/admin/crm/customers/:email/account', adminOnly, (req,res) => {
 });
 app.post('/api/admin/crm/customers/:email/disable', adminOnly, (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
-  if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
+  if(!canManageWebsiteAccount(db,req.session,user,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
   if(user.role==='admin'||(db.adminEmails||[]).map(v=>String(v).toLowerCase()).includes(email))return res.status(400).json({error:I18n.t('Un compte propriétaire ne peut pas être désactivé ici')});
   const disabled=req.body?.disabled!==false,now=new Date().toISOString();
   user.accountDisabledAt=disabled?now:'';user.accountDisabledBy=disabled?(req.session.email||'admin'):'';user.updatedAt=now;
-  if(disabled)db.sessions=(db.sessions||[]).filter(s=>s.userId!==user.id);
+  if(disabled)revokeAccountSessions(db,user);
+  crmAudit.record(db,req.session,disabled?'account.disabled':'account.enabled','user:'+user.id);
   writeDB(db);res.json({success:true,disabled,disabledAt:user.accountDisabledAt||''});
 });
 app.post('/api/admin/crm/customers/:email/password-reset', adminOnly, async (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
-  if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
+  if(!canManageWebsiteAccount(db,req.session,user,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
   if(user.provider!=='local'&&!String(user.linkedProviders||[]).includes('local'))return res.status(400).json({error:I18n.t('Ce compte utilise Google pour la connexion')});
   cleanExpiredPasswordResets(db);const rawToken=crypto.randomBytes(32).toString('hex'),now=new Date();
@@ -959,7 +1076,7 @@ app.post('/api/admin/crm/customers/:email/password-reset', adminOnly, async (req
 });
 app.post('/api/admin/crm/customers/:email/resend-welcome', adminOnly, async (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
-  if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
+  if(!canManageWebsiteAccount(db,req.session,user,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
   const result=await sendAccountWelcomeEmail(user,Date.now().toString(36));res.json({success:true,emailStatus:result.status});
 });
@@ -3296,7 +3413,7 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.eventRequests||[]).find(item=>item.id===parseInt(req.params.id));
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
   const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
-  if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase())return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
+  if(!hasEventsPermission&&!crmAccess.forActor(db,req.session).owns(request.crm||{}))return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   const pricing=eventQuotePricing(db,request,req.body||{});
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
@@ -3307,7 +3424,7 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   const request = (db.eventRequests || []).find(item => item.id === parseInt(req.params.id));
   if (!request) return res.status(404).json({ error:I18n.t('Demande non trouvée') });
   const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
-  if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase()){
+  if(!hasEventsPermission&&!crmAccess.forActor(db,req.session).owns(request.crm||{})){
     return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   }
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });

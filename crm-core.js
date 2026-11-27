@@ -42,6 +42,7 @@ function crmMeta(raw={}){
       error:text(raw.calendar?.error,1000)
     },
     owner:text(raw.owner,240),
+    ownerUserId:raw.ownerUserId==null||raw.ownerUserId===''?null:String(raw.ownerUserId),
     tags:list(raw.tags),
     adminNote:text(raw.adminNote,3000),
     lostReason:CRM_LOST_REASONS.includes(String(raw.lostReason||''))?String(raw.lostReason):'',
@@ -121,10 +122,13 @@ function buildCustomerIndex(db={}){
   for(const order of orders){const c=ensure(orderEmail(order,usersById),orderName(order,usersById),order?.customer?.phone);if(c)c.orders.push(order)}
   for(const request of eventRequests){const c=ensure(request.email,request.name,request.phone);if(c)c.eventRequests.push(request)}
   for(const booking of bookings){const c=ensure(booking.email||booking.customer?.email,booking.name||booking.customer?.name,booking.phone||booking.customer?.phone);if(c)c.bookings.push(booking)}
+  for(const [email,assignment] of Object.entries(db.crmCustomerAssignments||{})){
+    const c=ensure(email);if(c)c.assignment=assignment;
+  }
   for(const lead of manualLeads){if(lead.convertedEventRequestId)continue;const c=ensure(lead.email,lead.name,lead.phone);if(c)c.manualLeads.push(lead)}
   // Customer support and contact requests are managed only in the support inbox.
   // A bare account without a sale or commercial opportunity is not a sales record.
-  return Array.from(map.values()).filter(c=>c.orders.length||c.bookings.length||c.eventRequests.length||c.manualLeads.length).map(c=>{
+  return Array.from(map.values()).filter(c=>c.assignment||c.orders.length||c.bookings.length||c.eventRequests.length||c.manualLeads.length).map(c=>{
     const paid=c.orders.filter(paidOrder),orderSpend=money(c.orders.reduce((sum,o)=>sum+netOrder(o),0)),eventSpend=money(c.eventRequests.reduce((sum,r)=>sum+netEvent(r),0)),lifetimeSpend=money(orderSpend+eventSpend);
     const dates=[
       c.account?.createdAt,c.account?.lastLoginAt,c.meta.updatedAt,
@@ -143,6 +147,7 @@ function buildCustomerIndex(db={}){
       eventRequestCount:c.eventRequests.length,bookingCount:c.bookings.length,contactCount:c.contacts.length,
       leadCount:c.eventRequests.length+c.contacts.length+c.manualLeads.length,lastActivity:dates.length?dates[dates.length-1]:'',
       owners:list([
+        c.assignment?.owner,
         ...c.eventRequests.map(x=>x.crm?.owner),
         ...c.contacts.map(x=>x.crm?.owner),
         ...c.manualLeads.map(x=>x.crm?.owner)
@@ -236,6 +241,7 @@ function createManualLead(db,input={},actor=''){
     createdAt,updatedAt:createdAt,
     crm:{status:CRM_LEAD_STATUSES.includes(String(input.status||''))?String(input.status):'new',nextFollowUp:text(input.nextFollowUp,40),followUpType:['call','email','meeting','quote','other'].includes(String(input.followUpType||''))?String(input.followUpType):'call',followUpDuration:Math.max(5,Math.min(480,Number(input.followUpDuration)||30)),calendar:{eventId:'',htmlLink:'',status:'',syncedAt:'',error:''},owner:text(input.owner,240),tags:list(input.tags),adminNote:text(input.adminNote,3000),lostReason:'',finalValue:0,wonAt:'',lostAt:'',createdBy:text(actor,240),updatedBy:text(actor,240),updatedAt:createdAt,statusHistory:[{status:'new',at:createdAt,by:text(actor,240)}]}
   };
+  lead.crm.ownerUserId=input.ownerUserId??null;
   lead.crm.tasks=[];lead.crm.activities=[];workflow.applyLegacy(lead.crm,{nextFollowUp:'',status:'new'},{nextFollowUp:input.nextFollowUp||''},actor);db.crmLeads.push(lead);return leadFromManual(lead);
 }
 function syncEventWorkflow(db,id,signal,actor='system',options={}){
@@ -282,7 +288,7 @@ function updateLead(db,kind,id,patch={},actor=''){
     followUpType:['call','email','meeting','quote','other'].includes(String(patch.followUpType??current.followUpType))?String(patch.followUpType??current.followUpType):current.followUpType,
     followUpDuration:Math.max(5,Math.min(480,Number(patch.followUpDuration??current.followUpDuration)||30)),
     calendar:current.calendar,
-    owner:text(patch.owner??current.owner,240),
+    owner:text(patch.owner??current.owner,240),ownerUserId:patch.ownerUserId===undefined?current.ownerUserId:patch.ownerUserId,
     tags:patch.tags===undefined?current.tags:list(patch.tags),adminNote:text(patch.adminNote??current.adminNote,3000),
     lostReason,finalValue:patch.finalValue===undefined?current.finalValue:money(patch.finalValue),wonAt,refundedAt,lostAt,
     createdBy:current.createdBy||text(actor,240),updatedBy:text(actor,240),updatedAt:now,statusHistory:history,revision:current.revision+1
