@@ -1,8 +1,8 @@
 # Arty CRM V3 Development Roadmap
 
-**27 November 2026 · Phase 2 sales records**
+**27 November 2026 · Phase 3 pipelines and quotations**
 
-Development branch `feature/arty-crm-v3`. Phase 0 audited `main` at `00eb1a650ce8dec16253225c1f3c50764c81a864`. Phase 1 repaired the regression harness and added staff authorization and PostgreSQL rehearsal tools. Phase 2 added the sales-record workspace and its PostgreSQL store for isolated review. [Phase 1 operations](crm-phase-1.md) · [Phase 2 sales records](crm-phase-2.md)
+Development branch `feature/arty-crm-v3`. Phase 0 audited `main` at `00eb1a650ce8dec16253225c1f3c50764c81a864`. Phase 1 repaired the regression harness and added authorization and migration rehearsal tools. Phase 2 introduced relational sales records. Phase 3 adds bilingual board and table views, versioned quotes, and partnership agreements. [Phase 1 operations](crm-phase-1.md) · [Phase 2 sales records](crm-phase-2.md) · [Phase 3 pipelines and quotations](crm-phase-3.md)
 
 ## Phase tracker
 
@@ -10,9 +10,9 @@ Development branch `feature/arty-crm-v3`. Phase 0 audited `main` at `00eb1a650ce
 | --- | --- | --- |
 | 0 · Audit | Approved | Verified repository, deployment configuration, eight limitations and the existing failing baseline. |
 | 1 · Persistence and security | Approved to proceed | Shared authorization, team and record scope, archive/restore, audited staff and export actions, versioned PostgreSQL migrations, synthetic import and backup/restore rehearsal, and passing branch CI. |
-| 2 · Sales records | Ready for owner review | Companies, contacts, early leads, opportunities, private attachments, duplicates, conversion and scoped links to customer and private-event history. Validate staging and approve any production use separately. |
-| 3 · Pipelines and quotes | Awaiting approval | Configurable partnership, wholesale/product and events pipelines. Versioned bilingual quotes and agreements use their appropriate order, payment or event path. |
-| 4 · Workspace | Planned | Verified individual Gmail and Calendar connections, authorized sending, threading and scoped sync. Preserve legacy Calendar references while moving future CRM events. |
+| 2 · Sales records | Approved to proceed | Companies, contacts, early leads, opportunities, private attachments, duplicates, conversion and scoped links to customer and private-event history. |
+| 3 · Pipelines and quotes | Ready for owner review | Configurable partnership, product/wholesale and event pipelines, versioned quotes and agreements, customer decisions, branded PDFs, and payment links through the appropriate existing order or event flow. |
+| 4 · Workspace | Awaiting approval | Verified individual Gmail and Calendar connections, authorized sending, threading and scoped sync. Preserve legacy Calendar references while moving future CRM events. |
 | 5 · CRM workspace | Planned | Bilingual responsive My Day, Inbox and record views with accessible navigation and real viewport verification. |
 | 6 · Productivity | Planned | Templates, validated imports, human-approved follow-ups and optional AI. Obtain compliance and provider approval before enabling corresponding workflows. |
 | 7 · Reporting | Planned | Team and personal dashboards, targets, assignment rules and finance reconciliation. Commission calculations require approval of compensation rules. |
@@ -24,6 +24,7 @@ Development branch `feature/arty-crm-v3`. Phase 0 audited `main` at `00eb1a650ce
 - Move CRM data to PostgreSQL by domain with one authoritative writer per record. Phase 2 relational writes cover new sales records only. Embedded event and checkout data remain authoritative in JSON. Links use stable IDs and current access checks. Preserve payment references, upload URLs and legacy histories.
 - Use server-side identity, action, team, object and field checks. A sales assignment can reveal the authorized lead context. Access to website purchases and account controls requires an explicit customer assignment plus the specific capability.
 - Verify in isolation using synthetic fixtures and provider stubs. Keep production credentials, backups and customer data outside GitHub. Use dedicated test accounts and Stripe test mode for later provider checks.
+- Defer Render PostgreSQL and hosted end-to-end testing to final release staging. Use disposable local databases and synthetic records for development. Keep quote and agreement status separate from settled revenue.
 - Production auto-deploys from `main`. Use the feature branch and stop at the end of each phase until the owner approves continuation.
 
 ## Phase 1 validation handoff
@@ -34,4 +35,10 @@ Update this roadmap at each phase with test results, decisions, schema changes, 
 
 ## Phase 2 validation handoff
 
-Review the bilingual sales-record workspace with synthetic data. Validate staff scope and reassignment, partial lead qualification, repeatable conversion, merges, private downloads, archiving, consent and reminders. Validate the migration and verify both stores and their links during staging recovery. Phase 3 awaits approval after review.
+Review the bilingual sales-record workspace with synthetic data. Validate staff scope and reassignment, partial lead qualification, repeatable conversion, merges, private downloads, archiving, consent and reminders. Validate the migration and verify both stores and their links during staging recovery.
+
+## Phase 3 validation handoff
+
+Review the three pipelines, custom labels and stages, quote revisions and decisions, PDF layout, product inventory and Stripe Checkout handoff, event inquiry payment linkage and partnership renewal dates. Confirm the customer shares and mocked provider results on the feature branch. Reserve hosted acceptance testing and any live provider or data change for separate approval. Phase 4 awaits approval.
+
+Local verification passed 206 regression tests, 36 workspace tests, 24 mobile commerce checks and 11 PostgreSQL tests. A logical restore matched the pipeline, quote, agreement and existing sales data by count and content. The sample quote and a three-page fixture were rendered and checked.
