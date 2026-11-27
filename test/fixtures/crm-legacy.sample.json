@@ -1,0 +1,19 @@
+{
+  "adminEmails": ["owner@example.test"],
+  "users": [{"id": 1, "email": "owner@example.test", "role": "admin"}, {"id": 2, "email": "sales@example.test", "emailVerifiedAt": "2026-09-01T00:00:00Z"}, {"id": 3, "email": "customer@example.test"}],
+  "adminAccessGrants": [{"id": "G1", "userId": "2", "email": "sales@example.test", "active": true, "crmTeamId": "studio", "permissions": ["leads", "customers"]}],
+  "sessions": [{"userId": 3, "fixture": true}],
+  "orders": [{"id": "O1", "userId": 3, "total": 105.5, "paymentStatus": "paid", "paymentReference": "fixture-payment", "refundedTotal": 5.5}, {"id": "O2", "total": 12, "isTest": true, "paymentStatus": "paid"}],
+  "refunds": [{"id": "R1", "orderId": "O1", "status": "succeeded", "amount": "5.50"}],
+  "events": [{"id": 55, "uid": "EVT-EXAMPLE", "status": "published"}],
+  "bookings": [{"id": "B1", "sourceOrderId": "O1", "eventId": 55, "eventUid": "EVT-EXAMPLE", "total": 105.5}, {"id": "B2", "eventId": 55, "paymentStatus": "paid", "paymentMethod": "e_transfer", "manualPayment": {"amount": 30}}],
+  "eventRequests": [{"id": 80, "reference": "EVT-80", "quoteAmount": 85.25, "paymentAmountReceived": 85.25, "quoteRefundedTotal": 10.25, "crm": {"status": "won", "ownerUserId": "2", "owner": "sales@example.test"}}],
+  "crmLeads": [{"id": "L1", "crm": {"owner": "sales@example.test", "status": "contacted", "nextFollowUp": "2026-11-30T10:30", "calendar": {"eventId": "fixture-reminder"}, "activities": [{"id": "A1", "type": "call", "at": "2026-11-17T12:00:00Z"}]}}],
+  "crmHiddenLeads": [{"key": "manual:L1", "hiddenAt": "2026-11-20T12:00:00Z"}],
+  "crmCustomerAssignments": {"customer@example.test": {"ownerUserId": "2", "accountUserId": "3", "owner": "sales@example.test"}},
+  "crmAuditEvents": [{"id": "AUDIT-1", "at": "2026-11-20T12:00:00Z", "actorUserId": "1", "action": "lead.archived", "target": "manual:L1", "details": {}}],
+  "supportRequests": [{"id": "SUP-1", "userId": 3}],
+  "contactRequests": [],
+  "adminNotificationReads": {},
+  "historicalUnclassified": [null, {"flag": true}]
+}
