@@ -56,7 +56,7 @@ function addCrmTab(){
 }
 function ensurePanels(){
   const container=document.querySelector('.admin-pro-container')||document.querySelector('#page-admin .container');if(!container)return;
-  for(const [id,after] of [['adminCrmOverviewPanel','adminDashboardPanel'],['adminCrmCustomersPanel','adminCrmOverviewPanel'],['adminCrmLeadsPanel','adminCrmCustomersPanel']]){
+  for(const [id,after] of [['adminCrmOverviewPanel','adminDashboardPanel'],['adminCrmCustomersPanel','adminCrmOverviewPanel'],['adminCrmLeadsPanel','adminCrmCustomersPanel'],['adminCrmSalesPanel','adminCrmLeadsPanel']]){
     if(document.getElementById(id))continue;
     const p=document.createElement('div');p.id=id;p.style.display='none';
     const anchor=document.getElementById(after);anchor?.insertAdjacentElement('afterend',p)||container.appendChild(p);
@@ -73,6 +73,7 @@ function crmNav(active){
   if(has('crm_dashboard'))items.push(['overview',T('Ma journée','My day'),T('Priorités et prochains échanges','Priorities & next conversations')]);
   if(has('leads'))items.push(['leads',T('Prospects','Leads'),T('Pipeline et ventes','Pipeline & sales')]);
   if(has('customers'))items.push(['customers',T('Clients','Customers'),T('Profils et historique','Profiles & history')]);
+  if(has('leads')&&window.ARTYSales)items.push(['sales',T('Dossiers commerciaux','Sales records'),T('Entreprises et opportunités','Companies & opportunities')]);
   return `<div class="crm-workspace-head"><div><span>ARTY CRM</span><strong>${T('Relations clients','Customer relationships')}</strong></div><nav class="crm-subnav" aria-label="${T('Navigation CRM','CRM navigation')}">${items.map(([key,label,sub])=>`<button type="button" class="${active===key?'active':''}" onclick="ARTYCRM.section('${key}')"><span>${esc(label)}</span><small>${esc(sub)}</small></button>`).join('')}</nav></div>`;
 }
 function ensure(){
@@ -330,6 +331,7 @@ function renderLeadActions(){
       ${l.kind==='event'&&l.status==='won'&&has('events')&&Number(l.quoteNetPaid||0)>0&&l.quoteRefundStatus!=='refund_pending'?`<button class="crm-action-tile danger" onclick="ARTYCRM.refundEventLead()"><span>↩</span><strong>${T('Rembourser','Refund payment')}</strong><small>${T('Remboursement Stripe sécurisé','Secure Stripe refund')}</small></button>`:''}
       ${!terminal?`<button class="crm-action-tile danger" onclick="ARTYCRM.renderLostAction()"><span>×</span><strong>${T('Marquer perdu','Mark lost')}</strong><small>${T('Enregistrer la raison','Record the reason')}</small></button>`:''}
       <button class="crm-action-tile secondary" onclick="ARTYCRM.renderLeadEditor()"><span>⋯</span><strong>${T('Modifier les détails','Edit details')}</strong><small>${T('Champs avancés du prospect','Advanced lead fields')}</small></button>
+      ${window.ARTYSales?`<button class="crm-action-tile secondary" onclick="ARTYCRM.openSalesOpportunity()"><span>↗</span><strong>${T('Opportunité associée','Linked opportunity')}</strong><small>${T('Ouvrir ou créer le dossier','Open or create the record')}</small></button>`:''}
       ${['event','manual'].includes(l.kind)&&has('leads')?`<button class="crm-action-tile danger" onclick="ARTYCRM.archiveLead()"><span>−</span><strong>${T('Retirer du CRM','Remove from CRM')}</strong><small>${T('Garder les données et le service client','Keep original records')}</small></button>`:''}
 
     </div>
@@ -594,6 +596,7 @@ async function section(next){
   if(next==='overview'&&!has('crm_dashboard'))next=defaultSection();
   if(next==='leads'&&!has('leads'))next=defaultSection();
   if(next==='customers'&&!has('customers'))next=defaultSection();
+  if(next==='sales'&&(!has('leads')||!window.ARTYSales))next=defaultSection();
   state.activeSection=next;
   document.querySelectorAll('#page-admin [id^="adminCrm"][id$="Panel"]').forEach(x=>x.style.display='none');
   if(next==='overview'){
@@ -602,6 +605,9 @@ async function section(next){
   }else if(next==='leads'){
     const panel=document.getElementById('adminCrmLeadsPanel');if(panel)panel.style.display='block';
     await Promise.all([loadLeads(),loadHiddenLeads(),loadOverview()]);renderLeads();
+  }else if(next==='sales'){
+    const panel=document.getElementById('adminCrmSalesPanel');
+    if(panel){panel.style.display='block';panel.innerHTML=crmNav('sales');await window.ARTYSales.mount(panel)}
   }else{
     const panel=document.getElementById('adminCrmCustomersPanel');if(panel)panel.style.display='block';
     await loadCustomers();renderCustomers();
@@ -611,7 +617,7 @@ async function showCrm(button){
   if(!(has('crm_dashboard')||has('customers')||has('leads')))return;
   ensure();document.querySelectorAll('.admin-tab').forEach(x=>x.classList.remove('active'));(button||document.querySelector('[data-crm-main]'))?.classList.add('active');
   document.querySelectorAll('#page-admin [id^="admin"][id$="Panel"]').forEach(x=>x.style.display='none');
-  await section(state.activeSection&&((state.activeSection==='overview'&&has('crm_dashboard'))||(state.activeSection==='leads'&&has('leads'))||(state.activeSection==='customers'&&has('customers')))?state.activeSection:defaultSection());
+  await section(state.activeSection&&((state.activeSection==='overview'&&has('crm_dashboard'))||(['leads','sales'].includes(state.activeSection)&&has('leads'))||(state.activeSection==='customers'&&has('customers')))?state.activeSection:defaultSection());
 }
 
 function install(){
@@ -648,6 +654,7 @@ try{state.leadView=localStorage.getItem('arty-crm-view-mode')==='board'?'board':
 document.addEventListener('keydown',e=>{const m=document.getElementById('crmLeadModal');if(!m||m.hidden)return;if(e.key==='Escape'){e.preventDefault();closeLeadEditor()}if(e.key==='Tab'){const nodes=[...m.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary')].filter(n=>n.getAttribute('tabindex')!=='-1'&&!n.closest('[hidden]'));if(!nodes.length)return;const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}});
 
 window.ARTYCRM={
+  openSalesOpportunity:async()=>{const lead=state.editingLead;if(!lead||!window.ARTYSales)return;try{await window.ARTYSales.fromLegacy(lead.kind,lead.id)}catch(error){showToast(error.message,'error')}},
   saveCustomerOwner,archiveLead,restoreLead,openTask,taskForm,newTaskForm,renderActivityForm,saveActivity:()=>guarded(saveActivity),retryCalendar:()=>guarded(retryCalendar),openClientFromLead,openSupport,
   activityFilter:q=>{state.activityFilter=q;renderCustomerDetail()},
   dayQueue:q=>{state.dayQueue=q;renderOverview()},dayOwner:q=>{state.dayOwner=q;renderOverview()},leadPreset:q=>{state.leadPreset=q;saveView('preset',q);renderLeads()},leadView:q=>{state.leadView=q;saveView('mode',q);renderLeads()},

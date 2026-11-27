@@ -10,9 +10,9 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test \"test/*.test.js\"",
-    "test:workspaces": "node --test test/crm-production.cjs test/crm-workspace-dom.cjs test/contact-center/production-smoke.cjs test/contact-center/check.cjs",
+    "test:workspaces": "node --test test/crm-production.cjs test/crm-workspace-dom.cjs test/crm-sales-dom.cjs test/contact-center/production-smoke.cjs test/contact-center/check.cjs",
     "test:mobile": "node test/mobile-commerce/check.cjs",
-    "test:postgres": "node --test test/crm-postgres.cjs",
+    "test:postgres": "node --test test/crm-postgres.cjs test/crm-sales-postgres.cjs",
     "crm:db": "node scripts/crm-db.cjs"
   },
   "dependencies": {
