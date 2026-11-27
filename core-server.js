@@ -13,6 +13,7 @@ const commerceCore = require('./commerce-core');
 const crmCore = require('./crm-core');
 const crmAccess = require('./crm-access');
 const crmAudit = require('./crm-audit');
+const { createCheckout, isMatchingQuoteIntent } = require('./crm-quote-checkout');
 const { findActiveGrant: getStaffGrant, verifiedAccount } = crmAccess;
 const contactCore = require('./contact-core');
 const googleCalendar = require('./google-calendar');
@@ -44,7 +45,8 @@ app.use(createRateLimiter({ windowMs: 5 * 60 * 1000, max: 1200, scope: 'site' })
 app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
-  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/orders']
+  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/orders'],
+  routeLimits: [{ method:'POST',path:/^\/api\/admin\/crm\/sales\/records\/[a-f0-9-]{36}\/attachments\/?$/i,maxBytes:3*1024*1024 }],
 }));
 
 // Compress HTML, CSS, JavaScript, JSON and other text responses before Render
@@ -95,7 +97,11 @@ app.use(express.static(PUBLIC_DIR, {
   lastModified: true,
   maxAge: '1h',
   setHeaders(res, filePath) {
-    if (path.basename(filePath).toLowerCase() === 'index.html') {
+    if (path.basename(filePath).toLowerCase() === 'sales-quote.html') {
+      res.setHeader('Cache-Control','no-store');
+      res.setHeader('Referrer-Policy','no-referrer');
+      res.setHeader('X-Robots-Tag','noindex, nofollow');
+    } else if (path.basename(filePath).toLowerCase() === 'index.html') {
       res.setHeader('Cache-Control', 'no-cache');
     } else {
       res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=604800');
@@ -103,7 +109,11 @@ app.use(express.static(PUBLIC_DIR, {
   }
 }));
 app.use('/api', localeMiddleware);
-require('./app-server').installExtensionRoutes(app, {readDb:readDB, writeDb:writeDB, adminOnly, resolveSession, hashToken});
+const quotePayments=createCheckout({
+  readDb:readDB,writeDb:writeDB,stripeReady:isTicketPaymentEnabled,stripeEnvironment,stripeRequest,publicUrl:normalizePublicUrl,
+  buildOrderItems,reserveInventory:reserveInventoryForItems,releaseInventory:releaseInventoryForItems,recordCancellation:orderCancellation.recordCancellation,
+});
+require('./app-server').installExtensionRoutes(app, {readDb:readDB, writeDb:writeDB, adminOnly, resolveSession, hashToken, quotePayments});
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
@@ -2428,13 +2438,22 @@ function createStripePaymentIntentForEventQuote(request) {
     description:I18n.msg`Devis événement ARTY ${request.reference}`,
     'metadata[eventRequestId]':String(request.id),
     'metadata[eventRequestReference]':request.reference || '',
+    'metadata[crmQuoteId]':request.crmQuoteId || '',
     'metadata[source]':'arty-event-quote'
-  });
+  }, request.crmQuoteId ? { 'Idempotency-Key':'arty-crm-event-'+request.crmQuoteId } : {});
 }
 function syncEventRequestFromStripePaymentIntent(db, paymentIntent, source = 'stripe') {
   const requestId = paymentIntent?.metadata?.eventRequestId || '';
   const request = (db.eventRequests || []).find(item => String(item.id) === String(requestId) || String(item.paymentReference || '') === String(paymentIntent?.id || ''));
   if (!request) return null;
+  if (request.crmQuoteId) {
+    const amount=stripeAmountCents(request.quoteAmount);
+    if (paymentIntent.metadata?.crmQuoteId!==request.crmQuoteId || paymentIntent.currency!=='cad' ||
+        paymentIntent.amount!==amount || typeof paymentIntent.livemode!=='boolean' ||
+        (request.paymentReference && request.paymentReference!==paymentIntent.id) ||
+        (paymentIntent.status==='succeeded' ? paymentIntent.amount_received!==amount : Boolean(request.quotePaidAt))) return null;
+    request.isTest=!paymentIntent.livemode;
+  }
   request.paymentReference = paymentIntent.id || request.paymentReference || '';
   request.paymentLastSyncedAt = new Date().toISOString();
   request.paymentLastSource = source;
@@ -3008,6 +3027,10 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   if (!allowed.includes(status)) return res.status(400).json({ error: I18n.t('Statut invalide') });
 
   const order = db.orders[i];
+  if (order.crmQuoteId && !order.stripe?.amountReceived && ['payée','préparation','expédiée','livrée','annulée','remboursée'].includes(status) &&
+      !(status==='annulée' && order.paymentStatus==='cancelled')) {
+    return res.status(409).json({error:req.locale==='en'?'This quote order requires Stripe payment or checkout expiry.':'Cette commande sur devis exige le paiement Stripe ou l’expiration du paiement.'});
+  }
   if (status === 'payée' && order.eventSeatsReleased && eventTicketItems(order).length) return res.status(409).json({ error:'Cette réservation de billets a expiré. Créez une nouvelle commande selon la capacité disponible.' });
   const oldStatus = order.status;
   order.status = status;
@@ -3386,8 +3409,11 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
   const current = db.eventRequests[i];
   const allowedStatuses = ['nouvelle','en étude','contactée','devis préparé','paiement prêt','payée','fermée'];
   const requestedStatus = allowedStatuses.includes(String(req.body.status || '')) ? String(req.body.status) : current.status;
+  if (current.crmQuoteId && requestedStatus==='payée' && !current.quotePaidAt) {
+    return res.status(409).json({error:req.locale==='en'?'This event quote requires Stripe confirmation.':'Ce devis événementiel nécessite la confirmation de Stripe.'});
+  }
   const nextStatus = current.quoteRefundStatus==='refunded'||current.quotePaymentStatus==='refunded' ? 'remboursée' : current.quotePaymentStatus==='paid'||current.quotePaymentStatus==='refund_pending' ? 'payée' : requestedStatus;
-  const financialLocked=Boolean(current.quotePaidAt)||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
+  const financialLocked=Boolean(current.crmQuoteId || current.quotePaidAt)||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
   const pricing=financialLocked?{
     quoteSubtotal:money(current.quoteSubtotal??current.quoteAmount??0),quoteShipping:money(current.quoteShipping||0),quoteTaxTotal:money(current.quoteTaxTotal||0),
     quoteTaxLines:Array.isArray(current.quoteTaxLines)?current.quoteTaxLines:[],quoteTaxProvince:current.quoteTaxProvince||'',quoteTaxRate:Number(current.quoteTaxRate||0),
@@ -3398,7 +3424,7 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
     ...pricing,
     status:nextStatus,
     adminNote:String(req.body.adminNote ?? current.adminNote ?? '').trim().slice(0, 3000),
-    quoteDescription:String(req.body.quoteDescription ?? current.quoteDescription ?? '').trim().slice(0, 3000),
+    quoteDescription:current.crmQuoteId ? current.quoteDescription : String(req.body.quoteDescription ?? current.quoteDescription ?? '').trim().slice(0, 3000),
     updatedAt:new Date().toISOString()
   };
   applyEventQuotePricing(db.eventRequests[i],pricing);
@@ -3428,6 +3454,7 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   if(!hasEventsPermission&&!crmAccess.forActor(db,req.session).owns(request.crm||{})){
     return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   }
+  if (request.crmQuoteId) return res.status(409).json({error:req.locale==='en'?'Use the linked CRM quote for this payment.':'Utilisez le devis CRM lié pour ce paiement.'});
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });
   if(['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||'')))return res.status(409).json({error:I18n.t('Ce devis est déjà payé ou en cours de remboursement')});
   const pricing=eventQuotePricing(db,request,req.body||{});
@@ -4206,6 +4233,7 @@ function syncOrderFromStripePaymentIntent(db, pi, source = 'stripe') {
   const orderId = pi.metadata?.orderId || '';
   const order = (db.orders || []).find(o => String(o.id) === String(orderId) || String(o.paymentReference || '') === String(pi.id));
   if (!order) return null;
+  if (order.crmQuoteId && !isMatchingQuoteIntent(order,pi)) return null;
   order.paymentProvider = 'stripe';
   order.paymentReference = pi.id || order.paymentReference || '';
   if (typeof pi.livemode === 'boolean') {
@@ -4268,6 +4296,7 @@ async function handleStripeWebhook(req, res) {
     const event = JSON.parse(req.body.toString('utf8'));
     const db = readDB();
     const obj = event.data?.object || {};
+    if (event.type==='checkout.session.expired' && quotePayments.expire(db,obj)) writeDB(db);
     if (event.type && event.type.startsWith('payment_intent.')) {
       const order = syncOrderFromStripePaymentIntent(db, obj, 'webhook:' + event.type);
       const eventRequest = syncEventRequestFromStripePaymentIntent(db, obj, 'webhook:' + event.type);

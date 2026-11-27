@@ -56,7 +56,7 @@ function addCrmTab(){
 }
 function ensurePanels(){
   const container=document.querySelector('.admin-pro-container')||document.querySelector('#page-admin .container');if(!container)return;
-  for(const [id,after] of [['adminCrmOverviewPanel','adminDashboardPanel'],['adminCrmCustomersPanel','adminCrmOverviewPanel'],['adminCrmLeadsPanel','adminCrmCustomersPanel'],['adminCrmSalesPanel','adminCrmLeadsPanel']]){
+  for(const [id,after] of [['adminCrmOverviewPanel','adminDashboardPanel'],['adminCrmCustomersPanel','adminCrmOverviewPanel'],['adminCrmLeadsPanel','adminCrmCustomersPanel'],['adminCrmSalesPanel','adminCrmLeadsPanel'],['adminCrmPipelinePanel','adminCrmSalesPanel']]){
     if(document.getElementById(id))continue;
     const p=document.createElement('div');p.id=id;p.style.display='none';
     const anchor=document.getElementById(after);anchor?.insertAdjacentElement('afterend',p)||container.appendChild(p);
@@ -74,6 +74,7 @@ function crmNav(active){
   if(has('leads'))items.push(['leads',T('Prospects','Leads'),T('Pipeline et ventes','Pipeline & sales')]);
   if(has('customers'))items.push(['customers',T('Clients','Customers'),T('Profils et historique','Profiles & history')]);
   if(has('leads')&&window.ARTYSales)items.push(['sales',T('Dossiers commerciaux','Sales records'),T('Entreprises et opportunités','Companies & opportunities')]);
+  if(has('leads')&&window.ARTYPipeline)items.push(['pipelines',T('Filières et devis','Pipelines & quotes'),T('Offres et ententes','Offers & agreements')]);
   return `<div class="crm-workspace-head"><div><span>ARTY CRM</span><strong>${T('Relations clients','Customer relationships')}</strong></div><nav class="crm-subnav" aria-label="${T('Navigation CRM','CRM navigation')}">${items.map(([key,label,sub])=>`<button type="button" class="${active===key?'active':''}" onclick="ARTYCRM.section('${key}')"><span>${esc(label)}</span><small>${esc(sub)}</small></button>`).join('')}</nav></div>`;
 }
 function ensure(){
@@ -597,6 +598,7 @@ async function section(next){
   if(next==='leads'&&!has('leads'))next=defaultSection();
   if(next==='customers'&&!has('customers'))next=defaultSection();
   if(next==='sales'&&(!has('leads')||!window.ARTYSales))next=defaultSection();
+  if(next==='pipelines'&&(!has('leads')||!window.ARTYPipeline))next=defaultSection();
   state.activeSection=next;
   document.querySelectorAll('#page-admin [id^="adminCrm"][id$="Panel"]').forEach(x=>x.style.display='none');
   if(next==='overview'){
@@ -608,6 +610,9 @@ async function section(next){
   }else if(next==='sales'){
     const panel=document.getElementById('adminCrmSalesPanel');
     if(panel){panel.style.display='block';panel.innerHTML=crmNav('sales');await window.ARTYSales.mount(panel)}
+  }else if(next==='pipelines'){
+    const panel=document.getElementById('adminCrmPipelinePanel');
+    if(panel){panel.style.display='block';panel.innerHTML=crmNav('pipelines');await window.ARTYPipeline.mount(panel)}
   }else{
     const panel=document.getElementById('adminCrmCustomersPanel');if(panel)panel.style.display='block';
     await loadCustomers();renderCustomers();
@@ -617,7 +622,7 @@ async function showCrm(button){
   if(!(has('crm_dashboard')||has('customers')||has('leads')))return;
   ensure();document.querySelectorAll('.admin-tab').forEach(x=>x.classList.remove('active'));(button||document.querySelector('[data-crm-main]'))?.classList.add('active');
   document.querySelectorAll('#page-admin [id^="admin"][id$="Panel"]').forEach(x=>x.style.display='none');
-  await section(state.activeSection&&((state.activeSection==='overview'&&has('crm_dashboard'))||(['leads','sales'].includes(state.activeSection)&&has('leads'))||(state.activeSection==='customers'&&has('customers')))?state.activeSection:defaultSection());
+  await section(state.activeSection&&((state.activeSection==='overview'&&has('crm_dashboard'))||(['leads','sales','pipelines'].includes(state.activeSection)&&has('leads'))||(state.activeSection==='customers'&&has('customers')))?state.activeSection:defaultSection());
 }
 
 function install(){

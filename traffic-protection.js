@@ -74,7 +74,8 @@ function createSecurityHeaders() {
 function createRequestSizeGuard({
   defaultMaxBytes = 2 * 1024 * 1024,
   largeMaxBytes = 30 * 1024 * 1024,
-  largeRoutes = []
+  largeRoutes = [],
+  routeLimits = [],
 } = {}) {
   const large = new Set(largeRoutes);
   return function requestSizeGuard(req, res, next) {
@@ -83,7 +84,8 @@ function createRequestSizeGuard({
     const contentLength = Number(raw);
     if (!Number.isFinite(contentLength) || contentLength < 0) return res.status(400).json({ error: 'Invalid Content-Length' });
     const route = String(req.path || req.url || '').split('?')[0];
-    const maxBytes = large.has(route) ? largeMaxBytes : defaultMaxBytes;
+    const override = routeLimits.find(limit => limit.method === req.method && limit.path.test(route));
+    const maxBytes = override?.maxBytes ?? (large.has(route) ? largeMaxBytes : defaultMaxBytes);
     if (contentLength > maxBytes) {
       return res.status(413).json({ error: requestTooLargeMessage(req) });
     }

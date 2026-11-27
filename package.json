@@ -10,9 +10,9 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test \"test/*.test.js\"",
-    "test:workspaces": "node --test test/crm-production.cjs test/crm-workspace-dom.cjs test/crm-sales-dom.cjs test/contact-center/production-smoke.cjs test/contact-center/check.cjs",
+    "test:workspaces": "node --test test/crm-production.cjs test/crm-workspace-dom.cjs test/crm-sales-dom.cjs test/crm-pipelines-dom.cjs test/contact-center/production-smoke.cjs test/contact-center/check.cjs",
     "test:mobile": "node test/mobile-commerce/check.cjs",
-    "test:postgres": "node --test test/crm-postgres.cjs test/crm-sales-postgres.cjs",
+    "test:postgres": "node --test test/crm-postgres.cjs test/crm-sales-postgres.cjs test/crm-quotes-postgres.cjs",
     "crm:db": "node scripts/crm-db.cjs"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
     "body-parser": "^1.20.2",
     "compression": "^1.7.5",
     "express": "^4.18.2",
+    "pdf-lib": "1.17.1",
     "pg": "8.23.1",
     "sharp": "^0.34.3"
   }

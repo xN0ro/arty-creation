@@ -32,6 +32,9 @@
     convertedToOpportunity:['Converted to opportunity','Conversion en opportunité'], linkedLegacy:['Linked existing inquiry','Lien avec une demande existante'],
     merged:['Merged','Fusion'], mergeReceived:['Duplicate merged','Doublon fusionné'], mergedNote:['Note from merged record','Note du dossier fusionné'],
     attachmentAdded:['Attachment added','Pièce jointe ajoutée'],
+    pipelineStage:['Pipeline stage changed','Étape de la filière modifiée'], agreement:['Agreement revised','Entente révisée'],
+    quoteCreated:['Quote drafted','Devis créé'],quoteRevised:['Quote revised','Devis révisé'],quoteIssued:['Quote shared','Devis partagé'],
+    quoteAccepted:['Quote accepted','Devis accepté'],quoteDeclined:['Quote declined','Devis refusé'],
   };
   const options = {
     language:['fr','en'], relationship:['prospect','active','partner','inactive'], potential:['low','medium','high'],
@@ -171,7 +174,7 @@
     const grid = el('div', form, { className:'crm-sales-fields' });
     const name = kind === 'contact' ? null : field(grid, 'name', record?.name);
     if (name) { name.required = true; name.maxLength = 180; }
-    const controls = Object.fromEntries(fields[kind].map(key => [key, field(grid, key, record?.details[key])]));
+    const controls = Object.fromEntries(fields[kind].filter(key=>!record?.pipeline||key!=='stage').map(key => [key, field(grid, key, record?.details[key])]));
     const links = record?.parents || [];
     const company = kind !== 'company' ? picker(grid, 'company', links.find(r => r.id === record?.companyId)) : null;
     const contact = ['lead','opportunity'].includes(kind) ? picker(grid, 'contact', links.find(r => r.id === record?.contactId)) : null;
@@ -285,6 +288,9 @@
   function controlsFor(parent, record) {
     const path = '/records/' + record.id;
     const actions = el('div', parent, { className:'crm-sales-actions' });
+    if (record.kind==='opportunity' && window.ARTYPipeline) button(actions,
+      record.pipeline?T('Open pipeline and quotes','Ouvrir la filière et les devis'):T('Add to a pipeline','Ajouter à une filière'),
+      async()=>{await window.ARTYCRM.section('pipelines');await window.ARTYPipeline.openOpportunity(record.id);});
     if (!record.merged && !record.converted) button(actions,
       record.archived ? T('Restore', 'Restaurer') : T('Archive', 'Archiver'),
       event => action(event.currentTarget, async () => {
@@ -448,5 +454,8 @@
     await switchKind('opportunity', record.id);
   }
 
-  window.ARTYSales = { mount, fromLegacy };
+  window.ARTYSales = { mount, fromLegacy, openOpportunity:async(id)=>{
+    await window.ARTYCRM.section('sales');
+    await switchKind('opportunity',id);
+  } };
 })();

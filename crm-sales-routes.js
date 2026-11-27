@@ -36,7 +36,7 @@ function legacySource(db, scope, kind, id, people) {
   };
 }
 
-function install(app, { adminOnly, readDb, resolveSession, crmScopedDb }) {
+function install(app, { adminOnly, readDb, resolveSession, crmScopedDb, quotePayments }) {
   const url = process.env.ARTY_CRM_SALES_DATABASE_URL;
   const name = process.env.ARTY_CRM_SALES_DATABASE_NAME;
   const pool = url && name ? require('./db/postgres').createPool(url) : null;
@@ -76,12 +76,14 @@ function install(app, { adminOnly, readDb, resolveSession, crmScopedDb }) {
   }
 
   const sales = pool && require('./crm-sales').createService(pool, authorize);
+  const pipelines = pool && require('./crm-pipelines').createPipelines(pool,authorize,sales.change);
+  const quotes = pool && require('./crm-quotes').createQuotes(pool,authorize,sales.change,readDb,quotePayments);
   if (pool) app.locals.closeCrmSales = () => pool.end();
 
   async function ready() {
     if (!pool) throw new f.SalesError(503, 'The sales database is not enabled here.', 'La base commerciale n’est pas activée ici.');
     if (!prepared) {
-      prepared = pool.query("SELECT current_database() AS name, to_regclass('arty_crm.sales_record') IS NOT NULL AS migrated")
+      prepared = pool.query("SELECT current_database() AS name, to_regclass('arty_crm.sales_quote') IS NOT NULL AS migrated")
         .then(({ rows: [db] }) => {
           if (db.name !== name || !db.migrated) throw new Error('Sales database setup is incomplete');
         }).catch(() => {
@@ -92,11 +94,12 @@ function install(app, { adminOnly, readDb, resolveSession, crmScopedDb }) {
     await prepared;
   }
 
-  function route(method, suffix, action) {
-    app[method](base + suffix, adminOnly, async (req, res) => {
+  function handler(action, staff) {
+    return async (req, res) => {
       res.set('Cache-Control', 'private, no-store');
+      res.set('Referrer-Policy','no-referrer');
       try {
-        authorize(req);
+        if (staff) authorize(req);
         await ready();
         await action(req, res);
       } catch (error) {
@@ -108,7 +111,19 @@ function install(app, { adminOnly, readDb, resolveSession, crmScopedDb }) {
         if (!known) console.error('CRM sales request failed', error.code || error.name);
         res.status(code).json({ error: message });
       }
-    });
+    };
+  }
+  const route = (method,suffix,action) => app[method](base+suffix,adminOnly,handler(action,true));
+  const customer = (method,suffix,action) => app[method]('/api/sales-quote'+suffix,handler(async(req,res)=>{
+    const token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')||'')?.[1];
+    if (!token) f.missing();
+    await action(req,res,token);
+  },false));
+  async function sendPdf(res,doc,revision,id) {
+    const { renderQuote }=require('./crm-quote-pdf');
+    const buffer=await renderQuote(doc,revision,id);
+    res.attachment('Arty-'+id.split('-')[0]+'-v'+revision+'.pdf').type('application/pdf')
+      .set('X-Content-Type-Options','nosniff').send(buffer);
   }
 
   route('get', '/team', (req, res) => {
@@ -142,6 +157,30 @@ function install(app, { adminOnly, readDb, resolveSession, crmScopedDb }) {
       .set('X-Content-Type-Options', 'nosniff')
       .set('Content-Security-Policy', "default-src 'none'; sandbox")
       .send(file.contents);
+  });
+  route('get','/pipelines',async(req,res)=>res.json(await pipelines.list(req)));
+  route('put','/pipelines/:id',async(req,res)=>res.json(await pipelines.update(req,req.params.id,f.object(req.body))));
+  route('get','/pipelines/:id/board',async(req,res)=>res.json(await pipelines.board(req,req.params.id,req.query)));
+  route('patch','/records/:id/pipeline',async(req,res)=>res.json(await pipelines.move(req,f.uuid(req.params.id),f.object(req.body))));
+  route('get','/records/:id/agreement',async(req,res)=>res.json(await pipelines.agreement(req,f.uuid(req.params.id))));
+  route('post','/records/:id/agreement',async(req,res)=>res.status(201).json(await pipelines.saveAgreement(req,f.uuid(req.params.id),f.object(req.body))));
+  route('get','/catalog',async(req,res)=>res.json(require('./crm-quote-data').catalog(readDb(),req.query.q,req.query.language==='fr'?'fr':req.query.language==='en'?'en':req.locale)));
+  route('get','/records/:id/quotes',async(req,res)=>res.json(await quotes.list(req,f.uuid(req.params.id))));
+  route('post','/records/:id/quotes',async(req,res)=>res.status(201).json(await quotes.create(req,f.uuid(req.params.id),f.object(req.body))));
+  route('get','/quotes/:id',async(req,res)=>res.json(await quotes.detail(req,f.uuid(req.params.id))));
+  route('patch','/quotes/:id',async(req,res)=>res.json(await quotes.revise(req,f.uuid(req.params.id),f.object(req.body))));
+  route('post','/quotes/:id/issue',async(req,res)=>res.json(await quotes.issue(req,f.uuid(req.params.id),f.object(req.body))));
+  route('get','/quotes/:id/version/:revision',async(req,res)=>res.json(await quotes.version(req,f.uuid(req.params.id),f.number(Number(req.params.revision),2147483647))));
+  route('get','/quotes/:id/pdf',async(req,res)=>{
+    const id=f.uuid(req.params.id),version=await quotes.version(req,id,f.number(Number(req.query.version||0),2147483647));
+    await sendPdf(res,version.snapshot,version.revision,id);
+  });
+  customer('get','',async(req,res,token)=>res.json(await quotes.customer(token)));
+  customer('post','/decision',async(req,res,token)=>res.json(await quotes.decide(token,f.object(req.body))));
+  customer('post','/payment',async(req,res,token)=>res.json(await quotes.pay(token)));
+  customer('get','/pdf',async(req,res,token)=>{
+    const version=await quotes.customer(token);
+    await sendPdf(res,version.document,version.revision,version.id);
   });
 }
 

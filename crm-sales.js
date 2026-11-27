@@ -55,6 +55,7 @@ function present(row, ctx) {
   const assignee = ctx.people.get(row.owner_user_id);
   return {
     id: row.id, kind: row.kind, name: row.name, details, revision: row.revision,
+    pipeline: row.pipeline_id || '', pipelineStage: row.stage_id || '',
     archived: Boolean(row.archived_at), merged: Boolean(row.merged_into_id), converted: Boolean(row.converted),
     owner: assignee ? { name: assignee.name, email: assignee.email } : null,
     createdAt: row.created_at, updatedAt: row.updated_at,
@@ -201,6 +202,9 @@ function createService(pool, authorize) {
     return change(actor, async (client, ctx) => {
       const previous = await record(client, ctx, id, true);
       f.revision(input, previous);
+      if (previous.pipeline_id && Object.hasOwn(input.details || {}, 'stage') && input.details.stage !== previous.details.stage) {
+        f.conflict('Change this opportunity’s stage in its pipeline.', 'Modifiez l’étape de cette opportunité dans son pipeline.');
+      }
       const row = await normalized(client, ctx, previous.kind, input, previous);
       const { rows: [saved] } = await client.query(`UPDATE ${records}
         SET name=$1,owner_user_id=$2,company_id=$3,contact_id=$4,details=$5,website_user_id=$6,
@@ -291,6 +295,7 @@ function createService(pool, authorize) {
       f.revision(input, source, 'sourceRevision');
       if (target.id === source.id || target.kind !== source.kind || !f.duplicate(target, source)) f.invalid();
       if (source.legacy_id || target.legacy_id || source.converted_from_id || target.converted_from_id ||
+        source.pipeline_id || target.pipeline_id ||
         [source.website_user_id, target.website_user_id].some(id => id && !ctx.website(id)) ||
         (source.website_user_id && target.website_user_id && source.website_user_id !== target.website_user_id) ||
         ['company_id','contact_id'].some(key => source[key] && target[key] && source[key] !== target[key])) {
@@ -389,7 +394,7 @@ function createService(pool, authorize) {
     return file;
   }
 
-  return { list, detail, create, update, archive, convert, legacyConvert, duplicates, merge, communication, attach, download };
+  return { list, detail, create, update, archive, convert, legacyConvert, duplicates, merge, communication, attach, download, change };
 }
 
-module.exports = { createService };
+module.exports = { createService, record, present, writeHistory };
