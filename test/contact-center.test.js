@@ -32,15 +32,17 @@ const listener = server.app.listen(0, '127.0.0.1');
 const ready = new Promise(resolve => listener.once('listening', resolve));
 const user = (id,email,role='user') => ({id,email,name:'Test Customer',role,emailVerifiedAt:'2026-01-01T00:00:00Z'});
 const session = (token,userId,email) => ({tokenHash:crypto.createHash('sha256').update(token).digest('hex'),userId,email,expiresAt:'2099-01-01T00:00:00Z'});
+let clientNumber = 0;
 beforeEach(() => {
+  clientNumber++;
   deliveries.length=0;emailStatus=200;
   server.writeDB({users:[user(1,'owner@example.test','admin'),user(2,'buyer@example.test'),user(3,'other@example.test'),user(4,'agent@example.test','staff'),user(5,'catalog@example.test','staff')],adminEmails:['owner@example.test'],adminAccessGrants:[{email:'agent@example.test',permissions:['support'],active:true},{email:'catalog@example.test',permissions:['products'],active:true}],sessions:[session('buyer',2,'buyer@example.test'),session('other',3,'other@example.test'),session('agent',4,'agent@example.test'),session('catalog',5,'catalog@example.test')],orders:[{id:'ORD-OWN',userId:2,customer:{email:'buyer@example.test'},total:50,paymentStatus:'paid',items:[]},{id:'ORD-OTHER',userId:3,customer:{email:'other@example.test'},total:90,paymentStatus:'paid',items:[]},{id:'ORD-GUEST',userId:null,customer:{email:'unrelated@example.test'},total:900,paymentStatus:'paid',items:[]}],contactRequests:[],supportRequests:[],eventRequests:[],crmLeads:[],crmCustomers:{},kits:[],bookings:[]});
 });
 after(async () => { await new Promise(resolve => listener.close(resolve));https.request=originalRequest;fs.rmSync(temp,{recursive:true,force:true}); });
 const valid = extra => ({name:'Sample Customer',email:'guest@example.test',message:'Please help with this question about my order.',topic:'commande',requestKey:crypto.randomUUID(),...extra});
-async function call(route, {body,token,method=body?'POST':'GET',language='fr'}={}) {
+async function call(route, {body,token,method=body?'POST':'GET',language='fr',ip='192.0.2.'+clientNumber}={}) {
   await ready;
-  const response = await fetch(`http://127.0.0.1:${listener.address().port}/api${route}`,{method,headers:{'Content-Type':'application/json','X-Arty-Language':language,...(token?{Authorization:'Bearer '+token}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  const response = await fetch(`http://127.0.0.1:${listener.address().port}/api${route}`,{method,headers:{'Content-Type':'application/json','X-Arty-Language':language,'X-Forwarded-For':ip,...(token?{Authorization:'Bearer '+token}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
   return {status:response.status,data:await response.json()};
 }
 
@@ -57,8 +59,21 @@ test('all six topics create a support conversation and contact record, never a C
   }
 });
 test('invalid fields, unsupported topics, honeypot and impossible event details never save or send', async () => {
-  for (const extra of [{name:''},{email:'bad-address'},{message:'short'},{message:'a'.repeat(3001)},{topic:'invalid'},{website:'spam.test'},{requestKey:'bad'},{topic:'événement',eventDate:'2026-02-30'},{topic:'événement',guests:'1.5'},{topic:'événement',guests:10001},{orderReference:'x'.repeat(81)}]) assert.equal((await call('/contact',{body:valid(extra)})).status,400);
+  const invalid = [{name:''},{email:'bad-address'},{message:'short'},{message:'a'.repeat(3001)},{topic:'invalid'},{website:'spam.test'},{requestKey:'bad'},{topic:'événement',eventDate:'2026-02-30'},{topic:'événement',guests:'1.5'},{topic:'événement',guests:10001},{orderReference:'x'.repeat(81)}];
+  for (const [index, extra] of invalid.entries()) {
+    const ip = index === invalid.length - 1 ? '198.51.100.1' : undefined;
+    assert.equal((await call('/contact',{body:valid(extra),ip})).status,400);
+  }
   assert.equal(server.readDB().contactRequests.length,0);assert.equal(server.readDB().supportRequests.length,0);assert.equal(deliveries.length,0);
+});
+
+test('the contact rate limit applies independently to each client', async () => {
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await call('/contact',{body:valid({name:''})})).status,400);
+  }
+  assert.equal((await call('/contact',{body:valid({name:''})})).status,429);
+  assert.equal((await call('/contact',{body:valid({name:''}),ip:'198.51.100.2'})).status,400);
+  assert.equal(server.readDB().contactRequests.length,0);
 });
 test('simultaneous retries create one ticket, one receipt and one team notification', async () => {
   const body=valid();const results=await Promise.all(Array.from({length:5},()=>call('/contact',{body})));

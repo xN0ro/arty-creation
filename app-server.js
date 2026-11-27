@@ -3,8 +3,6 @@
 const fs=require('fs');
 const path=require('path');
 const crypto=require('crypto');
-const Module=require('module');
-const realExpress=require('express');
 const commerceCore=require('./commerce-core');
 const marketingCore=require('./marketing-core');
 const marketingInsights=require('./marketing-insights');
@@ -339,50 +337,4 @@ function installExtensionRoutes(app){
   });
 }
 
-function wrappedExpress(...args){
-  const app=realExpress(...args),originalUse=app.use.bind(app);
-  let extensionsInstalled=false;
-  app.use=function(...useArgs){
-    const mount=typeof useArgs[0]==='string'?useArgs[0]:'';
-    const middleware=useArgs.find(value=>typeof value==='function');
-
-    const result=originalUse(...useArgs);
-
-    // Do not depend on a fragile middleware count. Install extension APIs
-    // specifically after ARTY's locale middleware has been registered.
-    if(!extensionsInstalled&&mount==='/api'&&middleware?.name==='middleware'){
-      installExtensionRoutes(app);
-      extensionsInstalled=true;
-    }
-    return result;
-  };
-  return app;
-}
-Object.assign(wrappedExpress,{static:realExpress.static,Router:realExpress.Router,json:realExpress.json,urlencoded:realExpress.urlencoded,query:realExpress.query,raw:realExpress.raw,text:realExpress.text});
-require.cache[require.resolve('express')].exports=wrappedExpress;
-
-function replaceRequired(source,needle,replacement,label){
-  if(!source.includes(needle))throw new Error(`ARTY commerce patch failed: ${label}`);
-  return source.replace(needle,replacement);
-}
-function patchServerSource(source){
-  source=replaceRequired(source,"const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');","const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');\nconst commerceCore = require('./commerce-core');",'commerce import');
-  source=replaceRequired(source,"function priceOrder(db, items = [], promoCode = '') {","function priceOrder(db, items = [], promoCode = '', address = {}) {",'priceOrder signature');
-  source=replaceRequired(source,'return {\n    items:pricedItems,\n    subtotal,\n    discountTotal,\n    discountsApplied,\n    promoCode:context.code,\n    promoCodeValid:context.promoCodeValid,\n    promoCodeQualified,\n    promoCodeApplied,\n    promoDiscountTotal,\n    total:money(subtotal - discountTotal)\n  };',"const commerce = commerceCore.calculateCommerceTotals(db.commerceConfig, pricedItems, subtotal, discountTotal, address);\n  return { items:pricedItems, subtotal, discountTotal, discountsApplied, promoCode:context.code, promoCodeValid:context.promoCodeValid, promoCodeQualified, promoCodeApplied, promoDiscountTotal, ...commerce, total:commerce.total };",'priceOrder commerce totals');
-  source=replaceRequired(source,"  if (needsShipping && (!address || !String(address.line1 || '').trim())) return res.status(400).json({ error: I18n.t('Adresse de livraison requise') });","  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);\n  if (shippingAddressError) return res.status(400).json({ error: I18n.t(shippingAddressError) });",'shipping address validation');
-  source=replaceRequired(source,"  const pricing = priceOrder(db, built.items, req.body?.promoCode || '');","  const pricing = priceOrder(db, built.items, req.body?.promoCode || '', address);",'order pricing address');
-  source=replaceRequired(source,"    subtotal: pricing.subtotal,\n    discountTotal: pricing.discountTotal,\n    discountsApplied: pricing.discountsApplied,\n    promoCode: pricing.promoCode || '',\n    promoCodeApplied: !!pricing.promoCodeApplied,\n    total: pricing.total,","    subtotal: pricing.subtotal,\n    discountTotal: pricing.discountTotal,\n    discountsApplied: pricing.discountsApplied,\n    promoCode: pricing.promoCode || '',\n    promoCodeApplied: !!pricing.promoCodeApplied,\n    merchandiseTotal: pricing.merchandiseTotal,\n    shippingTotal: pricing.shippingTotal,\n    shippingBasePrice: pricing.shippingBasePrice,\n    shippingQualifyingSubtotal: pricing.shippingQualifyingSubtotal,\n    freeShippingApplied: pricing.freeShippingApplied,\n    taxTotal: pricing.taxTotal,\n    taxLines: pricing.taxLines,\n    taxProvince: pricing.taxProvince,\n    taxRate: pricing.taxRate,\n    marketingAttribution: marketingCore.normalizeAttribution(req.body?.marketingAttribution),\n    total: pricing.total,",'order commerce and marketing fields');
-  source=replaceRequired(source,'// Events CRUD',"require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets});\n// Events CRUD",'manual tickets route');
-  const marker='// ========== ORDERS & BOOKINGS ==========';
-  const quoteRoute=`// Server-authoritative checkout quote: discounts, promo codes, shipping and Canadian destination taxes.\napp.post('/api/checkout-quote', optionalAuth, (req, res) => {\n  const db = readDB();\n  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];\n  const address = req.body?.address && typeof req.body.address === 'object' ? req.body.address : {};\n  const promoCode = String(req.body?.promoCode || '').trim().toUpperCase();\n  if (!rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });\n  const built = buildOrderItems(db, rawItems);\n  if (built.error) return res.status(400).json({ error: built.error });\n  const needsShipping = built.items.some(item => item.type !== 'event-ticket');\n  if (needsShipping && String(address.country || 'Canada').trim() && !commerceCore.isCanada(address.country) && commerceCore.normalizeCommerceConfig(db.commerceConfig).shipping.canadaOnly) return res.status(400).json({ error: I18n.t('La livraison est actuellement disponible au Canada seulement') });\n  const pricing = priceOrder(db, built.items, promoCode, address);\n  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });\n});\n\n${marker}`
-  source=replaceRequired(source,marker,quoteRoute,'checkout quote route');
-  return source;
-}
-
-const serverPath=require.resolve('./server');
-const source=patchServerSource(fs.readFileSync(serverPath,'utf8'));
-const compiled=new Module(serverPath,module);
-compiled.filename=serverPath;
-compiled.paths=Module._nodeModulePaths(path.dirname(serverPath));
-require.cache[serverPath]=compiled;
-compiled._compile(source,serverPath);
+module.exports = { installExtensionRoutes };

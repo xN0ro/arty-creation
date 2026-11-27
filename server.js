@@ -1,16 +1,7 @@
 'use strict';
 
-// Render is configured to start `node server.js`.
-// Keep the original application untouched in core-server.js while loading
-// the Studio + commerce + marketing extensions around it.
-const Module = require('module');
-const fs = require('fs');
-const path = require('path');
 const commerceCore = require('./commerce-core');
 const marketingCore = require('./marketing-core');
-const originalResolveFilename = Module._resolveFilename;
-const originalReadFileSync = fs.readFileSync;
-const corePath = path.join(__dirname, 'core-server.js');
 
 // Fail a deployment early if the commerce core ever stops producing the
 // expected destination-tax and free-shipping results.
@@ -36,23 +27,8 @@ const corePath = path.join(__dirname, 'core-server.js');
   if (marketingCore.publicUrl(cfg,'product',product) !== 'https://creationarty.com/products/ete-mediterraneen-42') throw new Error('ARTY marketing URL sanity check failed');
 })();
 
-Module._resolveFilename = function(request, parent, isMain, options) {
-  if (request === './server' && parent && path.basename(parent.filename || '') === 'app-server.js') {
-    return corePath;
-  }
-  return originalResolveFilename.call(this, request, parent, isMain, options);
-};
+const server = require('./core-server');
 
-// app-server compiles the preserved core as an extension module. The original
-// server only listens when it is the process main module, so make that one
-// startup guard unconditional in the source string passed to the compiler.
-fs.readFileSync = function(file, ...args) {
-  const value = originalReadFileSync.call(this, file, ...args);
-  if (path.resolve(String(file)) !== path.resolve(corePath) || typeof value !== 'string') return value;
-  return value.replace(
-    "if (require.main === module) app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));",
-    "app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));"
-  );
-};
+if (require.main === module) server.startServer();
 
-require('./app-server');
+module.exports = server;

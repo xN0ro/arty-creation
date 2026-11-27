@@ -3,9 +3,13 @@
   "version": "2.0.0",
   "description": "Arty! — Art Kits & Creative Events",
   "main": "server.js",
+  "engines": { "node": ">=24.22.3 <25" },
+  "packageManager": "npm@11.19.1",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test \"test/*.test.js\"",
+    "test:workspaces": "node --test test/crm-production.cjs test/crm-workspace-dom.cjs test/contact-center/production-smoke.cjs test/contact-center/check.cjs",
+    "test:mobile": "node test/mobile-commerce/check.cjs"
   },
   "dependencies": {
     "express": "^4.18.2",

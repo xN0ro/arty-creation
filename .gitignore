@@ -1,4 +1,9 @@
 node_modules/
+/.env
+/.env.*
+!/.env.example
+/data/db.json
+/data/uploads/
 data/*.bak
 data/*.tmp
 npm-debug.log*

@@ -9,6 +9,7 @@ const compression = require('compression');
 const { createRateLimiter, createSecurityHeaders, createRequestSizeGuard, createUploadBandwidthGuard } = require('./traffic-protection');
 const { optimizeImageBuffer, createOptimizedUploadMiddleware } = require('./image-optimizer');
 const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');
+const commerceCore = require('./commerce-core');
 const crmCore = require('./crm-core');
 const contactCore = require('./contact-core');
 const googleCalendar = require('./google-calendar');
@@ -99,6 +100,7 @@ app.use(express.static(PUBLIC_DIR, {
   }
 }));
 app.use('/api', localeMiddleware);
+require('./app-server').installExtensionRoutes(app);
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
@@ -383,8 +385,8 @@ function initializeDB() {
     }
   }
 
-  // First deploy on a new persistent disk: seed from the app's bundled data/db.json if it exists.
-  const bundledSeedPath = path.join(APP_DATA_DIR, 'db.json');
+  // A fresh environment can start from the bundled catalog fixture.
+  const bundledSeedPath = path.join(APP_DATA_DIR, 'seed.json');
   if (fs.existsSync(bundledSeedPath) && bundledSeedPath !== DB_PATH) {
     try {
       const seeded = normalizeDB(safeReadJSON(bundledSeedPath));
@@ -452,7 +454,7 @@ function staffEmailVerified(user, grant) {
 function effectiveAccountRole(db, user) {
   if (!user) return 'user';
   const email = String(user.email || '').trim().toLowerCase();
-  if (user.role === 'admin' || (db.adminEmails || []).includes(email)) return 'admin';
+  if (user.role === 'admin' || canPromoteAdmin(db, user)) return 'admin';
   const grant = getStaffGrant(db, email);
   if (grant && staffEmailVerified(user, grant)) return 'staff';
   return 'user';
@@ -684,7 +686,7 @@ function canPromoteAdmin(db, user) {
   const email = String(user.email || '').trim().toLowerCase();
   if (!(db.adminEmails || []).includes(email)) return false;
   // Typing the business address into public registration does not prove ownership.
-  return !VERIFIED_ADMIN_EMAILS.includes(email) || user.role === 'admin' || Boolean(user.emailVerifiedAt || user.googleLinkedAt || user.provider === 'google');
+  return user.role === 'admin' || Boolean(user.emailVerifiedAt || user.googleLinkedAt || user.provider === 'google');
 }
 function normalizeAccountAddress(raw = {}, existing = {}) {
   const value = raw && typeof raw === 'object' ? raw : {};
@@ -775,7 +777,7 @@ app.post('/api/users/google', async (req, res) => {
       user = { id: Date.now(), name:g.name, email:g.email, password:'', role:isAdmin?'admin':'user', provider:'google', linkedProviders:['google'], picture:g.picture||'', phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString(), googleLinkedAt:new Date().toISOString() };
       db.users.push(user);
     } else {
-      if (isAdmin && VERIFIED_ADMIN_EMAILS.includes(g.email) && user.role !== 'admin' && user.provider === 'local' && !user.emailVerifiedAt && !user.googleLinkedAt) {
+      if (isAdmin && user.role !== 'admin' && user.provider === 'local' && !user.emailVerifiedAt && !user.googleLinkedAt) {
         // An unverified signup may belong to someone else. The mailbox owner can set
         // their own local password through the emailed reset link after Google sign-in.
         user.password = '';
@@ -1034,6 +1036,21 @@ function buildOrderItems(db, rawItems = []) {
   return { items, subtotal };
 }
 
+// Server-authoritative checkout quote: discounts, promo codes, shipping and Canadian destination taxes.
+app.post('/api/checkout-quote', optionalAuth, (req, res) => {
+  const db = readDB();
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const address = req.body?.address && typeof req.body.address === 'object' ? req.body.address : {};
+  const promoCode = String(req.body?.promoCode || '').trim().toUpperCase();
+  if (!rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });
+  const built = buildOrderItems(db, rawItems);
+  if (built.error) return res.status(400).json({ error: built.error });
+  const needsShipping = built.items.some(item => item.type !== 'event-ticket');
+  if (needsShipping && String(address.country || 'Canada').trim() && !commerceCore.isCanada(address.country) && commerceCore.normalizeCommerceConfig(db.commerceConfig).shipping.canadaOnly) return res.status(400).json({ error: I18n.t('La livraison est actuellement disponible au Canada seulement') });
+  const pricing = priceOrder(db, built.items, promoCode, address);
+  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
+});
+
 // ========== ORDERS & BOOKINGS ==========
 app.post('/api/orders', optionalAuth, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
@@ -1052,9 +1069,10 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   if (!customerName) return res.status(400).json({ error: I18n.t('Nom requis') });
   if (!validEmail(customerEmail)) return res.status(400).json({ error: I18n.t('Courriel valide requis') });
   const needsShipping = built.items.some(item => item.type !== 'event-ticket');
-  if (needsShipping && (!address || !String(address.line1 || '').trim())) return res.status(400).json({ error: I18n.t('Adresse de livraison requise') });
+  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);
+  if (shippingAddressError) return res.status(400).json({ error: I18n.t(shippingAddressError) });
 
-  const pricing = priceOrder(db, built.items, req.body?.promoCode || '');
+  const pricing = priceOrder(db, built.items, req.body?.promoCode || '', address);
   if (pricing.promoCode && !pricing.promoCodeValid) return res.status(400).json({ error:I18n.t('Code promo invalide ou expiré') });
   if (pricing.promoCode && pricing.promoCodeValid && !pricing.promoCodeQualified) return res.status(400).json({ error:I18n.t('Les conditions du code promo ne sont pas remplies') });
   const hasEventTickets = pricing.items.some(item => item.type === 'event-ticket');
@@ -1093,6 +1111,16 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
     discountsApplied: pricing.discountsApplied,
     promoCode: pricing.promoCode || '',
     promoCodeApplied: !!pricing.promoCodeApplied,
+    merchandiseTotal: pricing.merchandiseTotal,
+    shippingTotal: pricing.shippingTotal,
+    shippingBasePrice: pricing.shippingBasePrice,
+    shippingQualifyingSubtotal: pricing.shippingQualifyingSubtotal,
+    freeShippingApplied: pricing.freeShippingApplied,
+    taxTotal: pricing.taxTotal,
+    taxLines: pricing.taxLines,
+    taxProvince: pricing.taxProvince,
+    taxRate: pricing.taxRate,
+    marketingAttribution: marketingCore.normalizeAttribution(req.body?.marketingAttribution),
     total: pricing.total,
     status: 'en attente de paiement',
     statusHistory: [{ from: '', to: 'en attente de paiement', at: createdAt, by: 'client' }],
@@ -3143,6 +3171,7 @@ app.post('/api/admin/kits', adminOnly, (req, res) => {
 app.put('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); const i=db.kits.findIndex(k=>k.id===parseInt(req.params.id)); if(i===-1) return res.status(404).json({error:I18n.t('Non trouvé')}); db.kits[i]={...db.kits[i],...adminKitPayload(req,db.kits[i]),name:req.body.name||db.kits[i].name,id:db.kits[i].id}; writeDB(db); res.json({success:true,kit:db.kits[i]}); });
 app.delete('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); db.kits=db.kits.filter(k=>k.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
 
+require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets});
 // Events CRUD
 app.get('/api/admin/events', adminOnly, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
@@ -3646,7 +3675,7 @@ function buildPromotionCandidate(discount, db, items = []) {
   const total = money([...allocations.values()].reduce((sum, amount) => sum + Number(amount || 0), 0));
   return { discount, total, allocations, eligibleQty };
 }
-function priceOrder(db, items = [], promoCode = '') {
+function priceOrder(db, items = [], promoCode = '', address = {}) {
   const context = pricingDiscountContext(db, promoCode);
   const baseLines = items.map(item => {
     const lineSubtotal = money((Number(item.unitPrice) || Number(item.price) || 0) * (Number(item.qty) || 1));
@@ -3694,18 +3723,8 @@ function priceOrder(db, items = [], promoCode = '') {
   const codeCandidates = candidates.filter(candidate => context.codeDiscountIds.has(String(candidate.discount.id)));
   const promoCodeQualified = !context.code || codeCandidates.some(candidate => candidate.total > 0);
   const promoCodeApplied = !context.code || promoDiscountTotal > 0 || (promoCodeQualified && codeCandidates.some(candidate => candidate.total > 0));
-  return {
-    items:pricedItems,
-    subtotal,
-    discountTotal,
-    discountsApplied,
-    promoCode:context.code,
-    promoCodeValid:context.promoCodeValid,
-    promoCodeQualified,
-    promoCodeApplied,
-    promoDiscountTotal,
-    total:money(subtotal - discountTotal)
-  };
+  const commerce = commerceCore.calculateCommerceTotals(db.commerceConfig, pricedItems, subtotal, discountTotal, address);
+  return { items:pricedItems, subtotal, discountTotal, discountsApplied, promoCode:context.code, promoCodeValid:context.promoCodeValid, promoCodeQualified, promoCodeApplied, promoDiscountTotal, ...commerce, total:commerce.total };
 }
 function findKit(db, kitId) { return (db.kits || []).find(k => Number(k.id) === Number(kitId)); }
 function updateKitStock(kit, delta, db, orderId, reason) {
@@ -4329,7 +4348,12 @@ function reserveInventoryForItems(db, items, orderId) {
 }
 
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-if (require.main === module) app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+
+function startServer() {
+  return app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+}
+
+if (require.main === module) startServer();
 
 // ===== FINAL SERVER-SIDE PACKAGE PRICING OVERRIDE =====
 // Do not trust client totals for custom bundles/events. Recalculate from kit prices and bundle deal rules.
@@ -4593,4 +4617,4 @@ function buildOrderItems(db, rawItems = []) {
   return { items };
 }
 
-module.exports = { app, readDB, writeDB, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };
+module.exports = { app, startServer, readDB, writeDB, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };

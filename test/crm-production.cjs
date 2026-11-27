@@ -79,9 +79,18 @@ test('manual interactions appear in client history and do not claim to send an e
   const logged=await request('/leads/manual/L1/activities',{method:'POST',token:'sales',body:{type:'email',outcome:'email_sent',note:'Customer asked for October',requestKey:'interaction-1'}});assert.equal(logged.status,200);
   const detail=(await request('/customers/one%40example.test')).data;assert(detail.timeline.some(x=>x.type==='activity'&&x.detail==='Customer asked for October'));assert.equal(logged.data.calendarSync.action,'none');
 });
-test('new styles and scripts are served by the actual production wrapper',async()=>{
-  const page=await (await fetch(base)).text();assert(page.includes('crm-admin.css?v=20260922-workspace-1'));assert(page.includes('crm-admin.js?v=20260922-workspace-1'));
-  assert.equal((await fetch(base+'/crm-admin.css')).status,200);
+test('the stylesheet and script referenced by the CRM page are served as assets',async()=>{
+  const page=await (await fetch(base)).text();
+  for(const [pattern,type] of [
+    [/href="([^"]*crm-admin\.css\?[^"]+)"/,'text/css'],
+    [/src="([^"]*crm-admin\.js\?[^"]+)"/,'javascript']
+  ]){
+    const asset=page.match(pattern);
+    assert.ok(asset);
+    const response=await fetch(new URL(asset[1],base));
+    assert.equal(response.status,200);
+    assert.ok(response.headers.get('content-type').includes(type));
+  }
 });
 
 function seedEvent(status='requires_payment_method',reference=''){

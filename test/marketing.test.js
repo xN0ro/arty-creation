@@ -97,9 +97,7 @@ test('the public storefront serves localized content, links, and accurate struct
     translations:{ en:{ title:'Art Brunch', description:'Guided painting.' } }
   };
   const dbPath = path.join(temp, 'db.json');
-  const db = JSON.parse(fs.readFileSync(path.join(root, 'data', 'db.json'), 'utf8'));
   fs.writeFileSync(dbPath, JSON.stringify({
-    ...db,
     marketingConfig:{siteUrl:'https://creationarty.com', defaultTitle:'ARTY Creation'},
     kits:[kit, { ...kit, id:2, name:'Pivoine blanche', description:'Notre description.', translations:{en:{description:'Our own description.'}} }],
     categories:[{id:1,name:'Fleurs',translations:{en:{name:'Flowers'}}}],
