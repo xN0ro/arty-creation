@@ -114,6 +114,7 @@ function install(app, { adminOnly, readDb, resolveSession, crmScopedDb, quotePay
     };
   }
   const route = (method,suffix,action) => app[method](base+suffix,adminOnly,handler(action,true));
+  if(pool)require('./crm-workspace-routes').install(app,{pool,readDb,resolveSession,route});
   const customer = (method,suffix,action) => app[method]('/api/sales-quote'+suffix,handler(async(req,res)=>{
     const token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')||'')?.[1];
     if (!token) f.missing();

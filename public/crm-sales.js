@@ -35,6 +35,9 @@
     pipelineStage:['Pipeline stage changed','Étape de la filière modifiée'], agreement:['Agreement revised','Entente révisée'],
     quoteCreated:['Quote drafted','Devis créé'],quoteRevised:['Quote revised','Devis révisé'],quoteIssued:['Quote shared','Devis partagé'],
     quoteAccepted:['Quote accepted','Devis accepté'],quoteDeclined:['Quote declined','Devis refusé'],
+    workspaceMailSent:['Gmail accepted the email','Gmail a accepté le courriel'],workspaceReply:['Gmail reply synced','Réponse Gmail synchronisée'],
+    workspaceMeeting:['Calendar activity scheduled','Activité ou rappel planifié'],workspaceRescheduled:['Calendar activity rescheduled','Activité replanifiée'],
+    workspaceCancelled:['Calendar activity cancelled','Activité annulée'],
   };
   const options = {
     language:['fr','en'], relationship:['prospect','active','partner','inactive'], potential:['low','medium','high'],
@@ -288,6 +291,8 @@
   function controlsFor(parent, record) {
     const path = '/records/' + record.id;
     const actions = el('div', parent, { className:'crm-sales-actions' });
+    if (record.kind==='opportunity'&&!record.archived&&window.ARTYWorkspace) button(actions,
+      T('Email and Calendar','Courriel et calendrier'),()=>window.ARTYWorkspace.open(record.id));
     if (record.kind==='opportunity' && window.ARTYPipeline) button(actions,
       record.pipeline?T('Open pipeline and quotes','Ouvrir la filière et les devis'):T('Add to a pipeline','Ajouter à une filière'),
       async()=>{await window.ARTYCRM.section('pipelines');await window.ARTYPipeline.openOpportunity(record.id);});

@@ -992,7 +992,9 @@ app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   setStaffGrantState(db,grant,user,req.body.active??previous.active);
   const next=crmAudit.grantState(grant);
   if(JSON.stringify(previous)!==JSON.stringify(next))crmAudit.record(db,req.session,'staff.grantChanged',grant.id,{before:previous,after:next});
-  writeDB(db);res.json({success:true,grant:publicStaffGrant(db,grant)});
+  writeDB(db);
+  if(user&&(!grant.active||!permissions.includes('leads')))app.locals.offboardCrmWorkspace?.(String(user.id));
+  res.json({success:true,grant:publicStaffGrant(db,grant)});
 });
 app.post('/api/admin/access-grants/:id/resend', fullAdminOnly, async (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
@@ -1011,7 +1013,9 @@ app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   setStaffGrantState(db,grant,user,false);
   grant.updatedAt=new Date().toISOString();
   crmAudit.record(db,req.session,'staff.deactivated',grant.id,{before,after:crmAudit.grantState(grant)});
-  writeDB(db);res.json({success:true});
+  writeDB(db);
+  if(user)app.locals.offboardCrmWorkspace?.(String(user.id));
+  res.json({success:true});
 });
 
 app.post('/api/admin/access-grants/:id/transfer', fullAdminOnly, (req,res) => {
@@ -4497,7 +4501,9 @@ function reserveInventoryForItems(db, items, orderId) {
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 function startServer() {
-  return app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+  const listener=app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+  app.locals.startCrmWorkspaceJobs?.(listener);
+  return listener;
 }
 
 if (require.main === module) startServer();

@@ -1,0 +1,404 @@
+/* Individual Google Workspace in the sales CRM */
+(() => {
+  'use strict';
+  const sales='/api/admin/crm/sales', base=sales+'/workspace';
+  const state={ref:null,epoch:0};
+  const T=(en,fr)=>I18n.language?.()==='en'?en:fr;
+  const words=()=>({
+    connected:T('Connected','Connecté'),reconnect:T('Reconnect required','Reconnexion requise'),
+    disconnected:T('Disconnected','Déconnecté'),revoking:T('Revoking access','Révocation de l’accès'),
+    pending:T('Pending','En attente'),healthy:T('Up to date','À jour'),ambiguous:T('Several opportunities share this contact','Plusieurs opportunités partagent ce contact'),
+    attention:T('Needs attention','À vérifier'),paused:T('Paused','En pause'),synced:T('Synced','Synchronisé'),
+    draft:T('Draft','Brouillon'),queued:T('Scheduled','Planifié'),sending:T('Sending','Envoi en cours'),sent:T('Accepted by Gmail','Accepté par Gmail'),
+    failed:T('Rejected · can retry','Refusé · réessai possible'),uncertain:T('Check Gmail Sent before any retry','Vérifiez les messages envoyés dans Gmail avant tout réessai'),
+    cancelled:T('Cancelled','Annulé'),meeting:T('Meeting','Rencontre'),followup:T('Follow-up','Suivi'),reminder:T('Reminder','Rappel'),
+  });
+  const label=value=>words()[value]||value;
+  const human=date=>date?new Date(date).toLocaleString(T('en-CA','fr-CA')):'';
+
+  function el(tag,parent,props={}) {
+    const node=document.createElement(tag);
+    for(const [name,value] of Object.entries(props)){
+      if(name.startsWith('aria-'))node.setAttribute(name,value);
+      else node[name]=value;
+    }
+    parent?.append(node);
+    return node;
+  }
+  function field(parent,title,props={},tag='input') {
+    const wrap=el('label',parent);
+    el('span',wrap,{textContent:title});
+    return el(tag,wrap,props);
+  }
+  function button(parent,text,handler,primary=false) {
+    return el('button',parent,{type:'button',textContent:text,className:'btn btn-sm '+(primary?'btn-orange':'btn-ghost'),onclick:handler});
+  }
+  function feedback(text,error=false) {
+    if(!state.notice)return;
+    state.notice.textContent=text;
+    state.notice.setAttribute('role',error?'alert':'status');
+  }
+  async function act(control,work) {
+    if(control.disabled)return;
+    control.disabled=true;feedback('');
+    try{await work();}catch(error){feedback(error.message,true);}
+    finally{control.disabled=false;}
+  }
+  async function api(path,method='GET',body,which=base) {
+    const headers={...authH()};
+    if(body!==undefined)headers['Content-Type']='application/json';
+    const response=await artyFetch(which+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+    if(!response.ok){
+      const payload=await response.json().catch(()=>({}));
+      throw new Error(payload.error||T('Could not complete the Workspace request.','Impossible de traiter la demande Workspace.'));
+    }
+    return response.status===204?null:response.json();
+  }
+  function opportunityPath() { return '/opportunities/'+state.ref.id; }
+  function controls(name,values,parent,choice) {
+    const list=field(parent,name,{},'select');
+    for(const [value,textContent] of values)el('option',list,{value,textContent});
+    if(choice)list.value=choice;
+    return list;
+  }
+  async function status() {
+    state.account=await api('/status');
+    if(!state.profile?.isConnected)return;
+    const account=state.account;
+    state.profile.replaceChildren();
+    el('h3',state.profile,{textContent:T('Google Workspace connection','Connexion Google Workspace')});
+    el('p',state.profile,{className:'crm-workspace-email',textContent:[account.email,label(account.status)].filter(Boolean).join(' · ')});
+    if(account.unread)el('p',state.profile,{className:'crm-workspace-badge',textContent:T('Unread sales conversations ','Conversations commerciales non lues ')+account.unread});
+    if(!account.configured){
+      el('p',state.profile,{textContent:T('Workspace will be available after the staging OAuth configuration.', 'Workspace sera disponible après la configuration OAuth de préproduction.')});
+      return;
+    }
+    const row=el('div',state.profile,{className:'crm-workspace-actions'});
+    button(row,T('Refresh connection','Actualiser la connexion'),event=>act(event.currentTarget,status));
+    if(!account.allowed){
+      el('p',state.profile,{textContent:T('Use the approved work email on your CRM account.','Utilisez le courriel professionnel approuvé sur votre compte CRM.')});
+      return;
+    }
+    const settings=el('details',state.profile,{open:account.status==='disconnected'||account.status==='reconnect'});
+    el('summary',settings,{textContent:T('Connection permissions','Autorisations de connexion')});
+    const available=[['send',T('Send through Gmail','Envoyer via Gmail')],['calendar',T('Sync CRM events to my Calendar','Synchroniser mes événements CRM au calendrier')]];
+    if(account.syncAllowed)available.push(['sync',T('Read selected Gmail conversations','Lire les conversations Gmail sélectionnées')]);
+    const choices=available.map(([key,title])=>[key,field(settings,title,{type:'checkbox',
+      checked:account.features?.includes(key)||(!account.features?.length&&key!=='sync')})]);
+    button(settings,account.status==='disconnected'?T('Connect my Google account','Connecter mon compte Google'):T('Reconnect Google','Reconnecter Google'),event=>{
+      const popup=window.open('about:blank','arty-google-workspace','popup,width=560,height=740');
+      act(event.currentTarget,async()=>{
+        try{
+          const {url}=await api('/connect','POST',{features:choices.filter(([,input])=>input.checked).map(([key])=>key)});
+          const target=new URL(url);
+          if(target.origin!=='https://accounts.google.com')throw new Error(T('Google sign-in unavailable.','Connexion Google indisponible.'));
+          if(popup)popup.location.assign(target.href);
+          else {
+            el('a',row,{href:target.href,target:'_blank',rel:'noopener',textContent:T('Open Google sign-in','Ouvrir la connexion Google')});
+            feedback(T('Return here and refresh the connection after Google consent.','Après le consentement Google, revenez ici et actualisez la connexion.'));
+          }
+        }catch(error){popup?.close();throw error;}
+      });
+    },true).disabled=account.status==='revoking';
+    if(['connected','reconnect'].includes(account.status))button(row,T('Disconnect','Déconnecter'),event=>act(event.currentTarget,async()=>{
+      if(!confirm(T('Disconnect Google and cancel unsent scheduled emails?','Déconnecter Google et annuler les courriels planifiés non envoyés?')))return;
+      await api('/connection','DELETE');
+      await status();
+      await refreshRecord();
+    }));
+  }
+
+  async function find(search,select) {
+    const current=select.value;
+    const {records}=await api('/records?'+new URLSearchParams({kind:'opportunity',q:search.value,sort:'name'}),'GET',undefined,sales);
+    select.replaceChildren();
+    el('option',select,{value:'',textContent:T('Choose an opportunity','Choisir une opportunité')});
+    if(state.ref&&!records.some(row=>row.id===state.ref.id))el('option',select,{value:state.ref.id,textContent:state.ref.name});
+    for(const rec of records)el('option',select,{value:rec.id,textContent:rec.name});
+    select.value=current||state.ref?.id||'';
+  }
+
+  function recordTabs(host) {
+    const top=el('div',host,{className:'crm-workspace-actions'});
+    el('h3',top,{textContent:state.ref.name});
+    button(top,T('Refresh activity','Actualiser l’activité'),event=>act(event.currentTarget,async()=>{await status();await refreshRecord();}));
+    const tabs=el('div',host,{className:'crm-workspace-actions'});
+    for(const [key,title] of [['mail',T('Email','Courriel')],['calendar','Calendar']]){
+      button(tabs,key==='calendar'?T('Calendar','Calendrier'):title,()=>{state.tab=key;refreshRecord();},state.tab===key)
+        .setAttribute('aria-pressed',String(state.tab===key));
+    }
+    return el('section',host,{className:'crm-workspace-record'});
+  }
+
+  async function open(id) {
+    const record=await api('/records/'+id,'GET',undefined,sales);
+    state.ref={id:record.id,name:record.name};
+    if(state.select){
+      if(![...state.select.options].some(option=>option.value===id))el('option',state.select,{value:id,textContent:record.name});
+      state.select.value=id;
+    }
+    await refreshRecord();
+  }
+
+  async function refreshRecord() {
+    if(!state.ref||!state.detail?.isConnected)return;
+    const epoch=++state.epoch;
+    state.detail.replaceChildren();
+    const area=recordTabs(state.detail);
+    try{
+      const data=await api(opportunityPath()+'/'+state.tab);
+      if(epoch!==state.epoch||!area.isConnected)return;
+      if(state.tab==='mail')mailPanel(area,data);
+      else calendarPanel(area,data);
+    }catch(error){if(epoch===state.epoch)el('p',area,{role:'alert',textContent:error.message});}
+  }
+
+  function actionDraft(row,entry) {
+    const path='/drafts/'+entry.id;
+    const actions=el('div',row,{className:'crm-workspace-actions'});
+    if(entry.status==='failed'&&state.account.sendEnabled)button(actions,T('Retry rejected send','Réessayer l’envoi refusé'),event=>act(event.currentTarget,async()=>{
+      if(confirm(T('Retry this one rejected email?','Réessayer ce seul courriel refusé?'))){
+        await api(path+'/retry','POST',{revision:entry.revision});
+        await refreshRecord();
+      }
+    }));
+    if(entry.status==='uncertain'&&state.account.features.includes('sync'))button(actions,T('Check Gmail Sent','Vérifier les envois Gmail'),event=>act(event.currentTarget,async()=>{
+      await api(path+'/check-sent','POST',{});
+      await refreshRecord();
+    }));
+    if(['draft','queued','failed'].includes(entry.status))button(actions,T('Cancel','Annuler'),event=>act(event.currentTarget,async()=>{
+      if(!confirm(T('Cancel this draft or scheduled email?','Annuler ce brouillon ou courriel planifié?')))return;
+      await api(path,'DELETE');await refreshRecord();
+    }));
+  }
+
+  async function thread(area,record,thread) {
+    const path=opportunityPath()+'/threads/'+encodeURIComponent(thread.id)+'/read';
+    const data=await api(path,'POST',{});
+    await status();
+    area.replaceChildren();
+    el('h4',area,{textContent:data.subject||T('Conversation','Conversation')});
+    for(const message of data.messages){
+      const card=el('article',area,{className:'crm-workspace-item'});
+      el('strong',card,{textContent:message.headers.from.join(', ')});
+      el('small',card,{textContent:human(message.date)});
+      el('p',card,{className:'crm-workspace-snippet',textContent:message.snippet});
+      for(const file of message.attachments||[])el('small',card,{textContent:T('Attachment in Gmail · ','Pièce jointe dans Gmail · ')+file.name});
+      const actions=el('div',card,{className:'crm-workspace-actions'});
+      for(const [mode,title] of [['reply',T('Reply','Répondre')],['reply_all',T('Reply all','Répondre à tous')],['forward',T('Forward','Transférer')]]){
+        button(actions,title,event=>act(event.currentTarget,()=>composer(area,record,null,{mode,message})));
+      }
+    }
+  }
+
+  function mailPanel(host,data) {
+    const head=el('div',host,{className:'crm-workspace-actions'});
+    el('p',head,{textContent:data.contact.name+' · '+data.contact.email});
+    const editor=el('section',host,{className:'crm-workspace-editor'});
+    button(head,T('New email','Nouveau courriel'),event=>act(event.currentTarget,()=>composer(editor,data)),true);
+    if(data.contact.doNotContact)el('p',host,{role:'status',textContent:T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.')});
+    const body=el('div',host,{className:'crm-workspace-columns'});
+    const inbox=el('section',body);
+    el('h4',inbox,{textContent:T('Tracked conversations','Conversations suivies')});
+    el('p',inbox,{textContent:[label(data.watch.state),human(data.watch.lastSyncedAt)].filter(Boolean).join(' · ')});
+    if(state.account.status==='connected'&&state.account.features.includes('sync')){
+      const row=el('div',inbox,{className:'crm-workspace-actions'});
+      button(row,data.watch.active?T('Pause tracking','Suspendre le suivi'):T('Track this contact','Suivre ce contact'),event=>act(event.currentTarget,async()=>{
+        await api(opportunityPath()+'/watch','PUT',{active:!data.watch.active});await refreshRecord();
+      }));
+      if(data.watch.active)button(row,T('Sync now','Synchroniser maintenant'),event=>act(event.currentTarget,async()=>{
+        await api(opportunityPath()+'/sync','POST',{});feedback(T('Synchronization queued.','Synchronisation en file d’attente.'));
+      }));
+    }
+    for(const item of data.threads){
+      button(inbox,(item.unread?'● ':'')+(item.subject||T('Conversation','Conversation')),event=>act(event.currentTarget,()=>thread(editor,data,item)))
+        .classList.add('crm-workspace-thread');
+    }
+    const queued=el('section',body);
+    el('h4',queued,{textContent:T('Drafts and sends','Brouillons et envois')});
+    for(const entry of data.drafts){
+      const row=el('article',queued,{className:'crm-workspace-item'});
+      if(entry.status==='draft')button(row,entry.subject||T('Untitled draft','Brouillon sans titre'),event=>act(event.currentTarget,async()=>{
+        await composer(editor,data,await api('/drafts/'+entry.id));
+      }));
+      else el('strong',row,{textContent:entry.subject||T('Untitled draft','Brouillon sans titre')});
+      el('small',row,{textContent:[label(entry.status),entry.sendAt&&human(entry.sendAt)].filter(Boolean).join(' · ')});
+      actionDraft(row,entry);
+    }
+  }
+
+  function plainPaste(event) {
+    event.preventDefault();
+    document.execCommand('insertText',false,event.clipboardData?.getData('text/plain')||'');
+  }
+  const split=value=>value.split(/[\s,;]+/).filter(Boolean);
+  function dateLocal(raw) {
+    const value=new Date(raw);
+    return new Date(+value-value.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  async function base64(file) {
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onerror=()=>reject(new Error(T('Could not read the file.','Impossible de lire le fichier.')));
+      reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function composer(host,record,existing,reply) {
+    const templates=await api('/templates');
+    host.replaceChildren();
+    const info=existing?.content||{};
+    const mode=reply?.mode||info.mode||'new';
+    const anchored=reply?.message?.headers;
+    const draftId=existing?.id||crypto.randomUUID(), opportunityId=state.ref.id;
+    let revision=existing?.revision||0;
+    el('h4',host,{textContent:mode==='forward'?T('Forward email','Transférer le courriel'):
+      mode.startsWith('reply')?T('Reply to conversation','Répondre à la conversation'):T('Email composer','Rédiger un courriel')});
+    el('p',host,{textContent:T('From ','Expéditeur ')+(state.account.email||T('Connect your Google account','Connectez votre compte Google'))});
+    const form=el('form',host,{className:'crm-workspace-form'});
+    const grid=el('div',form,{className:'crm-workspace-formgrid'});
+    const to=field(grid,T('To','À'),{value:(info.to||(mode==='forward'?[]:[record.contact.email])).join(', '),readOnly:mode.startsWith('reply')});
+    const cc=field(grid,'CC',{value:(info.cc||[]).join(', ')}), bcc=field(grid,T('BCC','CCI'),{value:(info.bcc||[]).join(', ')});
+    const subject=field(form,T('Subject','Objet'),{value:info.subject||(anchored?(mode==='forward'?'Fwd: ':'')+anchored.subject:''),maxLength:180,readOnly:mode.startsWith('reply')});
+    const toolbar=el('div',form,{className:'crm-workspace-actions'});
+    const editor=el('div',form,{className:'crm-workspace-rich',contentEditable:'true',role:'textbox',
+      'aria-label':T('Email message','Message du courriel'),'aria-multiline':'true',onpaste:plainPaste,ondrop:event=>event.preventDefault()});
+    editor.innerHTML=info.html||'';
+    for(const [command,title] of [['bold',T('Bold','Gras')],['italic',T('Italic','Italique')],['insertUnorderedList',T('Bullet list','Liste à puces')]]){
+      const node=button(toolbar,title,()=>{editor.focus();document.execCommand(command,false);});
+      node.onmousedown=event=>event.preventDefault();
+    }
+    if(mode==='forward'&&reply?.message)el('blockquote',form,{className:'crm-workspace-snippet',textContent:reply.message.snippet});
+    el('small',form,{textContent:T('Sender signature is added when sent','La signature de l’expéditeur est ajoutée à l’envoi')+' · '+(currentUser.name||'')+' · Arty Création'});
+    const templateArea=el('div',form,{className:'crm-workspace-actions'});
+    const template=controls(T('My templates','Mes modèles'),[['','—'],...templates.map(item=>[item.id,item.title])],templateArea);
+    template.onchange=()=>{
+      const item=templates.find(row=>row.id===template.value);
+      if(!item)return;
+      if(!subject.readOnly)subject.value=item.subject;
+      editor.innerHTML=item.html;
+    };
+    const templateName=field(templateArea,T('Template name','Nom du modèle'),{maxLength:120});
+    button(templateArea,T('Save as template','Enregistrer comme modèle'),event=>act(event.currentTarget,async()=>{
+      const item=await api('/templates/'+crypto.randomUUID(),'PUT',{title:templateName.value,subject:subject.value,html:editor.innerHTML});
+      templates.push(item);el('option',template,{value:item.id,textContent:item.title});templateName.value='';
+      feedback(T('Template saved.','Modèle enregistré.'));
+    }));
+    const files=el('fieldset',form);
+    el('legend',files,{textContent:T('Opportunity attachments','Pièces jointes de l’opportunité')});
+    const selected=new Map();
+    function draw(list,checked=[]) {
+      files.querySelectorAll('label').forEach(label=>label.remove());
+      selected.clear();
+      for(const item of list)selected.set(item.id,field(files,item.name,{type:'checkbox',checked:checked.includes(item.id)}));
+    }
+    draw(record.attachments,info.attachments||[]);
+    const pick=field(form,T('Upload PDF, PNG or JPEG','Téléverser un PDF, PNG ou JPEG'),{type:'file',accept:'application/pdf,image/png,image/jpeg'});
+    button(form,T('Add attachment','Ajouter une pièce jointe'),event=>act(event.currentTarget,async()=>{
+      const file=pick.files[0];
+      if(!file||file.size>2097152)throw new Error(T('Choose a file up to 2 MiB.','Choisissez un fichier de 2 Mio maximum.'));
+      const before=[...selected].filter(([,control])=>control.checked).map(([id])=>id);
+      await api('/records/'+opportunityId+'/attachments','POST',{name:file.name,base64:await base64(file)},sales);
+      const latest=await api('/opportunities/'+opportunityId+'/mail');
+      const added=latest.attachments.filter(item=>!selected.has(item.id)).map(item=>item.id);
+      draw(latest.attachments,[...before,...added]);pick.value='';
+    }));
+    async function save() {
+      const next=await api('/drafts/'+draftId,'PUT',{revision,opportunityId,mode,anchor:reply?.message?.id||info.anchor,
+        to:split(to.value),cc:split(cc.value),bcc:split(bcc.value),subject:subject.value,html:editor.innerHTML,
+        attachments:[...selected].filter(([,control])=>control.checked).map(([id])=>id)});
+      revision=next.revision;
+      return next;
+    }
+    const actions=el('div',form,{className:'crm-workspace-actions'});
+    const saveButton=el('button',actions,{type:'submit',className:'btn btn-ghost btn-sm',textContent:T('Save draft','Enregistrer le brouillon')});
+    form.onsubmit=event=>{event.preventDefault();act(saveButton,async()=>{await save();feedback(T('Draft saved.','Brouillon enregistré.'));});};
+    const schedule=field(actions,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
+    const sendable=state.account.status==='connected'&&state.account.sendEnabled&&state.account.features.includes('send')&&!record.contact.doNotContact;
+    for(const [later,title] of [[false,T('Send now','Envoyer maintenant')],[true,T('Schedule send','Planifier l’envoi')]]){
+      button(actions,title,event=>act(event.currentTarget,async()=>{
+        if(later&&!schedule.value)throw new Error(T('Choose a date and time.','Choisissez une date et une heure.'));
+        if(!confirm(later?T('Schedule this email?','Planifier ce courriel?'):T('Send this email from your connected account?','Envoyer ce courriel depuis votre compte connecté?')))return;
+        await save();
+        await api('/drafts/'+draftId+'/send','POST',{revision,...(later?{sendAt:new Date(schedule.value).toISOString()}:{})});
+        await refreshRecord();
+      }),!later).disabled=!sendable;
+    }
+  }
+
+  function calendarPanel(host,items) {
+    const top=el('div',host,{className:'crm-workspace-actions'});
+    el('h4',top,{textContent:T('CRM meetings and reminders','Rencontres et rappels CRM')});
+    const room=el('section',host,{className:'crm-workspace-editor'});
+    const own=state.account.status==='connected'&&state.account.features.includes('calendar');
+    if(own)button(top,T('New activity','Nouvelle activité'),()=>meeting(room),true);
+    for(const item of items){
+      const card=el('article',host,{className:'crm-workspace-item'});
+      el('strong',card,{textContent:item.title});
+      el('small',card,{textContent:[label(item.kind),human(item.startsAt),item.owner||'',label(item.syncState),item.status==='cancelled'?label('cancelled'):''].filter(Boolean).join(' · ')});
+      if(item.details)el('p',card,{textContent:item.details});
+      const actions=el('div',card,{className:'crm-workspace-actions'});
+      if(item.calendarUrl){
+        const url=new URL(item.calendarUrl);
+        if(['https://calendar.google.com','https://www.google.com'].includes(url.origin))
+          el('a',actions,{href:url.href,target:'_blank',rel:'noopener noreferrer',textContent:T('Open Calendar event','Ouvrir l’événement Agenda')});
+      }
+      if(!own||!item.canEdit)continue;
+      const path='/calendar/'+item.id;
+      if(item.status!=='cancelled'){
+        button(actions,T('Reschedule','Replanifier'),()=>meeting(room,item));
+        button(actions,T('Cancel activity','Annuler l’activité'),event=>act(event.currentTarget,async()=>{
+          if(!confirm(T('Cancel this CRM activity and its linked Calendar event?','Annuler cette activité CRM et son événement Agenda?')))return;
+          await api(path+'/cancel','POST',{revision:item.revision});await refreshRecord();
+        }));
+      }
+      if(['attention','paused'].includes(item.syncState))button(actions,T('Retry sync','Réessayer la synchronisation'),event=>act(event.currentTarget,async()=>{
+        await api(path+'/retry','POST',{revision:item.revision});await refreshRecord();
+      }));
+    }
+  }
+
+  function meeting(host,item) {
+    host.replaceChildren();
+    const form=el('form',host,{className:'crm-workspace-form'});
+    const grid=el('div',form,{className:'crm-workspace-formgrid'});
+    const title=field(grid,T('Activity title','Titre de l’activité'),{value:item?.title||'',maxLength:180,required:true});
+    const kind=controls(T('Type','Type'),['meeting','followup','reminder'].map(key=>[key,label(key)]),grid,item?.kind||'meeting');
+    const start=field(grid,T('Start (local time)','Début (heure locale)'),{type:'datetime-local',value:dateLocal(item?.startsAt||Date.now()+5*60000),required:true});
+    const end=field(grid,T('End (local time)','Fin (heure locale)'),{type:'datetime-local',value:dateLocal(item?.endsAt||Date.now()+35*60000),required:true});
+    const reminder=field(grid,T('Reminder minutes','Minutes avant le rappel'),{type:'number',min:'0',max:'10080',value:item?.reminderMinutes??15});
+    const details=field(form,T('Activity details','Détails de l’activité'),{rows:2,maxLength:3000,value:item?.details||''},'textarea');
+    const save=el('button',form,{type:'submit',className:'btn btn-orange btn-sm',textContent:T('Save activity','Enregistrer l’activité')});
+    form.onsubmit=event=>{event.preventDefault();act(save,async()=>{
+      await api('/calendar/'+(item?.id||crypto.randomUUID()),'PUT',{opportunityId:state.ref.id,title:title.value,kind:kind.value,details:details.value,
+        startsAt:new Date(start.value).toISOString(),endsAt:new Date(end.value).toISOString(),reminderMinutes:Number(reminder.value),revision:item?.revision||0});
+      await refreshRecord();
+    });};
+  }
+
+  async function mount(host) {
+    state.epoch++;
+    state.tab||='mail';
+    state.ref=null;
+    state.notice=el('p',host,{className:'crm-sales-notice',role:'status'});
+    const panel=el('div',host,{className:'crm-workspace crm-sales'});
+    state.profile=el('section',panel,{className:'crm-workspace-profile'});
+    const filter=el('form',panel,{className:'crm-workspace-actions'});
+    const search=field(filter,T('Find an opportunity','Rechercher une opportunité'),{type:'search',maxLength:100});
+    const select=controls(T('Opportunity','Opportunité'),[],filter);
+    state.select=select;
+    const go=el('button',filter,{type:'submit',className:'btn btn-ghost btn-sm',textContent:T('Find','Rechercher')});
+    state.detail=el('article',panel,{className:'crm-workspace-detail'});
+    filter.onsubmit=event=>{event.preventDefault();act(go,()=>find(search,select));};
+    select.onchange=()=>{if(select.value)open(select.value).catch(error=>feedback(error.message,true));};
+    try{await status();await find(search,select);}catch(error){feedback(error.message,true);}
+  }
+
+  window.addEventListener('message',event=>{
+    if(event.origin===location.origin&&event.data?.type==='ARTY_WORKSPACE_CHANGED'&&state.profile?.isConnected){
+      status().then(refreshRecord).catch(error=>feedback(error.message,true));
+    }
+  });
+  window.ARTYWorkspace={ mount,open:async id=>{await window.ARTYCRM.section('workspace');await open(id);} };
+})();
