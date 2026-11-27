@@ -1,4 +1,5 @@
-.crm-pipeline { display:grid; gap:16px; }
+.crm-pipeline { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:16px; }
+.crm-pipeline > * { min-width:0; }
 .crm-pipeline-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .crm-pipeline-actions .btn { white-space:normal; overflow-wrap:anywhere; }
 .crm-pipeline-actions h4 { margin:0; }

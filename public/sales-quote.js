@@ -55,11 +55,12 @@
   function totals(parent,document) {
     const amounts=el('dl',parent,undefined,'quote-money');
     const tax={ GST:'TPS',QST:'TVQ',PST:'TVP',HST:'TVH',RST:'TVD' };
+    const rates=new Intl.NumberFormat(T('en-CA','fr-CA'),{maximumFractionDigits:3});
     const rows=[
       [T('Subtotal','Sous-total'),document.subtotalCents],
       [T('Discount','Rabais'),-document.discountCents],
       [T('Shipping','Livraison'),document.shippingCents],
-      ...document.taxLines.map(line=>[T(line.code,tax[line.code]||line.code)+' · '+line.rate+' %',line.amountCents]),
+      ...document.taxLines.map(line=>[T(line.code,tax[line.code]||line.code)+' · '+rates.format(line.rate)+' %',line.amountCents]),
       ['Total CAD',document.totalCents,true],
     ];
     for (const [label,value,highlight] of rows) {

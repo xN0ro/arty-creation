@@ -90,7 +90,7 @@
       if (request!==state.request || !block.isConnected) return;
       block.replaceChildren();
       if (state.mode==='table') {
-        const scroll=el('div',block,{className:'crm-pipeline-scroll'});
+        const scroll=el('div',block,{className:'crm-pipeline-scroll',tabIndex:0,role:'region','aria-label':T('Pipeline table','Tableau de la filière')});
         const table=el('table',scroll,{className:'crm-pipeline-table'});
         const head=el('tr',el('thead',table));
         for (const title of [T('Opportunity','Opportunité'),T('Stage','Étape'),T('Owner','Responsable'),T('Estimated revenue','Revenu estimé'),T('Renewal review','Révision du renouvellement')]) {
@@ -106,7 +106,7 @@
           el('td',row,{textContent:record.renewOn||'—'});
         }
       } else {
-        const columns=el('div',block,{className:'crm-pipeline-columns',role:'region','aria-label':T('Kanban board','Tableau Kanban')});
+        const columns=el('div',block,{className:'crm-pipeline-columns',tabIndex:0,role:'region','aria-label':T('Kanban board','Tableau Kanban')});
         for (const stage of pipeline.stages) {
           const column=el('section',columns,{className:'crm-pipeline-column'});
           el('h3',column,{textContent:label(stage)});
