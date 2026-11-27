@@ -487,6 +487,7 @@ function adminPermissionRequirement(req) {
   const path = String(registeredPath || req.originalUrl || req.url || '').split('?')[0].replace(/^\/api\/admin\/?/,'').replace(/\/+$/,'');
   const method = String(req.method || 'GET').toUpperCase();
   if (path.startsWith('access-grants')) return '__owner';
+  if (path.startsWith('crm/sales/')) return 'leads';
   if (/^crm\/customers\/[^/]+\/(account|disable|password-reset|resend-welcome)$/.test(path)) return 'account_management';
   if (path.startsWith('crm/customers') || path === 'crm/export/customers.csv') return 'customers';
   if (path.startsWith('crm/leads') || ['crm/team','crm/hidden-leads','crm/export/leads.csv'].includes(path)) return 'leads';

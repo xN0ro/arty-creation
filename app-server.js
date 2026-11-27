@@ -90,6 +90,7 @@ function escapeHtml(value){return String(value??'').replace(/[&<>\"]/g,char=>({'
 function requestLanguage(req){return req.locale==='en'?'en':'fr'}
 
 function installExtensionRoutes(app,{readDb,writeDb,adminOnly,resolveSession,hashToken}){
+  require('./crm-sales-routes').install(app,{readDb,adminOnly,resolveSession,crmScopedDb});
   const getStudioConfig=()=>normalizeStudioConfig(readDb().studioConfig||DEFAULT_STUDIO_CONFIG);
   const getCommerceConfig=()=>commerceCore.normalizeCommerceConfig(readDb().commerceConfig||commerceCore.DEFAULT_COMMERCE_CONFIG);
   const getMarketingConfig=()=>marketingCore.normalizeMarketingConfig(readDb().marketingConfig||marketingCore.DEFAULT_MARKETING_CONFIG);
