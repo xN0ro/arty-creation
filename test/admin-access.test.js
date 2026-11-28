@@ -82,6 +82,8 @@ test('public registration and an ordinary password login cannot impersonate the 
   const created=await api('/users/register',{name:'Unverified',email:verified.email,password,role:'admin',emailVerifiedAt:'2026-01-01',googleLinkedAt:'2026-01-01'});
   assert.equal(created.status,200);assert.equal(created.data.user.role,'user');
   assert.equal((await api('/admin/categories',undefined,created.data.token)).status,403);
+  assert.equal((await api('/admin/tutorials',undefined,created.data.token)).status,403);
+  assert.equal((await api('/admin/marketing-config',undefined,created.data.token)).status,403);
   const login=await api('/users/login',{email:verified.email,password});
   assert.equal(login.data.user.role,'user');
   assert.equal((await api('/admin/categories',undefined,login.data.token)).status,403);

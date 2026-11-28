@@ -28,13 +28,19 @@ const PAGE_INFO = {
     en: ['Contact & support | ARTY', 'A question about an order, delivery, painting kit or event? Contact the ARTY team.'],
     pageId: 'page-contact'
   },
+  tutorials: {
+    fr: ['Centre d’apprentissage Arty | Tutoriels de peinture', 'Explorez les tutoriels de peinture Arty. Trouvez une vidéo selon votre technique, votre niveau ou votre kit.'],
+    en: ['Arty Learning Centre | Painting Tutorials', 'Explore Arty painting tutorials. Find a video by technique, skill level or painting kit.'],
+    pageId: 'page-tutorials'
+  },
+  tutorial: { pageId: 'page-tutorials' },
   product: { pageId: 'page-product' },
   collection: { pageId: 'page-paintings' },
   event: { pageId: 'page-event' }
 };
 const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
-const HUBS = { '/':'home', '/products':'catalog', '/events':'events', '/contact':'contact' };
-const DETAILS = { '/products':'product', '/events':'event', '/collections':'collection' };
+const HUBS = { '/':'home', '/products':'catalog', '/events':'events', '/contact':'contact', '/tutorials':'tutorials' };
+const DETAILS = { '/products':'product', '/events':'event', '/collections':'collection', '/tutorials':'tutorial' };
 const LOCALES = { fr:'fr-CA', en:'en-CA' };
 const LEGACY_HOME_TITLES = new Set([
   'ARTY Creation',
@@ -71,6 +77,14 @@ function eventPlace(event) {
 function pageMeta(config, kind, entity, urlPath, language) {
   const localized = catalog(entity, language);
   const url = marketing.absoluteUrl(config, localizedPath(urlPath, language));
+  if (kind === 'tutorial') {
+    return {
+      title: localized.title + ' | Arty!',
+      description: (localized.description || PAGE_INFO.tutorials[language][1]).slice(0, 200),
+      url,
+      image: marketing.absoluteUrl(config, localized.thumbnailUrl || config.defaultSocialImage)
+    };
+  }
   if (entity) {
     const meta = marketing.buildPageMeta(config, kind, localized, language);
     return { ...meta, url, canonicalUrl:url };
@@ -130,7 +144,7 @@ function schemaFor(config, kind, entity, rawEntity, meta, language) {
         : offer(Number(entity.price) || 0, url, availability)
     };
   }
-  const types = { home:'WebSite', catalog:'CollectionPage', collection:'CollectionPage', events:'CollectionPage', contact:'ContactPage' };
+  const types = { home:'WebSite', catalog:'CollectionPage', collection:'CollectionPage', events:'CollectionPage', contact:'ContactPage', tutorials:'CollectionPage', tutorial:'WebPage' };
   return { '@context':'https://schema.org', '@type':types[kind], name:entity?.name || (kind === 'home' ? config.brandName : meta.title), url, description };
 }
 
@@ -202,6 +216,11 @@ function pageBody(html, kind, entity, meta, language, products, events) {
     return fillContainer(html, 'contactPageContent', '<div class="contact-shell" aria-busy="true"><header class="contact-hero"><h1>' + heading +
       '</h1><p role="status">' + loading + '</p></header></div>');
   }
+  if (kind === 'tutorials' || kind === 'tutorial') {
+    const heading = entity?.title || I18n.t('Centre d’apprentissage Arty');
+    return fillContainer(html, 'tutorialCentre', '<div class="learn-shell" aria-busy="true"><h1>' + escapeHtml(heading) +
+      '</h1><div class="learn-skeleton" role="status"><span class="learn-visually-hidden">' + I18n.t('Chargement…') + '</span></div></div>');
+  }
   const id = kind === 'product' ? 'productPageContent' : 'eventPageContent';
   return fillContainer(html, id, detailPreview(kind, entity, meta, language));
 }
@@ -244,8 +263,8 @@ function pageHtml(config, kind, rawEntity, urlPath, language, products, events) 
   return html.replace('</head>', () => head.join('\n  ') + '\n</head>');
 }
 
-function sitemap(config, db, events) {
-  const paths = Object.keys(HUBS).map(urlPath => [urlPath, '']);
+function sitemap(config, db, events, tutorialPaths) {
+  const paths = [...Object.keys(HUBS).map(urlPath => [urlPath, '']), ...tutorialPaths];
   for (const [kind, entities] of [['product', db.kits || []], ['event', events], ['collection', db.categories || []]]) {
     for (const entity of entities) {
       const urlPath = marketing.pathFor(kind, marketing.entitySlug(config, kind, entity));
@@ -259,15 +278,23 @@ function sitemap(config, db, events) {
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls.join('\n') + '\n</urlset>';
 }
 
-function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView }) {
+function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView, getTutorialIndex }) {
   function serve(kind, req, res) {
-    const db = readDB();
-    const config = marketing.normalizeMarketingConfig(db.marketingConfig);
+    const tutorials = kind === 'tutorial' || kind === 'tutorials' ? getTutorialIndex() : null;
+    const db = tutorials ? null : readDB();
+    const config = tutorials?.config || marketing.normalizeMarketingConfig(db.marketingConfig);
     const prefix = req.path.match(/^\/(en|fr)(?:\/|$)/i)?.[1].toLowerCase();
     const language = prefix || I18n.normalize(req.query.lang);
     let urlPath = Object.keys(HUBS).find(key => HUBS[key] === kind);
     let entity;
-    if (req.params.slug) {
+    if (kind === 'tutorial') {
+      const item = tutorials.get(req.params.slug);
+      if (item?.status !== 'published') {
+        return res.set('Cache-Control', 'no-cache').status(404).type('text').send(I18n.t('Tutoriel introuvable.', [], language));
+      }
+      entity = { ...item, thumbnailUrl: tutorials.detail(item, language).thumbnailUrl };
+      urlPath = '/tutorials/' + item.id;
+    } else if (req.params.slug) {
       const entities = kind === 'product' ? db.kits : kind === 'event' ? (db.events || []).filter(published) : db.categories;
       const match = marketing.resolveEntity(config, kind, entities, req.params.slug);
       if (!match) return res.status(404).type('text').send(language === 'en' ? 'Page not found' : 'Page introuvable');
@@ -286,6 +313,7 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
       if (kind === 'product') entity = products.find(kit => kit.id === entity.id);
       if (kind === 'event') entity = publicEventView(entity, config);
       const events = kind === 'events' ? getPublicEvents(db) : [];
+      if (kind === 'tutorial' || kind === 'tutorials') res.set('Cache-Control', 'no-cache');
       res.set('Content-Language', LOCALES[language]).type('html').send(pageHtml(config, kind, entity, urlPath, language, products, events));
     });
   }
@@ -299,13 +327,14 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
   app.get('/sitemap.xml', (_req, res) => {
     const db = readDB();
     const config = marketing.normalizeMarketingConfig(db.marketingConfig);
-    res.type('application/xml').send(sitemap(config, db, getPublicEvents(db)));
+    res.type('application/xml').send(sitemap(config, db, getPublicEvents(db), getTutorialIndex().publishedPaths));
   });
   app.get('/robots.txt', (_req, res) => {
     const config = marketing.normalizeMarketingConfig(readDB().marketingConfig);
     res.type('text/plain').send([
       'User-agent: *', 'Disallow: /admin', 'Disallow: /api/',
       'Allow: /api/kits$', 'Allow: /api/kits/', 'Allow: /api/categories$', 'Allow: /api/events$',
+      'Allow: /api/tutorials$', 'Allow: /api/tutorials/',
       'Sitemap: ' + config.siteUrl + '/sitemap.xml', ''
     ].join('\n'));
   });

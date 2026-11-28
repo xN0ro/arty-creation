@@ -48,6 +48,8 @@ function artyRoute() {
     case 'catalog': return '#/paintings';
     case 'events': return '#/party' + location.search;
     case 'contact': return '#/contact';
+    case 'tutorials': return '#/tutorials' + location.search;
+    case 'tutorial': return '#/tutorials/' + landing.id;
     default: return /^\/(?:en\/)?contact\/?$/.test(location.pathname) ? '#/contact' : '#/';
   }
 }
@@ -55,6 +57,13 @@ async function handleRoute(){
   if(artyLastRouteAdmin&&location.hash!=='#/admin')await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles()]);
   artyLastRouteAdmin=location.hash==='#/admin';
   const h = artyRoute();
+  const isTutorial = /^#\/(?:tutorials?|tutoriels?)(?:[/?]|$)/.test(h);
+  if (!isTutorial) window.ArtyLearning?.leave();
+  if (h !== '#/admin') window.ArtyTutorialAdmin?.stopPreview();
+  document.querySelectorAll('[data-learning-link]').forEach(link => {
+    if (isTutorial) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
   updateStorefrontMeta();
   document.querySelectorAll('[data-contact-link]').forEach(link=>{if(h==='#/contact'||h.startsWith('#/contact?'))link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
   closeMobileNavigation();closeMobileFilters();
@@ -71,14 +80,28 @@ async function handleRoute(){
   else if(h.startsWith('#/event/')){show('page-event');renderEventPage(parseInt(h.split('/')[2]));window.scrollTo(0,0)}
   else if(h.startsWith('#/ticket/')){show('page-ticket');await renderPublicTicket(decodeURIComponent(h.split('/').slice(2).join('/')));window.scrollTo(0,0)}
   else if(h==='#/profile'){if(!currentUser){navigate('#/');openModal('auth');return}show('page-profile');await renderProfilePage();window.scrollTo(0,0)}
-  else if(h==='#/admin'){if(!currentUser||!['admin','staff'].includes(currentUser.role)){navigate('#/');showToast(I18n.t('Accès admin requis'),'error');return}show('page-admin');document.getElementById('mainFooter').style.display='none';await loadAdminData();window.scrollTo(0,0)}
+  else if(h==='#/admin'){
+    if(!currentUser||!['admin','staff'].includes(currentUser.role)){navigate('#/');showToast(I18n.t('Accès admin requis'),'error');return}
+    show('page-admin');
+    const tutorialTab = document.querySelector('[data-admin-tab-key="tutorials"]');
+    if (tutorialTab) tutorialTab.hidden = currentUser.role !== 'admin';
+    const tutorialPanel = document.getElementById('adminTutorialsPanel');
+    if (tutorialPanel && currentUser.role !== 'admin') {
+      tutorialPanel.style.display = 'none';
+      tutorialPanel.replaceChildren();
+    }
+    document.getElementById('mainFooter').style.display='none';
+    await loadAdminData();
+    if (tutorialPanel?.style.display === 'block') await window.ArtyTutorialAdmin?.open();
+    window.scrollTo(0,0)
+  }
   else if(h.startsWith('#/paintings')){show('page-paintings');renderPaintingsPage();window.scrollTo(0,0)}
   else if(h==='#/custom-photo'||h==='#/custom-bag'){navigate('#/studio');return}
   else if(h.startsWith('#/studio')){prepareDesignStudioRoute(h);show('page-design-studio');document.getElementById('mainFooter').style.display='none';document.body.classList.add('design-studio-open');renderDesignStudioPage();window.scrollTo(0,0)}
   else if(h==='#/bundle-builder'){show('page-bundle-builder');renderBundleBuilderPage();window.scrollTo(0,0)}
   else if(h==='#/event-builder'){show('page-event-builder');renderEventBuilderPage();window.scrollTo(0,0)}
   else if(h.startsWith('#/event-quote/')){show('page-event-quote');await renderEventQuotePaymentPage(decodeURIComponent(h.split('/')[2]?.split('?')[0]||''));window.scrollTo(0,0)}
-  else if(h==='#/tutorials'){show('page-tutorials');renderTutorialsPage();window.scrollTo(0,0)}
+  else if(isTutorial){show('page-tutorials');window.ArtyLearning.show(h);window.scrollTo(0,0)}
   else if(h==='#/checkout'){show('page-checkout');renderCheckoutPage();window.scrollTo(0,0)}
   else if(h.startsWith('#/payment-complete')){show('page-checkout');await renderPaymentCompletePage();window.scrollTo(0,0)}
   else if(h.startsWith('#/reset-password')){show('page-home');renderHomePage();const token=new URLSearchParams(h.split('?')[1]||'').get('token')||'';openModal('auth','reset');const input=document.getElementById('resetPasswordToken');if(input)input.value=token;if(!token)showToast(I18n.t('Le lien de réinitialisation est incomplet'),'error');window.scrollTo(0,0)}
@@ -669,26 +692,6 @@ function renderPartyEvents(){
   }).join('');
   if(!sorted.length)partyGrid.innerHTML=I18n.html`<div class="event-empty-card"><h3>Aucun événement publié pour le moment</h3><p>Vous pouvez quand même demander un événement privé pour un anniversaire, mariage, fête ou activité familiale.</p><button class="btn btn-orange" onclick="scrollToEventRequest()">Demander un événement →</button></div>`;
 }
-// ===== TUTORIALS PAGE =====
-function renderTutorialsPage(){
-  const kitsWithVideo = allKits.filter(k=>k.videoUrl && k.videoUrl.trim());
-  const grid = document.getElementById('tutorialsGrid');
-  if(!kitsWithVideo.length){grid.innerHTML=I18n.html('<div class="empty-state"><div class="empty-state-icon">🎬</div><p>Aucun tutoriel disponible pour le moment.</p></div>');initScrollEffects();return}
-  grid.innerHTML = kitsWithVideo.map(k=>`<div class="tutorial-card">
-    <div class="tutorial-video-wrap" onclick="playVideo(this,'${k.videoUrl}')">
-      <img src="${k.image}" alt="${k.videoTitle||k.name}" loading="lazy">
-      <div class="tutorial-play-btn"></div>
-    </div>
-    <div class="tutorial-body">
-      <div class="tutorial-kit-name">Kit: ${safeText(I18n.field(k,'name'))}</div>
-      <h3 class="tutorial-title">${k.videoTitle||I18n.t('Tutoriel ')+k.name}</h3>
-    </div>
-  </div>`).join('');
-  initScrollEffects();
-}
-function playVideo(el,url){el.innerHTML=`<iframe src="${url}?autoplay=1" allow="autoplay;encrypted-media" allowfullscreen></iframe>`}
-
-
 // ===== PROFILE =====
 async function renderProfilePage(){
   const c=document.getElementById('profilePageContent');if(!currentUser)return;
@@ -2746,8 +2749,9 @@ async function loadAdminData(){
 function switchAdminTab(tab,button){
   closeAdminOrderDetail();
   document.querySelectorAll('.admin-tab').forEach(item=>item.classList.remove('active'));if(button)button.classList.add('active');
-  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
-  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();
+  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
+  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
+  if(tab!=='tutorials')window.ArtyTutorialAdmin?.stopPreview();
 }
 function renderAdminSupportRequests(){
   const panel=document.getElementById('adminSupportPanel');if(!panel)return;

@@ -1,0 +1,462 @@
+(() => {
+  'use strict';
+
+  const t = (key, values) => safeText(I18n.t(key, values));
+  const keys = ['q', 'technique', 'difficulty', 'audience', 'category', 'subcategory', 'kit', 'min', 'max', 'sort', 'page'];
+  const filterKeys = keys.slice(1, 9);
+  const mobile = matchMedia('(max-width: 820px)');
+  const centre = () => document.getElementById('tutorialCentre');
+  const listLink = () => artyLocalizedPath('/tutorials');
+  const lessonLink = id => artyLocalizedPath('/tutorials/' + encodeURIComponent(id));
+  const arrow = '<span aria-hidden="true">→</span>';
+  const searchIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"></circle><path d="m15 15 4.5 4.5"></path></svg>';
+  const playIcon = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M9 5.8v12.4L19 12z"></path></svg>';
+  const image = (url, priority = false) => url
+    ? `<img src="${safeAttr(url)}" alt="" ${priority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async">`
+    : '';
+  const queryFrom = params => new URLSearchParams(keys.flatMap(key => params.has(key) && params.get(key) !== '' ? [[key, params.get(key)]] : []));
+  let routeController;
+  let resultsController;
+  let timer;
+  let drawerReturn;
+
+  function duration(value) {
+    if (!value) return '';
+    const minutes = Math.floor(value / 60);
+    const seconds = value % 60;
+    const label = minutes ? I18n.t('{0} min', [minutes]) : '';
+    return [label, seconds ? I18n.t('{0} s', [seconds]) : ''].filter(Boolean).join(' ');
+  }
+
+  function badges(item) {
+    const difficulty = item.options.find(option => option.kind === 'difficulty');
+    const technique = item.options.find(option => option.kind === 'technique');
+    return [difficulty, technique].filter(Boolean).map(option =>
+      `<span class="learn-badge learn-badge-${safeAttr(option.kind)}">${safeText(option.label)}</span>`
+    ).join('');
+  }
+
+  function card(item) {
+    const time = duration(item.durationSeconds);
+    return `<article class="learn-card"><a href="${safeAttr(lessonLink(item.id))}">
+      <div class="learn-card-image">${image(item.thumbnailUrl)}<span class="learn-play-icon">${playIcon}</span>
+        ${time ? `<span class="learn-duration">${safeText(time)}</span>` : ''}</div>
+      <div class="learn-card-body"><div class="learn-badges">${badges(item)}</div>
+        <h3>${safeText(item.title)}</h3>
+        ${item.description ? `<p>${safeText(item.description)}</p>` : ''}
+        <span class="learn-card-cta">${t('Voir le tutoriel')} ${arrow}</span>
+      </div></a></article>`;
+  }
+
+  function section(label, items) {
+    if (!items?.length) return '';
+    return `<section class="learn-section"><h2>${t(label)}</h2>
+      <div class="learn-grid">${items.map(card).join('')}</div></section>`;
+  }
+
+  function hero() {
+    return `<header class="learn-hero">
+      <div class="learn-hero-copy"><p class="learn-kicker">${t('Centre d’apprentissage Arty')}</p>
+        <h1>${t('Peignez à votre rythme.')}</h1>
+        <p class="learn-hero-description">${t('Du premier mélange de couleurs aux dernières retouches, suivez nos tutoriels vidéo étape par étape.')}</p>
+        <a href="#learnLibrary" data-learn-jump class="learn-button learn-button-hero">${t('Explorer les tutoriels')} <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="learn-hero-photo">${image('/painting-step.png', true)}</div>
+    </header>`;
+  }
+
+  function skeleton() {
+    return `<div class="learn-grid" role="status" aria-label="${t('Chargement…')}">
+      ${'<div class="learn-skeleton" aria-hidden="true"></div>'.repeat(3)}</div>`;
+  }
+
+  function message(title, copy, action = '') {
+    return `<div class="learn-message"><h2>${t(title)}</h2><p>${t(copy)}</p>${action}</div>`;
+  }
+
+  function errorMessage() {
+    return message('Chargement impossible', 'Le centre d’apprentissage est temporairement indisponible.',
+      `<button class="learn-button learn-button-light" type="button" data-learn-retry>${t('Réessayer')}</button>`);
+  }
+
+  async function data(path, signal) {
+    const response = await artyFetch(path, { signal, cache: 'no-cache' });
+    if (!response.ok) throw new Error(String(response.status));
+    return response.json();
+  }
+
+  function select(name, label, choices, { any = true } = {}) {
+    return `<label class="learn-field"><span id="learnLabel-${safeAttr(name)}">${t(label)}</span>
+      <select name="${safeAttr(name)}" aria-labelledby="learnLabel-${safeAttr(name)}">
+      ${any ? `<option value="">${t('Tous les choix')}</option>` : ''}
+      ${choices.map(([id, label]) => `<option value="${safeAttr(id)}">${safeText(label)}</option>`).join('')}
+    </select></label>`;
+  }
+
+  function categories(options, parent = '') {
+    return options.filter(option => option.kind === 'category' && (parent === '*' ? option.parentId : option.parentId === parent));
+  }
+
+  function filterFields(data) {
+    const pairs = options => options.map(option => [option.id, option.label]);
+    const choices = kind => pairs(data.options.filter(option => option.kind === kind));
+    return `<div id="learnFilterFields" class="learn-filter-fields">
+      ${select('technique', 'Technique', choices('technique'))}
+      ${select('difficulty', 'Niveau', choices('difficulty'))}
+      ${select('audience', 'Public', choices('audience'))}
+      ${select('category', 'Catégorie', pairs(categories(data.options)))}
+      ${select('subcategory', 'Sous-catégorie', pairs(categories(data.options, '*')))}
+      ${select('kit', 'Kit de peinture', data.kits.map(kit => [kit.id, kit.name]))}
+      <fieldset><legend>${t('Durée (minutes)')}</legend><div class="learn-filter-range">
+        <label><span class="learn-visually-hidden">${t('Durée minimale')}</span><input name="min" type="number" min="0" max="1440" inputmode="numeric" placeholder="${t('Min.')}" /></label>
+        <label><span class="learn-visually-hidden">${t('Durée maximale')}</span><input name="max" type="number" min="0" max="1440" inputmode="numeric" placeholder="${t('Max.')}" /></label>
+      </div></fieldset>
+      <button class="learn-button learn-button-light learn-clear" type="button" data-learn-clear>${t('Tout effacer')}</button>
+    </div>`;
+  }
+
+  function library(data) {
+    return `<section id="learnLibrary" class="learn-section learn-library" aria-labelledby="learnLibraryHeading">
+      <header class="learn-library-header"><h2 id="learnLibraryHeading" tabindex="-1">${t('Tous les tutoriels')}</h2>
+        <form id="learnSearch" role="search">
+          <label for="learnSearchInput" class="learn-visually-hidden">${t('Rechercher des tutoriels')}</label>
+          ${searchIcon}<input type="search" id="learnSearchInput" name="q" maxlength="180" placeholder="${t('Rechercher une technique, un titre…')}">
+        </form>
+      </header>
+      <div class="learn-layout">
+        <aside class="learn-filter-sidebar" aria-label="${t('Filtres')}">
+          <h3>${t('Filtres')}</h3><div id="learnDesktopFilters">${filterFields(data)}</div>
+        </aside>
+        <div class="learn-results">
+          <div class="learn-results-bar">
+            <button class="learn-button learn-button-light learn-filter-toggle" type="button" data-learn-filter aria-haspopup="dialog" aria-controls="learnDrawer">${t('Filtres')}</button>
+            <p role="status" aria-live="polite" id="learnCount"></p>
+            ${select('sort', 'Trier par', [
+              ['newest', I18n.t('Les plus récents')], ['oldest', I18n.t('Les plus anciens')],
+              ['alphabetical', I18n.t('Alphabétique')], ['featured', I18n.t('Ordre du centre')]
+            ], { any: false })}
+          </div>
+          <div id="learnResults" aria-busy="false"></div>
+        </div>
+      </div>
+      <dialog id="learnDrawer" aria-labelledby="learnDrawerHeading">
+        <div class="learn-drawer-head"><h2 id="learnDrawerHeading">${t('Filtres')}</h2>
+          <button class="learn-icon-button" type="button" data-learn-close aria-label="${t('Fermer les filtres')}" autofocus>×</button>
+        </div><div id="learnDrawerFields"></div>
+        <button class="learn-button learn-button-primary" type="button" data-learn-close>${t('Afficher les résultats')}</button>
+      </dialog>
+    </section>`;
+  }
+
+  function renderResults(root, result, params) {
+    const count = new Intl.NumberFormat(I18n.locale()).format(result.total);
+    root.querySelector('#learnCount').textContent = I18n.t(result.total === 1 ? '{0} tutoriel' : '{0} tutoriels', [count]);
+    const results = root.querySelector('#learnResults');
+    results.setAttribute('aria-busy', 'false');
+    if (!result.items.length) {
+      const hasFilter = ['q', ...filterKeys].some(key => params.has(key));
+      results.innerHTML = hasFilter
+        ? message('Aucun résultat', 'Essayez un autre mot-clé ou retirez un filtre.',
+          `<button type="button" class="learn-button learn-button-light" data-learn-clear>${t('Tout effacer')}</button>`)
+        : message('Aucun tutoriel disponible pour le moment.', 'Revenez bientôt pour découvrir nos prochaines vidéos.');
+      return;
+    }
+    results.innerHTML = `<div class="learn-grid">${result.items.map(card).join('')}</div>
+      ${result.pages > 1 ? `<nav class="learn-pagination" aria-label="${t('Pages des tutoriels')}">
+        <button class="learn-button learn-button-light" type="button" data-learn-page="${result.page - 1}" ${result.page <= 1 ? 'disabled' : ''}>${t('Précédent')}</button>
+        <span>${t('Page {0} sur {1}', [result.page, result.pages])}</span>
+        <button class="learn-button learn-button-light" type="button" data-learn-page="${result.page + 1}" ${result.page >= result.pages ? 'disabled' : ''}>${t('Suivant')}</button>
+      </nav>` : ''}`;
+  }
+
+  function setSubcategories(root, data, selectedCategory, selectedSubcategory) {
+    const field = root.querySelector('[name="subcategory"]');
+    const rows = categories(data.options, selectedCategory || '*');
+    field.replaceChildren(new Option(I18n.t('Tous les choix'), ''), ...rows.map(option => new Option(option.label, option.id)));
+    field.value = rows.some(option => option.id === selectedSubcategory) ? selectedSubcategory : '';
+    field.disabled = !rows.length;
+  }
+
+  function readControls(root, params) {
+    const next = new URLSearchParams();
+    for (const key of keys.filter(key => key !== 'page')) {
+      const field = root.querySelector(`[name="${key}"]`);
+      if (!field || !field.validity.valid) return null;
+      const value = field.value.trim();
+      if (value && !(key === 'sort' && value === 'newest')) next.set(key, value);
+    }
+    if (params) next.set('page', params);
+    return next;
+  }
+
+  function updateLocation(params) {
+    const url = new URL(location.href);
+    if (url.hash.startsWith('#/')) {
+      const [path, old] = url.hash.split('?');
+      const query = new URLSearchParams(old);
+      keys.forEach(key => query.delete(key));
+      params.forEach((value, key) => query.set(key, value));
+      url.hash = path + (query.size ? '?' + query : '');
+    } else {
+      keys.forEach(key => url.searchParams.delete(key));
+      params.forEach((value, key) => url.searchParams.set(key, value));
+    }
+    history.replaceState(history.state, '', url);
+  }
+
+  function closeDrawer() {
+    const dialog = document.getElementById('learnDrawer');
+    if (dialog?.open) dialog.close();
+    const fields = document.getElementById('learnFilterFields');
+    const target = document.getElementById('learnDesktopFilters');
+    if (fields && target && fields.parentElement !== target) target.append(fields);
+    document.body.classList.remove('learn-drawer-open');
+    if (mobile.matches) drawerReturn?.focus();
+    drawerReturn = null;
+  }
+
+  mobile.addEventListener('change', closeDrawer);
+
+  function bindLibrary(root, content, initial, params, signal) {
+    const drawer = root.querySelector('#learnDrawer');
+    const current = () => !signal.aborted && root.isConnected;
+    for (const key of keys) {
+      const field = root.querySelector(`[name="${key}"]`);
+      if (field && params.has(key) && key !== 'subcategory') field.value = params.get(key);
+    }
+    const category = root.querySelector('[name="category"]');
+    const subcategory = root.querySelector('[name="subcategory"]');
+    const min = root.querySelector('[name="min"]');
+    const max = root.querySelector('[name="max"]');
+    setSubcategories(root, content, category.value, params.get('subcategory'));
+    renderResults(root, initial, params);
+    drawer.addEventListener('close', closeDrawer, { signal });
+    drawer.addEventListener('click', event => { if (event.target === drawer) closeDrawer(); }, { signal });
+
+    async function load(page, { focus = false } = {}) {
+      if (!current()) return;
+      clearTimeout(timer);
+      max.setCustomValidity(max.value && min.value && Number(max.value) < Number(min.value) ? I18n.t('La durée maximale doit être supérieure ou égale à la durée minimale.') : '');
+      if (!max.validity.valid) max.reportValidity();
+      const next = readControls(root, page);
+      if (!next) {
+        root.querySelector('#learnResults').setAttribute('aria-busy', 'false');
+        return;
+      }
+      resultsController?.abort();
+      resultsController = new AbortController();
+      const { signal: requestSignal } = resultsController;
+      const results = root.querySelector('#learnResults');
+      results.setAttribute('aria-busy', 'true');
+      updateLocation(next);
+      const query = new URLSearchParams(next);
+      query.set('resultsOnly', '1');
+      try {
+        const result = await data('/api/tutorials?' + query, requestSignal);
+        if (current() && !requestSignal.aborted) renderResults(root, result, next);
+        if (focus && current() && !requestSignal.aborted) {
+          root.querySelector('#learnLibraryHeading').focus({ preventScroll: true });
+          root.querySelector('#learnLibrary').scrollIntoView({ block: 'start' });
+        }
+      } catch (error) {
+        if (current() && !requestSignal.aborted) {
+          results.setAttribute('aria-busy', 'false');
+          results.innerHTML = errorMessage();
+        }
+      }
+    }
+
+    root.querySelector('#learnSearch').addEventListener('submit', event => { event.preventDefault(); load(); }, { signal });
+    root.addEventListener('input', event => {
+      if (!['q', 'min', 'max'].includes(event.target.name)) return;
+      clearTimeout(timer);
+      resultsController?.abort();
+      timer = setTimeout(() => load(), 250);
+    }, { signal });
+    root.addEventListener('change', event => {
+      if (event.target.tagName !== 'SELECT') return;
+      if (event.target === category) setSubcategories(root, content, category.value, subcategory.value);
+      load();
+    }, { signal });
+    root.addEventListener('click', event => {
+      const trigger = event.target.closest('button');
+      if (!trigger) return;
+      if (trigger.hasAttribute('data-learn-filter') && !drawer.open) {
+        drawerReturn = trigger;
+        root.querySelector('#learnDrawerFields').append(root.querySelector('#learnFilterFields'));
+        drawer.showModal();
+        document.body.classList.add('learn-drawer-open');
+      } else if (trigger.hasAttribute('data-learn-close')) closeDrawer();
+      else if (trigger.hasAttribute('data-learn-clear')) {
+        root.querySelectorAll('#learnSearch input,#learnFilterFields input,#learnFilterFields select').forEach(field => { field.value = ''; });
+        root.querySelector('[name="sort"]').value = 'newest';
+        setSubcategories(root, content, '', '');
+        if (!drawer.open) root.querySelector('#learnSearchInput').focus({ preventScroll: true });
+        load();
+      } else if (trigger.hasAttribute('data-learn-page')) load(trigger.dataset.learnPage, { focus: true });
+      else if (trigger.hasAttribute('data-learn-retry')) load();
+    }, { signal });
+  }
+
+  const safePlayerUrl = value => {
+    try {
+      const url = new URL(value, location.origin);
+      return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+    } catch {
+      return null;
+    }
+  };
+
+  function attachPlayer(root, item) {
+    const player = root.querySelector('[data-learn-player]');
+    const url = item.player && safePlayerUrl(item.player.url);
+    if (!player || !url) return;
+    const button = player.querySelector('button');
+    button.addEventListener('click', () => {
+      const native = item.player.kind === 'native';
+      const element = document.createElement(native ? 'video' : 'iframe');
+      element.title = item.title;
+      if (native) {
+        element.controls = true;
+        element.playsInline = true;
+        element.preload = 'none';
+        element.setAttribute('aria-label', item.title);
+        element.addEventListener('error', () => {
+          const status = document.createElement('p');
+          status.className = 'learn-player-error';
+          status.setAttribute('role', 'status');
+          status.textContent = I18n.t('Cette vidéo ne peut pas être lue dans ce navigateur.');
+          element.replaceWith(status);
+        }, { once: true });
+      } else {
+        if (item.player.sandbox) element.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
+        url.searchParams.set('autoplay', '1');
+        element.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+        element.allowFullscreen = true;
+        element.referrerPolicy = 'strict-origin-when-cross-origin';
+      }
+      element.src = url.href;
+      player.replaceChildren(element);
+      if (native) element.play().catch(() => {});
+      element.focus({ preventScroll: true });
+    }, { once: true });
+  }
+
+  function detailContent(item, { preview = false } = {}) {
+    const date = item.publishedAt && new Date(item.publishedAt);
+    const dateLabel = date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat(I18n.locale(), { dateStyle: 'long' }).format(date) : '';
+    const time = duration(item.durationSeconds);
+    const metadata = item.options.filter(option => option.kind !== 'difficulty' && option.kind !== 'technique').map(option => option.label);
+    const list = (items, kind, title) => items?.length ? `<section class="learn-lesson-block"><h2>${t(title)}</h2>
+      <${kind}>${items.map(step => `<li>${safeText(step)}</li>`).join('')}</${kind}></section>` : '';
+    const locationLabel = I18n.t('Navigation du tutoriel');
+    const breadcrumb = !preview ? `<nav class="learn-crumb" aria-label="${t('Fil d’Ariane')}">
+      <a href="${safeAttr(artyLocalizedPath('/'))}">${t('Accueil')}</a><span aria-hidden="true">/</span>
+      <a href="${safeAttr(listLink())}">${t('Tutoriels')}</a><span aria-hidden="true">/</span><span aria-current="page">${safeText(item.title)}</span>
+    </nav>` : '';
+    const navigation = (item.previous || item.next) && !preview ? `<nav class="learn-lesson-nav" aria-label="${safeAttr(locationLabel)}">
+      ${item.previous ? `<a href="${safeAttr(lessonLink(item.previous.id))}"><small>${t('Tutoriel précédent')}</small><strong>${safeText(item.previous.title)}</strong></a>` : ''}
+      ${item.next ? `<a href="${safeAttr(lessonLink(item.next.id))}"><small>${t('Tutoriel suivant')}</small><strong>${safeText(item.next.title)}</strong></a>` : ''}
+    </nav>` : '';
+    const title = preview ? 'h3' : 'h1';
+    return `${breadcrumb}<article class="learn-lesson">
+      <header class="learn-lesson-head"><div class="learn-badges">${badges(item)}${time ? `<span class="learn-badge">${safeText(time)}</span>` : ''}</div>
+        <${title}>${safeText(item.title)}</${title}>
+        ${dateLabel ? `<p class="learn-date">${t('Publié le {0}', [dateLabel])}</p>` : ''}
+      </header>
+      <div class="learn-lesson-layout"><div class="learn-lesson-main">
+        <div class="learn-player" data-learn-player>${image(item.thumbnailUrl, true)}
+          ${item.player ? `<button type="button" aria-label="${t('Lire la vidéo')}" class="learn-player-trigger"><span class="learn-play-icon">${playIcon}</span><span>${t('Lire la vidéo')}</span></button>`
+            : `<p class="learn-player-error">${t('Cette vidéo est temporairement indisponible.')}</p>`}</div>
+        <div class="learn-lesson-actions">
+          ${item.player ? `<a target="_blank" rel="noopener noreferrer" href="${safeAttr(item.player.url)}">${t('Ouvrir la vidéo dans un nouvel onglet')} ↗</a>` : ''}
+          ${!preview ? `<button type="button" data-learn-share class="learn-button learn-button-light">${t('Partager')}</button><span data-learn-share-status role="status"></span>` : ''}
+        </div>
+        ${item.description ? `<p class="learn-lesson-description">${safeText(item.description)}</p>` : ''}
+        ${list(item.steps, 'ol', 'Les étapes du tutoriel')}
+      </div>
+      <aside class="learn-lesson-aside">
+        ${list(item.materials, 'ul', 'Matériel requis')}
+        ${item.kits.length ? `<section class="learn-lesson-block"><h2>${t(item.kits.length === 1 ? 'Kit associé' : 'Kits associés')}</h2>
+          ${item.kits.map(kit => `<a class="learn-kit" href="${safeAttr(artyLocalizedPath(kit.path))}">${image(kit.image)}
+            <span><strong>${safeText(kit.name)}</strong><small>${t('Voir le kit')} ${arrow}</small></span></a>`).join('')}</section>` : ''}
+        ${metadata.length || item.tags.length ? `<p class="learn-lesson-tags">${[...metadata, ...item.tags].map(label => `<span class="learn-badge">${safeText(label)}</span>`).join('')}</p>` : ''}
+      </aside></div>
+    </article>${navigation}${section('Tutoriels similaires', item.related)}`;
+  }
+
+  async function share(root, item) {
+    const url = new URL(lessonLink(item.id), location.origin).href;
+    const status = root.querySelector('[data-learn-share-status]');
+    try {
+      if (navigator.share) await navigator.share({ title: item.title, url });
+      else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        status.textContent = I18n.t('Lien copié.');
+      } else throw new Error();
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        const input = document.createElement('input');
+        input.readOnly = true;
+        input.value = url;
+        input.setAttribute('aria-label', I18n.t('Lien de partage'));
+        status.replaceChildren(input);
+        input.select();
+      }
+    }
+  }
+
+  function leave() {
+    closeDrawer();
+    clearTimeout(timer);
+    routeController?.abort();
+    resultsController?.abort();
+    centre()?.querySelector('[data-learn-player] video, [data-learn-player] iframe')?.remove();
+  }
+
+  async function show(h) {
+    leave();
+    const root = centre();
+    if (!root) return;
+    routeController = new AbortController();
+    const { signal } = routeController;
+    const [path, query] = h.split('?');
+    const source = new URLSearchParams(query);
+    const id = path.split('/')[2] || source.get('tutorial') || source.get('kitId') || source.get('id');
+    const params = queryFrom(source);
+    root.innerHTML = `<div class="learn-shell">${id ? '' : hero()}
+      <div id="learnRouteContent" aria-busy="true">${skeleton()}</div></div>`;
+    const content = root.querySelector('#learnRouteContent');
+    root.querySelector('[data-learn-jump]')?.addEventListener('click', event => {
+      event.preventDefault();
+      root.querySelector('#learnLibraryHeading')?.focus({ preventScroll: true });
+      content.scrollIntoView({ block: 'start' });
+    }, { signal });
+    try {
+      if (id) {
+        let key;
+        try { key = decodeURIComponent(id); } catch { key = id; }
+        const item = await data('/api/tutorials/' + encodeURIComponent(key), signal);
+        if (signal.aborted) return;
+        content.innerHTML = detailContent(item);
+        attachPlayer(content, item);
+        content.querySelector('[data-learn-share]').addEventListener('click', () => share(content, item), { signal });
+      } else {
+        const result = await data('/api/tutorials?' + params, signal);
+        if (signal.aborted) return;
+        content.innerHTML = section('Tutoriels à la une', result.featured) + library(result) + section('Récemment ajoutés', result.recent);
+        bindLibrary(content, result, result, params, signal);
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      content.innerHTML = error.message === '404'
+        ? message('Tutoriel introuvable.', 'Ce tutoriel n’est plus disponible.', `<a class="learn-button learn-button-light" href="${safeAttr(listLink())}">${t('Explorer les tutoriels')}</a>`)
+        : errorMessage();
+      content.querySelector('[data-learn-retry]')?.addEventListener('click', () => show(h), { signal });
+    } finally {
+      if (!signal.aborted) content.setAttribute('aria-busy', 'false');
+    }
+  }
+
+  window.ArtyLearning = { show, leave, detailContent, attachPlayer };
+})();

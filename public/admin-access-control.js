@@ -42,7 +42,7 @@ const PANEL_RULES={
  adminEventsPanel:'events',adminEventOptionsPanel:'eventOptions',adminCategoriesPanel:'categories',
  adminAnnouncementPanel:'announcement',adminCommercePanel:'commerce',adminMarketingPanel:'marketing',
  adminCrmOverviewPanel:'crmOverview',adminCrmCustomersPanel:'crmCustomers',adminCrmLeadsPanel:'crmLeads',
- adminAccessPanel:'access'
+ adminAccessPanel:'access',adminTutorialsPanel:'tutorials'
 };
 function tabRule(tab){return TAB_RULES[tab]??null}
 function canOpenTab(tab){

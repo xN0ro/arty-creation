@@ -23,6 +23,8 @@ const { installStorefrontPages, eventPlace } = require('./storefront-pages');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { replaceDataFile } = require('./database-write');
+const { ensureState: ensureTutorialState, makeIndex: makeTutorialIndex, suppressLegacyPlayback } = require('./tutorial-catalog');
+const { installTutorialRoutes } = require('./tutorial-routes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -42,7 +44,7 @@ app.use(createRateLimiter({ windowMs: 5 * 60 * 1000, max: 1200, scope: 'site' })
 app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
-  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/orders']
+  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/tutorials/thumbnail', '/api/orders']
 }));
 
 // Compress HTML, CSS, JavaScript, JSON and other text responses before Render
@@ -87,7 +89,7 @@ app.use(createOptimizedUploadMiddleware({
 
 // Public assets are revalidated/cached instead of being downloaded on every
 // navigation. index.html itself remains short-lived so deploys appear quickly.
-installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView });
+installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView, getTutorialIndex });
 app.use(express.static(PUBLIC_DIR, {
   etag: true,
   lastModified: true,
@@ -258,7 +260,7 @@ function getCollectionCountsSafe() {
 }
 
 function normalizeDB(db = {}) {
-  return {
+  return ensureTutorialState({
     ...DEFAULT_DB,
     ...db,
     adminEmails: [...new Set([...(Array.isArray(db.adminEmails) ? db.adminEmails : []), ...VERIFIED_ADMIN_EMAILS].map(email => String(email).trim().toLowerCase()))],
@@ -296,7 +298,7 @@ function normalizeDB(db = {}) {
           translations: normalizeTranslations(db.announcement.translations)
         }
       : { ...DEFAULT_DB.announcement }
-  };
+  });
 }
 
 function safeReadJSON(filePath) {
@@ -347,6 +349,17 @@ function findEventForBooking(db, booking) {
   return bookingBelongsToEvent(booking, event) ? event : null;
 }
 
+let tutorialSnapshot;
+function getTutorialIndex() {
+  const stat = fs.statSync(DB_PATH, { bigint: true, throwIfNoEntry: false });
+  const key = stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  if (!key || tutorialSnapshot?.key !== key) {
+    const { tutorials, tutorialOptions, removedLegacyTutorials, kits, marketingConfig } = readDB();
+    tutorialSnapshot = { key, index: makeTutorialIndex({ tutorials, tutorialOptions, removedLegacyTutorials, kits, marketingConfig }) };
+  }
+  return tutorialSnapshot.index;
+}
+
 function writeDB(data) {
   ensureDBDir();
   const normalized = normalizeDB(data);
@@ -361,6 +374,7 @@ function writeDB(data) {
 
   fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2));
   replaceDataFile(tmpPath, DB_PATH);
+  tutorialSnapshot = undefined;
 }
 
 function initializeDB() {
@@ -2726,7 +2740,8 @@ app.get('/api/admin/storage', adminOnly, (req, res) => { res.json({ ...getStorag
 app.get('/api/admin/kits', adminOnly, (req, res) => {
   const db=readDB(),canInventory=req.session?.role==='admin'||(req.session?.permissions||[]).includes('inventory');
   const rows=(db.kits||[]).map(k=>{
-    const enriched=enrichPublicKit(k,db);
+    const kit = req.session?.role === 'admin' ? k : suppressLegacyPlayback(k, db);
+    const enriched=enrichPublicKit(kit,db);
     if(canInventory)return enriched;
     const {stockQty,lowStockThreshold,trackInventory,isLowStock,...withoutInventory}=enriched;
     return withoutInventory;
@@ -3056,7 +3071,7 @@ function isValidUploadedImage(buffer, mime) {
   if (mime === 'image/avif') return buffer.toString('ascii', 4, 12).includes('ftyp');
   return false;
 }
-app.post('/api/admin/product-images', adminOnly, async (req, res) => {
+async function uploadProductImage(req, res) {
   try {
     const dataUrl = String(req.body.dataUrl || '');
     const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|avif));base64,([a-z0-9+/=\r\n]+)$/i);
@@ -3084,7 +3099,9 @@ app.post('/api/admin/product-images', adminOnly, async (req, res) => {
     console.error('Product image upload failed:', err.message);
     res.status(500).json({ error: I18n.t('Impossible de téléverser l’image') });
   }
-});
+}
+app.post('/api/admin/product-images', adminOnly, uploadProductImage);
+installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
 
 function normalizeProductTemplatePayload(body, existing = {}) {
   return {
@@ -3546,7 +3563,7 @@ function getPublicKits(db) {
     const enriched = enrichPublicKit(k, db);
     const { stockQty, lowStockThreshold, trackInventory, ...publicKit } = enriched;
     const publicPath = marketingCore.pathFor('product', marketingCore.entitySlug(config, 'product', k));
-    return { ...withCatalogCopy(publicKit), publicPath };
+    return { ...suppressLegacyPlayback(withCatalogCopy(publicKit), db), publicPath };
   });
 }
 function buildOrderItems(db, rawItems = []) {

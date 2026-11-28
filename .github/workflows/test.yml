@@ -23,6 +23,8 @@ jobs:
         run: node --test test/marketing.test.js test/marketing-purchases.test.js test/ticket-pricing.test.js
       - name: Security and image tests
         run: node --test test/traffic-protection.test.js test/image-optimizer.test.js
+      - name: Tutorial Centre tests
+        run: node --test test/tutorial-centre.test.js
       - name: Production startup smoke test
         shell: bash
         run: |
@@ -51,14 +53,11 @@ jobs:
   baseline-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
-      - name: Existing main-branch regression suite
+      - name: Regression suite
         run: npm test

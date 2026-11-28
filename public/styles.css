@@ -300,8 +300,8 @@ body.has-site-announcement .page.active{margin-top:44px}
 /* CART SIDEBAR */
 .cart-overlay{position:fixed;inset:0;background:rgba(44,36,24,.3);z-index:2000;display:none;backdrop-filter:blur(4px)}
 .cart-overlay.open{display:block}
-.cart-sidebar{position:fixed;top:0;right:-420px;width:390px;max-width:90vw;height:100vh;background:var(--card);z-index:2001;display:flex;flex-direction:column;border-left:1px solid var(--border);transition:right .35s ease;box-shadow:var(--shadow-lg)}
-.cart-sidebar.open{right:0}
+.cart-sidebar{position:fixed;top:0;right:-420px;width:390px;max-width:90vw;height:100vh;background:var(--card);z-index:2001;display:flex;flex-direction:column;border-left:1px solid var(--border);visibility:hidden;pointer-events:none;transition:right .35s ease,visibility 0s linear .35s;box-shadow:var(--shadow-lg)}
+.cart-sidebar.open{right:0;visibility:visible;pointer-events:auto;transition-delay:0s}
 .cart-header{display:flex;align-items:center;justify-content:space-between;padding:20px 24px;border-bottom:1px solid var(--border-light)}
 .cart-header h3{font-size:1.1rem;font-weight:700;color:var(--text)}
 .cart-items{flex:1;overflow-y:auto;padding:14px 24px}

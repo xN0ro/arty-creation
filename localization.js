@@ -3,14 +3,15 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const I18n = require('./public/i18n-core');
 const context = new AsyncLocalStorage();
 I18n.setLanguageProvider(() => context.getStore() || 'fr');
-const fields = ['name','title','subtitle','shortDesc','description','imageAlt','includes','duration','hostNote','note','label','message','discountLabel','productLabel','sizeLabel','eventType','videoTitle','videoUrl','customerLabel'];
+const fields = ['name','title','subtitle','shortDesc','description','imageAlt','includes','duration','hostNote','note','label','message','discountLabel','productLabel','sizeLabel','eventType','videoTitle','videoUrl','customerLabel','keywords','tags','materials','steps'];
+const translationLimits = { description:12000, materials:4000, steps:12000 };
 
 function translations(raw, existing = {}) {
   const input = { ...(existing.en || {}), ...(raw?.en && typeof raw.en === 'object' ? raw.en : {}) };
   const en = {};
   for (const field of fields) {
     if (field === 'includes' && Array.isArray(input[field])) en[field] = input[field].slice(0,24).map(value => String(value).trim().slice(0,240));
-    else if (typeof input[field] === 'string') en[field] = input[field].trim().slice(0,field === 'description' ? 12000 : 2000);
+    else if (typeof input[field] === 'string') en[field] = input[field].trim().slice(0,translationLimits[field] || 2000);
   }
   return { en };
 }
@@ -53,7 +54,7 @@ function middleware(req, res, next) {
   res.vary('X-Arty-Language');
   const json = res.json.bind(res);
   res.json = payload => json(response(req,payload));
-  if (req.body?.translations) req.body.translations = translations(req.body.translations);
+  if (req.body?.translations && !/^\/admin\/tutorials(?:\/|$)/.test(req.path)) req.body.translations = translations(req.body.translations);
   context.run(req.locale, next);
 }
 module.exports = { I18n, middleware, catalog, orderView, translations, withLocale:(locale,action) => context.run(I18n.normalize(locale),action) };
