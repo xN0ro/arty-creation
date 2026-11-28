@@ -9,7 +9,7 @@
   const videoStatuses = { pending: 'En attente', processing: 'En traitement', ready: 'Prête à lire', failed: 'Échec du traitement' };
   const providers = { youtube: 'YouTube', vimeo: 'Vimeo', external: 'Vidéo hébergée (MP4, WebM…)', bunny: 'Bunny Stream', legacy: 'Source vidéo existante' };
   const standardProviders = Object.fromEntries(Object.entries(providers).filter(([key]) => key !== 'legacy'));
-  const videoFields = ['provider', 'videoStatus', 'externalId', 'playbackRef', 'durationSeconds'];
+  const videoFields = ['provider', 'videoStatus', 'externalId', 'playbackRef', 'durationSeconds', 'bunnyThumbnailUrl', 'bunnyVideoTitle'];
   const videoLanguages = { fr: 'Français', en: 'Anglais' };
   const fields = {
     title: ['Titre', 180], description: ['Description', 6000], keywords: ['Mots-clés', 1000],
@@ -25,6 +25,7 @@
   let debounce;
   let listRequest;
   let locked = false;
+  let disposeBunny;
 
   async function request(path = '', method = 'GET', body, signal) {
     const response = await artyFetch(API + path, {
@@ -32,7 +33,12 @@
       ...(body && { body: JSON.stringify(body) })
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || I18n.t('Impossible de terminer cette action.'));
+    if (!response.ok) {
+      const error = new Error(data.error || I18n.t('Impossible de terminer cette action.'));
+      error.status = response.status;
+      error.localized = true;
+      throw error;
+    }
     return data;
   }
 
@@ -56,6 +62,8 @@
 
   function view(title, body) {
     window.ArtyLearning?.stopPlayer(panel());
+    disposeBunny?.();
+    disposeBunny = null;
     panel().innerHTML = `<div class="tutorial-admin admin-form-card">
       <header><h2>${t(title)}</h2><nav aria-label="${t('Gestion des tutoriels')}">
         ${button('Tutoriels', 'list')}${button('Catégories et filtres', 'options')}${button('Nouveau tutoriel', 'new', { style: 'primary' })}
@@ -135,23 +143,34 @@
       const hasOption = optionIds.has(item.id) || catalog.options.some(child => child.parentId === item.id && optionIds.has(child.id));
       return choice(item.id, optionName(item), hasOption ? item.id : '');
     }).join('');
-    const video = (data, prefix = '') => [
-      control(prefix + 'provider', 'Fournisseur vidéo', labels(data.provider === 'legacy' ? providers : standardProviders, data.provider || 'bunny')),
-      control(prefix + 'videoStatus', 'État de la vidéo', labels(videoStatuses, data.videoStatus || 'pending')),
-      input('externalId', 'Identifiant vidéo externe', 'maxlength="160"', data, prefix),
-      input('playbackRef', 'Référence de lecture (URL)', 'maxlength="2048"', data, prefix),
-      input('durationSeconds', 'Durée (secondes)', 'type="number" min="1" max="86400"', data, prefix)
-    ].join('');
+    const video = (data, prefix = '') => `
+      <div class="learn-bunny-toolbar">
+        <div class="learn-admin-actions">
+          <button type="button" class="learn-button learn-button-primary" data-bunny-open="browse" data-bunny-part="${prefix}">${t('Choisir dans Bunny Stream')}</button>
+          <button type="button" class="learn-button learn-button-light" data-bunny-open="upload" data-bunny-part="${prefix}">${t('Téléverser une vidéo')}</button>
+        </div>
+        <div class="learn-bunny-summary" data-bunny-summary="${prefix}" hidden></div>
+      </div>
+      ${['bunnyThumbnailUrl', 'bunnyVideoTitle'].map(name =>
+        `<input type="hidden" name="${prefix + name}" value="${safeAttr(data[name])}">`).join('')}
+      <details class="learn-bunny-manual" ${data.playbackRef && (data.provider !== 'bunny' || !data.bunnyVideoTitle) ? 'open' : ''}>
+        <summary>${t('Configuration vidéo avancée')}</summary>
+        <div class="learn-bunny-manual-fields">
+          <p class="learn-admin-help">${t('Pour YouTube ou Vimeo, saisissez un identifiant ou une URL. Pour une vidéo hébergée ou Bunny Stream, saisissez l’URL de lecture.')}</p>
+          ${control(prefix + 'provider', 'Fournisseur vidéo', labels(data.provider === 'legacy' ? providers : standardProviders, data.provider || 'bunny'))}
+          ${control(prefix + 'videoStatus', 'État de la vidéo', labels(videoStatuses, data.videoStatus || 'pending'))}
+          ${input('externalId', 'Identifiant vidéo externe', 'maxlength="160"', data, prefix)}
+          ${input('playbackRef', 'Référence de lecture (URL)', 'maxlength="2048"', data, prefix)}
+          ${input('durationSeconds', 'Durée (secondes)', 'type="number" min="1" max="259200"', data, prefix)}
+        </div>
+      </details>`;
     view(record.id ? 'Modifier le tutoriel' : 'Nouveau tutoriel', `<form class="learn-admin-form" data-admin-tutorial-form>
       <div class="learn-admin-actions"><span class="learn-badge">${t(statuses[record.status] || statuses.draft)}</span>
         ${record.id ? button('Aperçu enregistré', 'preview', { id: record.id }) : ''}
         ${button('Retour aux tutoriels', 'list')}</div>
       ${group('Français', language('fr'))}
       ${group('Anglais', language('en'))}
-      ${group('Vidéo principale (partie 1)', [
-        `<p class="learn-admin-help">${t('Pour YouTube ou Vimeo, saisissez un identifiant ou une URL. Pour une vidéo hébergée ou Bunny Stream, saisissez l’URL de lecture.')}</p>`,
-        video(record)
-      ].join(''))}
+      ${group('Vidéo principale (partie 1)', video(record))}
       <label class="learn-admin-part-toggle"><input name="hasPartTwo" type="checkbox" aria-controls="learnAdminPartTwo" ${record.partTwo ? 'checked' : ''}>
         <span>${t('Ajouter une deuxième vidéo (partie 2)')}</span></label>
       <fieldset class="learn-admin-group" id="learnAdminPartTwo" ${record.partTwo ? '' : 'hidden disabled'}><legend>${t('Partie {0}', [2])}</legend>
@@ -162,10 +181,11 @@
           <span>${t('Langue de la vidéo')}</span>
           ${Object.entries(videoLanguages).map(([code, label]) => `<label><input type="checkbox" name="videoLanguages" value="${code}" ${record.videoLanguages?.includes(code) ? 'checked' : ''}> ${t(label)}</label>`).join('')}
         </div>`,
-        input('thumbnailUrl', 'URL de la miniature', 'maxlength="2048"'),
+        input('thumbnailUrl', 'URL de la miniature personnalisée', 'maxlength="2048"'),
         control('thumbnailKit', 'Choisir une image de kit', choice('', I18n.t('Choisir une image'), '') + catalog.kits.filter(kit => kit.image).map(kit => choice(kit.image, kit.name, '')).join('')),
         `<label class="learn-field">${t('Téléverser une miniature')}<input name="thumbnailFile" type="file" accept="image/jpeg,image/png,image/webp,image/avif"></label>
-          <img class="learn-thumb-preview" data-admin-tutorial-thumb alt="" hidden>`
+          <img class="learn-thumb-preview" data-admin-tutorial-thumb alt="" hidden>`,
+        `<p class="learn-admin-help">${t('Sans miniature personnalisée, la miniature de Bunny Stream est utilisée.')}</p>`
       ].join(''))}
       ${group('Filtres et kits', [
         control('difficulty', 'Niveau', choice('', I18n.t('Non précisé'), '') + family('difficulty')),
@@ -182,10 +202,17 @@
           : `<button type="submit" data-status="published" class="learn-button learn-button-primary">${t('Enregistrer les modifications')}</button>
              <button type="submit" data-status="draft" class="learn-button learn-button-light">${t('Dépublier')}</button>`}
       </div></form>`);
-    updateThumb(record.thumbnailUrl || '');
+    const form = panel().querySelector('[data-admin-tutorial-form]');
+    disposeBunny = window.ArtyTutorialBunny?.mount(form, { request, thumbnailChanged: updateThumb });
+    updateThumb();
   }
 
-  function updateThumb(value) {
+  function updateThumb() {
+    const form = panel().querySelector('[data-admin-tutorial-form]');
+    if (!form) return;
+    const fields = form.elements;
+    const value = fields.thumbnailUrl.value.trim() || fields.bunnyThumbnailUrl.value ||
+      (fields.hasPartTwo.checked ? fields['partTwo-bunnyThumbnailUrl'].value : '');
     const img = panel().querySelector('[data-admin-tutorial-thumb]');
     let valid = false;
     try {
@@ -241,6 +268,8 @@
 
   function stopPreview() {
     window.ArtyLearning?.stopPlayer(panel());
+    disposeBunny?.();
+    disposeBunny = null;
   }
 
   async function open() {
@@ -356,7 +385,7 @@
       const result = await request('/thumbnail', 'POST', { dataUrl, fileName: file.name });
       if (form.isConnected) {
         form.elements.thumbnailUrl.value = result.url;
-        updateThumb(result.url);
+        updateThumb();
         notify(I18n.t('Miniature téléversée.'));
       }
     } catch (error) {
@@ -393,10 +422,10 @@
           fields.hidden = fields.disabled = !field.checked;
         }
         if (field.name === 'thumbnailFile') upload(form, field.files[0]);
-        if (field.name === 'thumbnailUrl') updateThumb(field.value);
+        if (field.name === 'thumbnailUrl') updateThumb();
         if (field.name === 'thumbnailKit' && field.value) {
           form.elements.thumbnailUrl.value = field.value;
-          updateThumb(field.value);
+          updateThumb();
         }
       }
     });

@@ -151,12 +151,19 @@ function readVideo(input, existing = {}) {
   if (seconds !== '') {
     const number = Number(seconds);
     const numeric = typeof seconds === 'number' || (typeof seconds === 'string' && /^\d+$/.test(seconds));
-    if (!numeric || !Number.isInteger(number) || number < 1 || number > DUR_MAX) {
+    if (provider === 'bunny' && (!numeric || !Number.isInteger(number) || number < 1 || number > 259200)) {
+      invalid('La durée d’une vidéo Bunny Stream doit être comprise entre 1 et 259 200 secondes.');
+    }
+    if (provider !== 'bunny' && (!numeric || !Number.isInteger(number) || number < 1 || number > DUR_MAX)) {
       invalid('La durée doit être comprise entre 1 et 86 400 secondes.');
     }
     durationSeconds = number;
   }
-  return { provider, videoStatus, externalId, playbackRef, durationSeconds };
+  const sameBunny = provider === 'bunny' && existing.provider === 'bunny' &&
+    externalId === existing.externalId && playbackRef === existing.playbackRef;
+  const bunnyThumbnailUrl = provider === 'bunny' ? thumbnail(input.bunnyThumbnailUrl ?? (sameBunny ? existing.bunnyThumbnailUrl : '')) : '';
+  const bunnyVideoTitle = provider === 'bunny' ? text(input.bunnyVideoTitle ?? (sameBunny ? existing.bunnyVideoTitle : ''), 255) : '';
+  return { provider, videoStatus, externalId, playbackRef, durationSeconds, bunnyThumbnailUrl, bunnyVideoTitle };
 }
 
 function videoLanguages(values = []) {
@@ -167,6 +174,7 @@ function videoLanguages(values = []) {
 }
 
 function readTutorial(input, db, existing = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) invalid('Configuration vidéo invalide.');
   const record = {};
   const translations = { en: {} };
   for (const [field, max] of Object.entries(TEXT_LIMITS)) {
@@ -276,7 +284,8 @@ function makeIndex(db) {
       : item.durationSeconds;
     return {
       id: item.id, title: item.title, description: item.description || '',
-      thumbnailUrl: thumbnail(item.thumbnailUrl, Boolean(item.legacyKitId)) || linkedKits.find(kit => kit.image)?.image || '',
+      thumbnailUrl: thumbnail(item.thumbnailUrl, Boolean(item.legacyKitId)) || thumbnail(item.bunnyThumbnailUrl) ||
+        thumbnail(item.partTwo?.bunnyThumbnailUrl) || linkedKits.find(kit => kit.image)?.image || '',
       durationSeconds: totalDuration, partCount: item.partTwo ? 2 : 1,
       videoLanguages: item.videoLanguages || [], featured: item.featured, publishedAt: item.publishedAt,
       options: rowOptions.map(({ id, kind, label, parentId }) => ({ id, kind, label, parentId })),
@@ -340,7 +349,7 @@ function makeIndex(db) {
     const search = typeof query.q === 'string' ? fold(query.q.slice(0, 180)).trim().split(/\s+/).filter(Boolean) : [];
     const selected = ['technique', 'difficulty', 'audience', 'category', 'subcategory'].filter(key => typeof query[key] === 'string' && query[key]);
     const kit = typeof query.kit === 'string' ? query.kit : '';
-    const bound = value => typeof value === 'string' && /^\d{1,5}$/.test(value) ? Math.min(Number(value), 2880) * 60 : null;
+    const bound = value => typeof value === 'string' && /^\d{1,5}$/.test(value) ? Math.min(Number(value), 8640) * 60 : null;
     const min = bound(query.min), max = bound(query.max);
     const matches = data.entries.filter(({ item, optionIds, search: haystack }) =>
       search.every(word => haystack.includes(word)) &&

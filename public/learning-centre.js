@@ -109,8 +109,8 @@
       ${select('category', 'Catégorie', choices('category'))}
       ${select('kit', 'Kit de peinture', data.kits.map(kit => [kit.id, kit.name]))}
       <fieldset><legend>${t('Durée (minutes)')}</legend><div class="learn-filter-range">
-        <label><span class="learn-visually-hidden">${t('Durée minimale')}</span><input name="min" type="number" min="0" max="2880" inputmode="numeric" placeholder="${t('Min.')}" /></label>
-        <label><span class="learn-visually-hidden">${t('Durée maximale')}</span><input name="max" type="number" min="0" max="2880" inputmode="numeric" placeholder="${t('Max.')}" /></label>
+        <label><span class="learn-visually-hidden">${t('Durée minimale')}</span><input name="min" type="number" min="0" max="8640" inputmode="numeric" placeholder="${t('Min.')}" /></label>
+        <label><span class="learn-visually-hidden">${t('Durée maximale')}</span><input name="max" type="number" min="0" max="8640" inputmode="numeric" placeholder="${t('Max.')}" /></label>
       </div></fieldset>
       <button class="learn-button learn-button-light learn-clear" type="button" data-learn-clear>${t('Tout effacer')}</button>
     </div>`;

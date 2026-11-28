@@ -3,6 +3,9 @@
 const { randomUUID } = require('node:crypto');
 const { I18n, catalog } = require('./localization');
 const { ensureState, makeIndex, readOption, readTutorial, TutorialError, thumbnail } = require('./tutorial-catalog');
+const { createBunnyStream, syncBunnyParts, MAX_UPLOAD_BYTES } = require('./bunny-stream');
+const { createUploadService } = require('./bunny-tutorial-uploads');
+const { createRateLimiter } = require('./traffic-protection');
 
 const ADMIN = '/api/admin/tutorials';
 const missing = () => { throw new TutorialError(404, 'Tutoriel introuvable.'); };
@@ -16,6 +19,10 @@ function saveRecord(db, item) {
 }
 
 function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex, uploadThumbnail }) {
+  const bunny = createBunnyStream();
+  const uploads = createUploadService(bunny, { readDB, writeDB });
+  const bunnyReads = createRateLimiter({ max: 100, scope: 'tutorial-bunny' });
+  const bunnyWrites = createRateLimiter({ windowMs: 10 * 60_000, max: 20, scope: 'tutorial-bunny-sign' });
   app.get('/api/tutorials', (req, res) => {
     res.set('Cache-Control', 'no-cache').json(publicIndex().browse(req.query, req.locale));
   });
@@ -25,14 +32,14 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     return item ? res.json(item) : res.status(404).json({ error: I18n.t('Tutoriel introuvable.') });
   });
 
-  function admin(method, path, action) {
+  function admin(method, path, action, middleware = []) {
     app[method](ADMIN + path, (_req, res, next) => {
       res.set('Cache-Control', 'private, no-store');
       next();
-    }, fullAdminOnly, (req, res, next) => {
+    }, fullAdminOnly, ...middleware, async (req, res, next) => {
       try {
         const db = ensureState(readDB());
-        action(req, res, db);
+        await action(req, res, db);
       } catch (error) {
         if (!(error instanceof TutorialError)) return next(error);
         res.status(error.status).json({ error: I18n.t(error.message, error.values) });
@@ -44,6 +51,17 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     res.set('Cache-Control', 'private, no-store');
     next();
   }, fullAdminOnly, uploadThumbnail);
+
+  admin('get', '/bunny', (_req, res) => res.json({ enabled: bunny.enabled, maxUploadBytes: MAX_UPLOAD_BYTES }));
+  admin('get', '/bunny/videos', async (req, res) => {
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const page = typeof req.query.page === 'string' && /^\d{1,6}$/.test(req.query.page) ? Math.max(1, Number(req.query.page)) : 1;
+    res.json(await bunny.list({ search, page }));
+  }, [bunnyReads]);
+  admin('get', '/bunny/videos/:id', async (req, res) => res.json(await bunny.get(req.params.id)), [bunnyReads]);
+  admin('post', '/bunny/uploads', async (req, res) => res.json(await uploads.start(req.body, req.session)), [bunnyWrites]);
+  admin('put', '/bunny/uploads/:id/location', (req, res) => res.json(uploads.setLocation(req.params.id, req.body?.location, req.session)), [bunnyReads]);
+  admin('post', '/bunny/uploads/:id/complete', (req, res) => res.json(uploads.complete(req.params.id, req.session)), [bunnyReads]);
 
   admin('get', '', (req, res, db) => {
     const rows = makeIndex(db).rows.slice().sort(order);
@@ -100,28 +118,38 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     res.json({ success: true });
   });
 
-  admin('post', '', (req, res, db) => {
-    const item = readTutorial(req.body, db);
+  admin('post', '', async (req, res) => {
+    const input = await syncBunnyParts(req.body, bunny, { verify: req.body?.status === 'published' });
+    const db = ensureState(readDB());
+    const item = readTutorial(input, db);
     db.tutorials.push(item);
     writeDB(db);
     res.status(201).json(item);
   });
-  admin('get', '/:id', (req, res, db) => {
+  admin('get', '/:id', async (req, res, db) => {
     const item = makeIndex(db).get(req.params.id);
-    return item ? res.json(item) : missing();
+    return item ? res.json(await syncBunnyParts(item, bunny, { preserveStored: true })) : missing();
   });
-  admin('get', '/:id/preview', (req, res, db) => {
+  admin('get', '/:id/preview', async (req, res, db) => {
     const index = makeIndex(db);
     const item = index.get(req.params.id);
-    return item ? res.json(index.detail(item, req.locale)) : missing();
+    if (!item) return missing();
+    const preview = await syncBunnyParts(item, bunny, { preserveStored: true });
+    return res.json(index.detail(preview, req.locale));
   });
-  admin('put', '/:id', (req, res, db) => {
+  admin('put', '/:id', async (req, res, originalDb) => {
+    const original = makeIndex(originalDb).get(req.params.id);
+    if (!original) return missing();
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new TutorialError(400, 'Configuration vidéo invalide.');
+    const payload = Object.hasOwn(req.body, 'partTwo') ? req.body : { ...req.body, partTwo: original.partTwo || null };
+    const input = await syncBunnyParts(payload, bunny, { verify: payload.status === 'published' });
+    const db = ensureState(readDB());
     const old = makeIndex(db).get(req.params.id);
     if (!old) return missing();
-    if (typeof req.body.updatedAt === 'string' && req.body.updatedAt !== old.updatedAt) {
+    if (original.updatedAt !== old.updatedAt || (typeof input.updatedAt === 'string' && input.updatedAt !== old.updatedAt)) {
       throw new TutorialError(409, 'Ce tutoriel a été modifié. Rouvrez-le pour charger la dernière version.');
     }
-    const item = readTutorial(req.body, db, old);
+    const item = readTutorial(input, db, old);
     if (item.provider !== old.provider || item.playbackRef !== old.playbackRef) item.legacyEnglishPlayback = '';
     saveRecord(db, item);
     writeDB(db);

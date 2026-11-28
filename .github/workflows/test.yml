@@ -24,7 +24,7 @@ jobs:
       - name: Security and image tests
         run: node --test test/traffic-protection.test.js test/image-optimizer.test.js
       - name: Tutorial Centre tests
-        run: node --test test/tutorial-centre.test.js
+        run: node --test test/tutorial-centre.test.js test/bunny-tus.test.js
       - name: Production startup smoke test
         shell: bash
         run: |
