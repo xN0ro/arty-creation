@@ -342,29 +342,49 @@ test('concurrent signatures for the same file share one Bunny record and creatio
   assert.equal(provider.calls.filter(call => call.method === 'POST' && call.path.endsWith('/videos')).length, 1);
 });
 
-test('publication and draft preview check live Bunny status for both parts and keep custom thumbnails', async () => {
+test('publication checks both Bunny embeds from the Arty domain and keeps custom thumbnails', async () => {
+  const secondEmbed = EMBED.replace('player.', 'iframe.') + TWO + '?autoplay=false';
   const body = { ...draft, thumbnailUrl: '', status: 'draft', provider: 'bunny', externalId: ONE, videoStatus: 'ready',
-    partTwo: { provider: 'bunny', externalId: TWO, videoStatus: 'ready' } };
+    partTwo: { provider: 'bunny', externalId: TWO, playbackRef: secondEmbed, videoStatus: 'ready' } };
   provider.videos.get(ONE).status = 1;
   const saved = await write('', 'POST', body);
   assert.equal(saved.status, 201);
   assert.equal(saved.result.videoStatus, 'processing');
   const path = '/' + saved.result.id;
   assert.equal((await call('/api/tutorials' + path)).status, 404);
-  assert.equal((await write(path, 'PUT', { ...saved.result, status: 'published', videoStatus: 'ready' })).status, 409);
+  const unfinished = await write(path, 'PUT', { ...saved.result, status: 'published', videoStatus: 'ready' }, { lang: 'en' });
+  assert.equal(unfinished.status, 409);
+  assert.equal(unfinished.result.error, 'Part 1 is not ready to publish in Bunny Stream.');
+  assert.ok(!provider.playerCalls.some(call => call.url === EMBED + ONE));
 
-  provider.videos.get(ONE).status = 3;
+  Object.assign(provider.videos.get(ONE), { status: 4, isPublic: false });
+  assert.equal((await write('/bunny/videos/' + ONE, 'GET')).result.status, 'ready');
   const preview = await write(path + '/preview', 'GET');
   assert.equal(preview.result.player.url, EMBED + ONE);
   assert.equal(preview.result.thumbnailUrl, 'https://' + CDN + '/' + ONE + '/thumbnail-custom.jpg');
-  assert.equal(preview.result.parts[1].player.url, EMBED + TWO);
-  provider.videos.get(TWO).isPublic = false;
+  assert.equal(preview.result.parts[1].player.url, secondEmbed);
+  provider.playerStatuses.set(TWO, 403);
   const denied = await write(path, 'PUT', { ...saved.result, status: 'published' }, { lang: 'en' });
   assert.equal(denied.status, 409);
-  assert.equal(denied.result.error, 'Part 2 is private in Bunny Stream.');
-  provider.videos.get(TWO).isPublic = true;
+  assert.equal(denied.result.error, 'The Bunny Stream player for Part 2 is unavailable on Arty. Check the allowed domains and token authentication in Bunny Stream.');
+  provider.playerStatuses.set(ONE, 503);
+  provider.playerStatuses.delete(TWO);
+  const unavailable = await write(path, 'PUT', { ...saved.result, status: 'published' }, { lang: 'en' });
+  assert.equal(unavailable.status, 502);
+  assert.equal(unavailable.result.error, 'Playback for Part 1 could not be verified. Try again shortly.');
+  assert.equal((await call('/api/tutorials' + path)).status, 404);
+
+  provider.playerStatuses.delete(ONE);
+  provider.videos.get(TWO).isPublic = false;
+  provider.playerCalls.length = 0;
   const publish = await write(path, 'PUT', { ...saved.result, status: 'published', thumbnailUrl: '/painting-step.png' });
   assert.equal(publish.status, 200);
+  assert.deepEqual(provider.playerCalls.map(call => call.url).sort(), [EMBED + ONE, secondEmbed].sort());
+  for (const { headers } of provider.playerCalls) {
+    assert.equal(headers.get('referer'), 'https://creationarty.com/');
+    assert.equal(headers.get('accesskey'), null);
+    assert.equal(headers.get('authorization'), null);
+  }
   assert.equal((await call('/api/tutorials' + path)).result.thumbnailUrl, '/painting-step.png');
   assert.equal((await write(path, 'DELETE')).status, 200);
   assert.ok(provider.videos.has(ONE) && provider.videos.has(TWO));

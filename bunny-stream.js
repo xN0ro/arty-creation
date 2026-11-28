@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { DEFAULT_MARKETING_CONFIG } = require('./marketing-core');
 const { TutorialError } = require('./tutorial-catalog');
 
 const API = 'https://video.bunnycdn.com';
@@ -9,6 +10,7 @@ const MAX_UPLOAD_BYTES = 230_000_000_000;
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const LIBRARY_ID = /^[1-9]\d{0,14}$/;
 const PLAYER_HOSTS = ['player.mediadelivery.net', 'iframe.mediadelivery.net'];
+const PLAYER_REFERRER = new URL(DEFAULT_MARKETING_CONFIG.siteUrl).origin + '/';
 const VIDEO_FILE = /\.(mp4|m4v|mov|mkv|webm|avi|flv|wmv|ts|amv|mpeg|mpg|mpe|m2ts|mts|4mv|vod)$/i;
 const UPLOAD_MARKER = / \[Arty upload [0-9a-f]{24}\]$/;
 
@@ -104,14 +106,13 @@ function createBunnyStream({ env = process.env, fetchImpl = (...args) => fetch(.
       throw streamError(502, 'Bunny Stream a renvoyé une réponse inattendue.');
     }
     const sourceStatus = Number.isInteger(raw.status) ? raw.status : -1;
-    const accessible = raw.isPublic !== false;
-    const status = [3, 4].includes(sourceStatus) ? (accessible ? 'ready' : 'failed')
+    const status = [3, 4].includes(sourceStatus) ? 'ready'
       : [5, 8].includes(sourceStatus) ? 'failed' : [1, 2, 7].includes(sourceStatus) ? 'processing' : 'pending';
     const thumbnailFile = typeof raw.thumbnailFileName === 'string' && /^[a-z0-9_-][a-z0-9_.-]{0,180}\.(?:jpg|jpeg|png|webp)$/i.test(raw.thumbnailFileName)
       ? raw.thumbnailFileName : (Number(raw.thumbnailCount) > 0 || status === 'ready' ? 'thumbnail.jpg' : '');
     const duration = Number(raw.length);
     return {
-      id, title: String(raw.title || '').replace(UPLOAD_MARKER, '').slice(0, 255), status, sourceStatus, accessible,
+      id, title: String(raw.title || '').replace(UPLOAD_MARKER, '').slice(0, 255), status, sourceStatus,
       durationSeconds: Number.isFinite(duration) && duration >= 1 ? Math.floor(duration) : null,
       encodeProgress: Number.isFinite(raw.encodeProgress) ? Math.max(0, Math.min(100, Math.round(raw.encodeProgress))) : null,
       thumbnailUrl: thumbnailFile ? cdn + '/' + id + '/' + encodeURIComponent(thumbnailFile) : '',
@@ -136,6 +137,28 @@ function createBunnyStream({ env = process.env, fetchImpl = (...args) => fetch(.
     return result;
   }
 
+  async function verifyPlayback(playbackUrl) {
+    const embed = parseEmbed(playbackUrl);
+    if (!embed || embed.libraryId !== libraryId) throw streamError(400, 'Identifiant vidéo Bunny Stream invalide.');
+    let response;
+    try {
+      // The iframe sends the site origin. Match that request without the library credentials.
+      response = await fetchImpl(embed.url, {
+        redirect: 'error', signal: AbortSignal.timeout(5000),
+        headers: { Accept: 'text/html', Referer: PLAYER_REFERRER }
+      });
+    } catch {
+      throw streamError(502, 'La lecture de la partie {0} n’a pas pu être vérifiée. Réessayez dans un instant.');
+    }
+    if (response.body) response.body.cancel().catch(() => {});
+    if ([401, 403, 404].includes(response.status)) {
+      throw streamError(409, 'Le lecteur Bunny Stream de la partie {0} est inaccessible sur Arty. Vérifiez les domaines autorisés et l’authentification par jeton dans Bunny Stream.');
+    }
+    if (!response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+      throw streamError(502, 'La lecture de la partie {0} n’a pas pu être vérifiée. Réessayez dans un instant.');
+    }
+  }
+
   function sign(id) {
     requireConfig();
     const expiresAt = Math.floor(now() / 1000) + 90 * 60;
@@ -157,7 +180,7 @@ function createBunnyStream({ env = process.env, fetchImpl = (...args) => fetch(.
     return request('/' + id, { method: 'POST', body: { title }, noContent: true });
   }
 
-  return { enabled, libraryId, requireConfig, list, get, create, recover, rename, sign };
+  return { enabled, libraryId, requireConfig, list, get, verifyPlayback, create, recover, rename, sign };
 }
 
 function bunnyReference(video, libraryId) {
@@ -177,6 +200,7 @@ function bunnyReference(video, libraryId) {
 async function syncBunnyParts(input, stream, { verify = false, preserveStored = false } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
   const lookups = new Map();
+  const playbackChecks = new Map();
   async function sync(part, index) {
     if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
     const { bunnyThumbnailUrl, bunnyVideoTitle, ...video } = part;
@@ -186,10 +210,14 @@ async function syncBunnyParts(input, stream, { verify = false, preserveStored = 
       const { id, url } = bunnyReference(part, stream.libraryId);
       if (!lookups.has(id)) lookups.set(id, stream.get(id));
       const current = await lookups.get(id);
-      if (verify && !current.accessible) throw streamError(409, 'La partie {0} est privée dans Bunny Stream.');
-      if (verify && current.status !== 'ready') throw streamError(409, 'La partie {0} n’est pas prête à être publiée dans Bunny Stream.');
+      const playbackRef = url || current.playbackUrl;
+      if (verify) {
+        if (current.status !== 'ready') throw streamError(409, 'La partie {0} n’est pas prête à être publiée dans Bunny Stream.');
+        if (!playbackChecks.has(playbackRef)) playbackChecks.set(playbackRef, stream.verifyPlayback(playbackRef));
+        await playbackChecks.get(playbackRef);
+      }
       return {
-        ...video, externalId: current.id, playbackRef: url || current.playbackUrl, durationSeconds: current.durationSeconds,
+        ...video, externalId: current.id, playbackRef, durationSeconds: current.durationSeconds,
         videoStatus: current.status, bunnyThumbnailUrl: current.thumbnailUrl, bunnyVideoTitle: current.title
       };
     } catch (error) {

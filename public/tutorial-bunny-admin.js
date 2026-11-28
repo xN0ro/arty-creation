@@ -15,7 +15,6 @@
   }
 
   function stateLabel(video) {
-    if (video.accessible === false && video.status === 'failed' && [3, 4].includes(video.sourceStatus)) return I18n.t('Vidéo privée');
     const label = I18n.t(localizedStatus[video.status] || 'En attente');
     return video.status === 'processing' && video.encodeProgress != null ? label + ' · ' + video.encodeProgress + '%' : label;
   }

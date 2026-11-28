@@ -13,6 +13,8 @@ const EMBED = 'https://player.mediadelivery.net/embed/' + LIBRARY + '/';
 function fixture({ overrideVideo } = {}) {
   const videos = new Map();
   const calls = [];
+  const playerStatuses = new Map();
+  const playerCalls = [];
   const options = { failAfterCreate: false, suspendCreate: null };
   const add = (data = {}) => {
     const video = { guid: randomUUID(), title: 'Sample clip', videoLibraryId: Number(LIBRARY), isPublic: true,
@@ -22,6 +24,8 @@ function fixture({ overrideVideo } = {}) {
   };
   function reset() {
     calls.length = 0;
+    playerCalls.length = 0;
+    playerStatuses.clear();
     videos.clear();
     options.failAfterCreate = false;
     options.suspendCreate = null;
@@ -33,6 +37,13 @@ function fixture({ overrideVideo } = {}) {
   const realFetch = global.fetch;
   async function fetch(url, init) {
     const parsed = new URL(url);
+    if (['https://player.mediadelivery.net', 'https://iframe.mediadelivery.net'].includes(parsed.origin)) {
+      const headers = new Headers(init?.headers);
+      playerCalls.push({ url: parsed.href, headers });
+      const id = parsed.pathname.match(/^\/embed\/(\d+)\/([\w-]+)\/?$/);
+      const status = id?.[1] === LIBRARY && videos.has(id[2]) ? playerStatuses.get(id[2]) ?? 200 : 404;
+      return new Response('<!doctype html><title>Bunny Stream player</title>', { status, headers: { 'Content-Type': 'text/html' } });
+    }
     if (parsed.origin !== 'https://video.bunnycdn.com') return realFetch(url, init);
     const root = '/library/' + LIBRARY + '/videos';
     const method = init?.method || 'GET';
@@ -65,7 +76,7 @@ function fixture({ overrideVideo } = {}) {
     return new Response('', { status: 405 });
   }
 
-  return { options, videos, calls, add, reset, fetch, restore: () => { global.fetch = realFetch; } };
+  return { options, videos, calls, playerStatuses, playerCalls, add, reset, fetch, restore: () => { global.fetch = realFetch; } };
 }
 
 module.exports = { fixture, ENV, LIBRARY, KEY, CDN, ONE, TWO, EMBED };
