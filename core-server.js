@@ -21,6 +21,8 @@ const orderCancellation = require('./order-cancellation');
 const marketingCore = require('./marketing-core');
 const { installStorefrontPages, eventPlace } = require('./storefront-pages');
 const { withCatalogCopy } = require('./catalog-copy');
+const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
+const { replaceDataFile } = require('./database-write');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -103,8 +105,6 @@ app.use('/api', localeMiddleware);
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
 // In Render, create a Persistent Disk and set ARTY_DATA_DIR to the disk mount path, for example /var/data.
-// Keep this addition when loading an existing persistent database, without replacing its admins.
-const VERIFIED_ADMIN_EMAILS = ['info@creationarty.com'];
 const DEFAULT_DB = {
   adminEmails: [...VERIFIED_ADMIN_EMAILS],
   adminAccessGrants: [],
@@ -360,7 +360,7 @@ function writeDB(data) {
   }
 
   fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2));
-  fs.renameSync(tmpPath, DB_PATH);
+  replaceDataFile(tmpPath, DB_PATH);
 }
 
 function initializeDB() {
@@ -452,7 +452,7 @@ function staffEmailVerified(user, grant) {
 function effectiveAccountRole(db, user) {
   if (!user) return 'user';
   const email = String(user.email || '').trim().toLowerCase();
-  if (user.role === 'admin' || (db.adminEmails || []).includes(email)) return 'admin';
+  if (isFullAdmin(db, user)) return 'admin';
   const grant = getStaffGrant(db, email);
   if (grant && staffEmailVerified(user, grant)) return 'staff';
   return 'user';
@@ -680,12 +680,6 @@ app.get('/api/bundles', (req, res) => res.json(readDB().bundles || []));
 app.get('/api/bundles/:id', (req, res) => { const b = (readDB().bundles||[]).find(b=>b.id===parseInt(req.params.id)); b ? res.json(b) : res.status(404).json({error:I18n.t('Non trouvé')}); });
 
 // ========== AUTH ==========
-function canPromoteAdmin(db, user) {
-  const email = String(user.email || '').trim().toLowerCase();
-  if (!(db.adminEmails || []).includes(email)) return false;
-  // Typing the business address into public registration does not prove ownership.
-  return !VERIFIED_ADMIN_EMAILS.includes(email) || user.role === 'admin' || Boolean(user.emailVerifiedAt || user.googleLinkedAt || user.provider === 'google');
-}
 function normalizeAccountAddress(raw = {}, existing = {}) {
   const value = raw && typeof raw === 'object' ? raw : {};
   return {

@@ -4,12 +4,10 @@
 // Keep the original application untouched in core-server.js while loading
 // the Studio + commerce + marketing extensions around it.
 const Module = require('module');
-const fs = require('fs');
 const path = require('path');
 const commerceCore = require('./commerce-core');
 const marketingCore = require('./marketing-core');
 const originalResolveFilename = Module._resolveFilename;
-const originalReadFileSync = fs.readFileSync;
 const corePath = path.join(__dirname, 'core-server.js');
 
 // Fail a deployment early if the commerce core ever stops producing the
@@ -43,16 +41,16 @@ Module._resolveFilename = function(request, parent, isMain, options) {
   return originalResolveFilename.call(this, request, parent, isMain, options);
 };
 
-// app-server compiles the preserved core as an extension module. The original
-// server only listens when it is the process main module, so make that one
-// startup guard unconditional in the source string passed to the compiler.
-fs.readFileSync = function(file, ...args) {
-  const value = originalReadFileSync.call(this, file, ...args);
-  if (path.resolve(String(file)) !== path.resolve(corePath) || typeof value !== 'string') return value;
-  return value.replace(
-    "if (require.main === module) app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));",
-    "app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));"
-  );
-};
+let server;
+try {
+  server = require('./app-server');
+} finally {
+  Module._resolveFilename = originalResolveFilename;
+}
 
-require('./app-server');
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
+}
+
+module.exports = server;

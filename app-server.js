@@ -12,6 +12,8 @@ const crmCore=require('./crm-core');
 const googleCalendar=require('./google-calendar');
 const crmWorkflow=require('./crm-workflow');
 const crmCalendar=require('./crm-calendar-sync');
+const { isFullAdmin } = require('./admin-identity');
+const { replaceDataFile } = require('./database-write');
 
 const DEFAULT_STUDIO_CONFIG={
   version:1,
@@ -27,7 +29,7 @@ function resolveDbPath(){
   return path.resolve(dataDir,'db.json');
 }
 function readDb(){const file=resolveDbPath();if(!fs.existsSync(file))return {};return JSON.parse(fs.readFileSync(file,'utf8'))}
-function writeDb(db){const file=resolveDbPath(),dir=path.dirname(file);if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true});const tmp=`${file}.${process.pid}.${Date.now()}.ext.tmp`;if(fs.existsSync(file))fs.copyFileSync(file,file+'.bak');fs.writeFileSync(tmp,JSON.stringify(db,null,2));fs.renameSync(tmp,file)}
+function writeDb(db){const file=resolveDbPath(),dir=path.dirname(file);if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true});const tmp=`${file}.${process.pid}.${Date.now()}.ext.tmp`;if(fs.existsSync(file))fs.copyFileSync(file,file+'.bak');fs.writeFileSync(tmp,JSON.stringify(db,null,2));replaceDataFile(tmp,file)}
 function hashToken(token){return crypto.createHash('sha256').update(String(token||'')).digest('hex')}
 function extensionGrant(db,email){const normalized=String(email||'').trim().toLowerCase();return(db.adminAccessGrants||[]).find(grant=>grant.active!==false&&String(grant.email||'').trim().toLowerCase()===normalized&&(grant.emailVerifiedAt||grant.acceptedAt))||null}
 function extensionPermission(req){
@@ -46,7 +48,7 @@ function adminOnly(req,res,next){
   const db=readDb(),hash=hashToken(token),session=(db.sessions||[]).find(item=>item.tokenHash===hash&&(!item.expiresAt||new Date(item.expiresAt).getTime()>Date.now()));
   if(!session)return res.status(401).json({error:'Non authentifié'});
   const user=(db.users||[]).find(item=>item.id===session.userId)||{},email=String(user.email||session.email||'').trim().toLowerCase();
-  const fullAdmin=user.role==='admin'||(db.adminEmails||[]).map(value=>String(value).toLowerCase()).includes(email);
+  const fullAdmin=isFullAdmin(db,{...user,email});
   if(fullAdmin){req.extensionSession={...session,role:'admin',email};return next()}
   const grant=extensionGrant(db,email),permission=extensionPermission(req);
   if(!grant||!permission||!(grant.permissions||[]).includes(permission))return res.status(403).json({error:'Permission insuffisante'});
@@ -386,3 +388,4 @@ compiled.filename=serverPath;
 compiled.paths=Module._nodeModulePaths(path.dirname(serverPath));
 require.cache[serverPath]=compiled;
 compiled._compile(source,serverPath);
+module.exports=compiled.exports;
