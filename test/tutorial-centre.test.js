@@ -162,7 +162,10 @@ test('category hierarchy, combined filters, sort order and pagination', async ()
   assert.equal(overview.items.length, 9);
   assert.equal(overview.items[0].title, 'Cloud 1');
   assert.equal(overview.items[8].title, 'Cloud 9');
-  assert.equal(overview.options.find(option => option.id === child.id).label, 'Skies');
+  assert.equal(overview.options.find(option => option.id === category.id).label, 'Landscapes');
+  assert.ok(!overview.options.some(option => option.id === child.id));
+  assert.ok(overview.items[0].options.some(option => option.id === category.id));
+  assert.ok(!overview.items[0].options.some(option => option.id === child.id));
   assert.equal(overview.featured.length, 3);
   assert.equal(overview.recent.length, 3);
   assert.ok(overview.kits.some(kit => kit.id === '43'));
@@ -201,4 +204,45 @@ test('legacy unpublish and deletion hide playback without disturbing other datab
   assert.deepEqual(current.kits, seed.kits);
   assert.deepEqual(current.removedLegacyTutorials, ['42']);
   assert.equal((await call('/api/tutorials/42')).status, 404);
+});
+
+test('two-part lessons support Bunny embeds, combined duration and independent video-language filters', async () => {
+  const embed = 'https://player.mediadelivery.net/embed/12345/';
+  const partTwo = { provider: 'bunny', videoStatus: 'ready', playbackRef: embed + 'part-two', durationSeconds: 540 };
+  const main = { ...draft, provider: 'bunny', playbackRef: embed + 'part-one', durationSeconds: 660 };
+  const pending = await write('', 'POST', { ...main, status: 'published', partTwo: { ...partTwo, videoStatus: 'processing' } }, { lang: 'en' });
+  assert.equal(pending.status, 400);
+  assert.match(pending.result.error, /ready to play for Part 2/);
+  const invalid = await write('', 'POST', { ...main, partTwo: { ...partTwo, playbackRef: 'https://example.test/embed/1/2' }, status: 'published' });
+  assert.equal(invalid.status, 400);
+  assert.equal((await write('', 'POST', { ...main, videoLanguages: ['es'] })).status, 400);
+
+  const created = await write('', 'POST', { ...main, partTwo, videoLanguages: ['fr'], status: 'published' });
+  assert.equal(created.status, 201);
+  const bilingual = await write('', 'POST', { ...main, title: 'Démonstration bilingue', videoLanguages: ['en', 'fr', 'en'], status: 'published' });
+  assert.equal(bilingual.status, 201);
+  assert.deepEqual(bilingual.result.videoLanguages, ['fr', 'en']);
+
+  const { id } = created.result;
+  const detail = (await call('/api/tutorials/' + id, { lang: 'en' })).result;
+  assert.equal(detail.durationSeconds, 1200);
+  assert.equal(detail.partCount, 2);
+  assert.deepEqual(detail.parts.map(part => [part.player.provider, part.player.url, part.durationSeconds]), [
+    ['bunny', embed + 'part-one', 660], ['bunny', embed + 'part-two', 540]
+  ]);
+  const french = (await call('/api/tutorials?videoLanguage=fr&min=20&max=20', { lang: 'en' })).result;
+  assert.equal(french.total, 1);
+  assert.equal(french.items[0].id, id);
+  assert.ok(!JSON.stringify(french).includes('mediadelivery.net'));
+  const english = (await call('/api/tutorials?videoLanguage=en', { lang: 'fr' })).result;
+  assert.deepEqual(english.items.map(item => item.id), [bilingual.result.id]);
+  assert.equal((await call('/api/tutorials')).result.total, 3);
+
+  const copy = (await write('/' + id + '/duplicate', 'POST', {})).result;
+  assert.equal(copy.status, 'draft');
+  assert.deepEqual(copy.partTwo, created.result.partTwo);
+  assert.equal((await call('/api/tutorials/' + copy.id)).status, 404);
+  const removed = await write('/' + id, 'PUT', { ...created.result, partTwo: null });
+  assert.equal(removed.status, 200);
+  assert.equal((await call('/api/tutorials/' + id)).result.partCount, 1);
 });

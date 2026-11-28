@@ -8,6 +8,9 @@
   const statuses = { draft: 'Brouillon', published: 'Publié' };
   const videoStatuses = { pending: 'En attente', processing: 'En traitement', ready: 'Prête à lire', failed: 'Échec du traitement' };
   const providers = { youtube: 'YouTube', vimeo: 'Vimeo', external: 'Vidéo hébergée (MP4, WebM…)', bunny: 'Bunny Stream', legacy: 'Source vidéo existante' };
+  const standardProviders = Object.fromEntries(Object.entries(providers).filter(([key]) => key !== 'legacy'));
+  const videoFields = ['provider', 'videoStatus', 'externalId', 'playbackRef', 'durationSeconds'];
+  const videoLanguages = { fr: 'Français', en: 'Anglais' };
   const fields = {
     title: ['Titre', 180], description: ['Description', 6000], keywords: ['Mots-clés', 1000],
     tags: ['Étiquettes (séparées par des virgules)', 1000], materials: ['Matériel requis (un élément par ligne)', 4000],
@@ -52,6 +55,7 @@
   }
 
   function view(title, body) {
+    window.ArtyLearning?.stopPlayer(panel());
     panel().innerHTML = `<div class="tutorial-admin admin-form-card">
       <header><h2>${t(title)}</h2><nav aria-label="${t('Gestion des tutoriels')}">
         ${button('Tutoriels', 'list')}${button('Catégories et filtres', 'options')}${button('Nouveau tutoriel', 'new', { style: 'primary' })}
@@ -85,7 +89,7 @@
     view('Gestion des tutoriels', `<form class="learn-admin-filter" data-admin-list-filters role="search">
       <label class="learn-field">${t('Rechercher des tutoriels')}<input name="q" type="search" maxlength="180" value="${safeAttr(query.q)}"></label>
       ${control('status', 'Statut', choice('', I18n.t('Tous les choix'), query.status) + labels(statuses, query.status))}
-      ${control('option', 'Filtre', choice('', I18n.t('Tous les choix'), query.option) + catalog.options.map(item => choice(item.id, optionName(item), query.option)).join(''))}
+      ${control('option', 'Filtre', choice('', I18n.t('Tous les choix'), query.option) + catalog.options.filter(item => !item.parentId).map(item => choice(item.id, optionName(item), query.option)).join(''))}
     </form><div data-admin-tutorial-rows>${listRows()}</div>`);
   }
 
@@ -123,27 +127,41 @@
     editor = record;
     const group = (title, body) => `<fieldset class="learn-admin-group"><legend>${t(title)}</legend>${body}</fieldset>`;
     const language = code => Object.entries(fields).map(([key, [label, limit]]) => typeField(record, key, label, limit, code)).join('');
-    const input = (key, label, attributes) => `<label class="learn-field">${t(label)}<input name="${key}" value="${safeAttr(record[key])}" ${attributes}></label>`;
+    const input = (key, label, attributes, data = record, prefix = '') =>
+      `<label class="learn-field">${t(label)}<input name="${prefix + key}" value="${safeAttr(data[key])}" ${attributes}></label>`;
     const optionIds = new Set(record.optionIds || []);
     const kitIds = new Set(record.kitIds || []);
-    const family = kind => catalog.options.filter(item => item.kind === kind).map(item => {
-      const parent = catalog.options.find(option => option.id === item.parentId);
-      const label = parent ? optionName(parent) + ' / ' + optionName(item) : optionName(item);
-      return choice(item.id, label, optionIds.has(item.id) ? item.id : '');
+    const family = kind => catalog.options.filter(item => item.kind === kind && !item.parentId).map(item => {
+      const hasOption = optionIds.has(item.id) || catalog.options.some(child => child.parentId === item.id && optionIds.has(child.id));
+      return choice(item.id, optionName(item), hasOption ? item.id : '');
     }).join('');
+    const video = (data, prefix = '') => [
+      control(prefix + 'provider', 'Fournisseur vidéo', labels(data.provider === 'legacy' ? providers : standardProviders, data.provider || 'bunny')),
+      control(prefix + 'videoStatus', 'État de la vidéo', labels(videoStatuses, data.videoStatus || 'pending')),
+      input('externalId', 'Identifiant vidéo externe', 'maxlength="160"', data, prefix),
+      input('playbackRef', 'Référence de lecture (URL)', 'maxlength="2048"', data, prefix),
+      input('durationSeconds', 'Durée (secondes)', 'type="number" min="1" max="86400"', data, prefix)
+    ].join('');
     view(record.id ? 'Modifier le tutoriel' : 'Nouveau tutoriel', `<form class="learn-admin-form" data-admin-tutorial-form>
       <div class="learn-admin-actions"><span class="learn-badge">${t(statuses[record.status] || statuses.draft)}</span>
         ${record.id ? button('Aperçu enregistré', 'preview', { id: record.id }) : ''}
         ${button('Retour aux tutoriels', 'list')}</div>
       ${group('Français', language('fr'))}
       ${group('Anglais', language('en'))}
-      ${group('Vidéo et miniature', [
+      ${group('Vidéo principale (partie 1)', [
         `<p class="learn-admin-help">${t('Pour YouTube ou Vimeo, saisissez un identifiant ou une URL. Pour une vidéo hébergée ou Bunny Stream, saisissez l’URL de lecture.')}</p>`,
-        control('provider', 'Fournisseur vidéo', labels(record.provider === 'legacy' ? providers : Object.fromEntries(Object.entries(providers).filter(([key]) => key !== 'legacy')), record.provider || 'youtube')),
-        control('videoStatus', 'État de la vidéo', labels(videoStatuses, record.videoStatus || 'pending')),
-        input('externalId', 'Identifiant vidéo externe', 'maxlength="160"'),
-        input('playbackRef', 'Référence de lecture (URL)', 'maxlength="2048"'),
-        input('durationSeconds', 'Durée (secondes)', 'type="number" min="1" max="86400"'),
+        video(record)
+      ].join(''))}
+      <label class="learn-admin-part-toggle"><input name="hasPartTwo" type="checkbox" aria-controls="learnAdminPartTwo" ${record.partTwo ? 'checked' : ''}>
+        <span>${t('Ajouter une deuxième vidéo (partie 2)')}</span></label>
+      <fieldset class="learn-admin-group" id="learnAdminPartTwo" ${record.partTwo ? '' : 'hidden disabled'}><legend>${t('Partie {0}', [2])}</legend>
+        ${video(record.partTwo || {}, 'partTwo-')}
+      </fieldset>
+      ${group('Langue et miniature', [
+        `<div role="group" aria-label="${t('Langue de la vidéo')}" class="learn-admin-languages">
+          <span>${t('Langue de la vidéo')}</span>
+          ${Object.entries(videoLanguages).map(([code, label]) => `<label><input type="checkbox" name="videoLanguages" value="${code}" ${record.videoLanguages?.includes(code) ? 'checked' : ''}> ${t(label)}</label>`).join('')}
+        </div>`,
         input('thumbnailUrl', 'URL de la miniature', 'maxlength="2048"'),
         control('thumbnailKit', 'Choisir une image de kit', choice('', I18n.t('Choisir une image'), '') + catalog.kits.filter(kit => kit.image).map(kit => choice(kit.image, kit.name, '')).join('')),
         `<label class="learn-field">${t('Téléverser une miniature')}<input name="thumbnailFile" type="file" accept="image/jpeg,image/png,image/webp,image/avif"></label>
@@ -153,7 +171,7 @@
         control('difficulty', 'Niveau', choice('', I18n.t('Non précisé'), '') + family('difficulty')),
         control('technique', 'Techniques', family('technique'), 'multiple'),
         control('audience', 'Public', family('audience'), 'multiple'),
-        control('category', 'Catégories et sous-catégories', family('category'), 'multiple'),
+        control('category', 'Catégories', family('category'), 'multiple'),
         control('kitIds', 'Kits associés', catalog.kits.map(kit => choice(kit.id, kit.name, kitIds.has(kit.id) ? kit.id : '')).join(''), 'multiple'),
         `<label class="learn-field learn-featured-check"><span>${t('Afficher à la une')}</span><input type="checkbox" name="featured" ${record.featured ? 'checked' : ''}></label>`
       ].join(''))}
@@ -184,10 +202,13 @@
     const value = name => values.get(name) || '';
     const fr = Object.fromEntries(Object.keys(fields).map(key => [key, value('fr-' + key)]));
     const en = Object.fromEntries(Object.keys(fields).map(key => [key, value('en-' + key)]));
-    const optionIds = [...['technique', 'audience', 'category'].flatMap(key => values.getAll(key)), value('difficulty')].filter(Boolean);
-    const info = Object.fromEntries(['provider', 'videoStatus', 'externalId', 'playbackRef', 'durationSeconds', 'thumbnailUrl'].map(name => [name, value(name)]));
+    const categories = values.getAll('category');
+    const legacyOptions = catalog.options.filter(option => categories.includes(option.parentId) && editor.optionIds?.includes(option.id));
+    const optionIds = [...values.getAll('technique'), ...values.getAll('audience'), ...categories, ...legacyOptions.map(option => option.id), value('difficulty')].filter(Boolean);
+    const readVideo = (prefix = '') => Object.fromEntries(videoFields.map(name => [name, value(prefix + name)]));
     return {
-      ...editor, ...fr, ...info, translations: { en }, optionIds, kitIds: values.getAll('kitIds'),
+      ...editor, ...fr, ...readVideo(), thumbnailUrl: value('thumbnailUrl'), translations: { en }, optionIds, kitIds: values.getAll('kitIds'),
+      videoLanguages: values.getAll('videoLanguages'), partTwo: values.has('hasPartTwo') ? readVideo('partTwo-') : null,
       status, featured: values.has('featured')
     };
   }
@@ -199,29 +220,18 @@
     const rows = options.map(item => {
       const parent = options.find(option => option.id === item.parentId);
       return `<article class="learn-admin-row"><div><h3>${safeText(optionName(item))}</h3>
-        <p>${t(parent ? 'Sous-catégorie' : kinds[item.kind])}${parent ? ' · ' + safeText(optionName(parent)) : ''}</p></div>
+      <p>${t(kinds[item.kind])}${parent ? ' · ' + safeText(optionName(parent)) : ''}</p></div>
         <div class="learn-admin-actions">${button('Modifier', 'edit-option', { id: item.id })}
           ${button('Supprimer', 'delete-option', { id: item.id, style: 'danger' })}</div></article>`;
     }).join('');
-    const parents = catalog.options.filter(item => item.kind === 'category' && !item.parentId && item.id !== record.id);
     view('Catégories et filtres', `<form class="learn-admin-form" data-admin-option-form>
       <fieldset class="learn-admin-group"><legend>${t(record.id ? 'Modifier un filtre' : 'Ajouter un filtre')}</legend>
         ${control('kind', 'Type de filtre', labels(kinds, record.kind || 'category'))}
-        <div data-admin-parent>${control('parentId', 'Catégorie principale', choice('', I18n.t('Aucune catégorie principale'), '') + parents.map(item => choice(item.id, optionName(item), record.parentId)).join(''))}</div>
         <label class="learn-field">${t('Libellé français')}<input name="label" required lang="fr" maxlength="90" value="${safeAttr(record.label)}"></label>
         <label class="learn-field">${t('Libellé anglais')}<input name="labelEn" required lang="en" maxlength="90" value="${safeAttr(record.translations?.en?.label)}"></label>
       </fieldset><div class="learn-admin-actions"><button type="submit" class="learn-button learn-button-primary">${t('Enregistrer')}</button>
         ${record.id ? button('Annuler', 'options') : ''}</div>
       </form><div class="learn-admin-list">${rows}</div>`);
-    updateParent();
-  }
-
-  function updateParent() {
-    const form = panel().querySelector('[data-admin-option-form]');
-    const parent = form.elements.parentId;
-    const hide = form.elements.kind.value !== 'category';
-    parent.disabled = hide;
-    parent.closest('[data-admin-parent]').hidden = hide;
   }
 
   async function refreshOptions() {
@@ -230,7 +240,7 @@
   }
 
   function stopPreview() {
-    panel()?.querySelector('[data-admin-lesson-preview] iframe, [data-admin-lesson-preview] video')?.remove();
+    window.ArtyLearning?.stopPlayer(panel());
   }
 
   async function open() {
@@ -318,7 +328,7 @@
         locked = true;
         const values = new FormData(form);
         await request('/options' + (taxon.id ? path(taxon.id) : ''), taxon.id ? 'PUT' : 'POST', {
-          label: values.get('label'), kind: values.get('kind'), parentId: values.get('parentId') || '',
+          label: values.get('label'), kind: values.get('kind'), parentId: values.get('kind') === 'category' ? taxon.parentId || '' : '',
           translations: { en: { label: values.get('labelEn') } }
         });
         await refreshOptions();
@@ -377,8 +387,11 @@
         query.page = 1;
         clearTimeout(debounce);
         loadList();
-      } else if (form?.matches('[data-admin-option-form]') && field.name === 'kind') updateParent();
-      else if (form?.matches('[data-admin-tutorial-form]')) {
+      } else if (form?.matches('[data-admin-tutorial-form]')) {
+        if (field.name === 'hasPartTwo') {
+          const fields = form.querySelector('#learnAdminPartTwo');
+          fields.hidden = fields.disabled = !field.checked;
+        }
         if (field.name === 'thumbnailFile') upload(form, field.files[0]);
         if (field.name === 'thumbnailUrl') updateThumb(field.value);
         if (field.name === 'thumbnailKit' && field.value) {

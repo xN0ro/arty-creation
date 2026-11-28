@@ -8,6 +8,7 @@ const marketing = require('./marketing-core');
 const OPTION_TYPES = ['technique', 'difficulty', 'audience', 'category'];
 const PROVIDERS = ['youtube', 'vimeo', 'external', 'bunny', 'legacy'];
 const VIDEO_STATES = ['pending', 'processing', 'ready', 'failed'];
+const VIDEO_LANGUAGES = ['fr', 'en'];
 const TEXT_LIMITS = { title: 180, description: 6000, keywords: 1000, tags: 1000, materials: 4000, steps: 12000 };
 const PAGE_SIZE = 9;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/i;
@@ -67,18 +68,18 @@ function playback(provider, reference, externalId) {
     if (!/^[\w-]{11}$/.test(id || '') || (reference && !isYouTube)) return null;
     const start = url?.searchParams.get('start') || url?.searchParams.get('t');
     const query = /^\d{1,6}s?$/.test(start || '') ? '?start=' + parseInt(start, 10) : '';
-    return { kind: 'embed', url: 'https://www.youtube-nocookie.com/embed/' + id + query };
+    return { kind: 'embed', provider: 'youtube', url: 'https://www.youtube-nocookie.com/embed/' + id + query };
   }
   if (provider === 'vimeo' || (provider === 'legacy' && isVimeo)) {
     const id = isVimeo ? url.pathname.match(/(?:^|\/)(\d+)(?:\/|$)/)?.[1] : externalId;
     if (!/^\d{1,20}$/.test(id || '') || (reference && !isVimeo)) return null;
     const hash = url?.searchParams.get('h') || url?.pathname.match(/\/\d+\/([a-z0-9]+)\/?$/i)?.[1];
-    return { kind: 'embed', url: 'https://player.vimeo.com/video/' + id + (/^[a-z0-9]+$/i.test(hash || '') ? '?h=' + hash : '') };
+    return { kind: 'embed', provider: 'vimeo', url: 'https://player.vimeo.com/video/' + id + (/^[a-z0-9]+$/i.test(hash || '') ? '?h=' + hash : '') };
   }
   if (provider === 'bunny') {
     if (!['iframe.mediadelivery.net', 'player.mediadelivery.net'].includes(host) ||
       !/^\/embed\/\d+\/[\w-]+\/?$/.test(url.pathname)) return null;
-    return { kind: 'embed', url: target.reference };
+    return { kind: 'embed', provider: 'bunny', url: target.reference };
   }
   if (!target) return null;
   if (MEDIA_PATTERN.test(url.pathname)) return { kind: 'native', url: target.reference };
@@ -134,6 +135,37 @@ function readOption(input, options, id = randomUUID()) {
   return option(id, input.kind, label, labelEn, parentId);
 }
 
+function readVideo(input, existing = {}) {
+  const provider = input.provider || 'external';
+  const videoStatus = input.videoStatus || 'pending';
+  if (!PROVIDERS.includes(provider) || !VIDEO_STATES.includes(videoStatus)) invalid('Configuration vidéo invalide.');
+  const externalId = text(input.externalId, 160);
+  const playbackRef = text(input.playbackRef, 2048);
+  const keepLegacyRef = provider === 'legacy' && existing.provider === 'legacy' && playbackRef === existing.playbackRef;
+  if (provider === 'legacy' && !keepLegacyRef) invalid('Choisissez un fournisseur vidéo actuel.');
+  if (playbackRef && !trustedUrl(playbackRef, { old: keepLegacyRef })) {
+    invalid('Saisissez une URL HTTPS ou un chemin local valide.');
+  }
+  const seconds = input.durationSeconds ?? '';
+  let durationSeconds = null;
+  if (seconds !== '') {
+    const number = Number(seconds);
+    const numeric = typeof seconds === 'number' || (typeof seconds === 'string' && /^\d+$/.test(seconds));
+    if (!numeric || !Number.isInteger(number) || number < 1 || number > DUR_MAX) {
+      invalid('La durée doit être comprise entre 1 et 86 400 secondes.');
+    }
+    durationSeconds = number;
+  }
+  return { provider, videoStatus, externalId, playbackRef, durationSeconds };
+}
+
+function videoLanguages(values = []) {
+  if (!Array.isArray(values) || values.some(value => !VIDEO_LANGUAGES.includes(value))) {
+    invalid('Choisissez le français, l’anglais ou les deux.');
+  }
+  return VIDEO_LANGUAGES.filter(code => values.includes(code));
+}
+
 function readTutorial(input, db, existing = {}) {
   const record = {};
   const translations = { en: {} };
@@ -147,25 +179,19 @@ function readTutorial(input, db, existing = {}) {
   record.status = input.status === 'published' ? 'published' : 'draft';
   if (!['published', 'draft'].includes(input.status)) invalid('Statut de publication invalide.');
   record.featured = input.featured === true;
-  record.provider = input.provider || 'external';
-  record.videoStatus = input.videoStatus || 'pending';
-  if (!PROVIDERS.includes(record.provider) || !VIDEO_STATES.includes(record.videoStatus)) invalid('Configuration vidéo invalide.');
-  record.externalId = text(input.externalId, 160);
-  record.playbackRef = text(input.playbackRef, 2048);
-  const keepLegacyRef = record.provider === 'legacy' && existing.provider === 'legacy' && record.playbackRef === existing.playbackRef;
-  if (record.playbackRef && !trustedUrl(record.playbackRef, { old: keepLegacyRef })) {
-    invalid('Saisissez une URL HTTPS ou un chemin local valide.');
+  Object.assign(record, readVideo(input, existing));
+  record.videoLanguages = videoLanguages(input.videoLanguages ?? existing.videoLanguages);
+  record.partTwo = existing.partTwo || null;
+  if (Object.hasOwn(input, 'partTwo')) {
+    if (input.partTwo !== null && (typeof input.partTwo !== 'object' || Array.isArray(input.partTwo))) {
+      invalid('Configuration vidéo invalide.');
+    }
+    record.partTwo = input.partTwo && readVideo(input.partTwo, existing.partTwo || {});
   }
   record.thumbnailUrl = text(input.thumbnailUrl, 2048);
   if (record.thumbnailUrl && !thumbnail(record.thumbnailUrl, record.thumbnailUrl === existing.thumbnailUrl)) {
     invalid('Saisissez une URL de miniature valide.');
   }
-  const seconds = input.durationSeconds ?? '';
-  if (seconds === '') record.durationSeconds = null;
-  else if ((typeof seconds === 'number' || (typeof seconds === 'string' && /^\d+$/.test(seconds))) &&
-    Number.isInteger(Number(seconds)) && Number(seconds) >= 1 && Number(seconds) <= DUR_MAX) record.durationSeconds = Number(seconds);
-  else invalid('La durée doit être comprise entre 1 et 86 400 secondes.');
-
   record.kitIds = idSet(input.kitIds || []);
   const requestedKits = new Set(db.kits.map(kit => String(kit.id)));
   const existingKits = new Set(existing.kitIds || []);
@@ -177,9 +203,12 @@ function readTutorial(input, db, existing = {}) {
 
   if (record.status === 'published') {
     if (!existing.legacyKitId && !record.translations.en.title) invalid('Ajoutez un titre en anglais avant de publier.');
-    if (record.provider === 'legacy' && !keepLegacyRef) invalid('Choisissez un fournisseur vidéo actuel.');
     const player = playback(record.provider, record.playbackRef, record.externalId);
     if (record.videoStatus !== 'ready' || !player) invalid('Une vidéo valide et prête à la lecture est requise pour publier.');
+    if (record.partTwo) {
+      const next = playback(record.partTwo.provider, record.partTwo.playbackRef, record.partTwo.externalId);
+      if (record.partTwo.videoStatus !== 'ready' || !next) invalid('Ajoutez une vidéo valide et prête à lire pour la partie 2.');
+    }
   }
   const now = new Date().toISOString();
   return {
@@ -237,14 +266,19 @@ function makeIndex(db) {
 
   function view(row, language) {
     const item = catalog(row, language);
-    const rowOptions = row.optionIds.map(id => options.get(id)).filter(Boolean).map(option => catalog(option, language));
+    const visibleOptions = new Set(row.optionIds.map(id => options.get(id)?.parentId || id));
+    const rowOptions = [...visibleOptions].map(id => options.get(id)).filter(Boolean).map(option => catalog(option, language));
     const linkedKits = row.kitIds.map(id => kits.get(id)).filter(Boolean).map(kit => ({
       id: String(kit.id), name: catalog(kit, language).name, image: thumbnail(kit.image, true), path: kit.publicPath
     }));
+    const totalDuration = item.partTwo
+      ? (item.durationSeconds && item.partTwo.durationSeconds ? item.durationSeconds + item.partTwo.durationSeconds : null)
+      : item.durationSeconds;
     return {
       id: item.id, title: item.title, description: item.description || '',
       thumbnailUrl: thumbnail(item.thumbnailUrl, Boolean(item.legacyKitId)) || linkedKits.find(kit => kit.image)?.image || '',
-      durationSeconds: item.durationSeconds, featured: item.featured, publishedAt: item.publishedAt,
+      durationSeconds: totalDuration, partCount: item.partTwo ? 2 : 1,
+      videoLanguages: item.videoLanguages || [], featured: item.featured, publishedAt: item.publishedAt,
       options: rowOptions.map(({ id, kind, label, parentId }) => ({ id, kind, label, parentId })),
       kits: linkedKits, tags: (item.tags || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean)
     };
@@ -253,11 +287,20 @@ function makeIndex(db) {
   function detail(row, language) {
     const item = catalog(row, language);
     const ref = language === 'en' && item.provider === 'legacy' ? item.legacyEnglishPlayback || item.playbackRef : item.playbackRef;
+    const player = item.videoStatus === 'ready' ? playback(item.provider, ref, item.externalId) : null;
+    const parts = [{ player, durationSeconds: item.durationSeconds }];
+    if (item.partTwo) {
+      const part = item.partTwo;
+      parts.push({
+        player: part.videoStatus === 'ready' ? playback(part.provider, part.playbackRef, part.externalId) : null,
+        durationSeconds: part.durationSeconds
+      });
+    }
     return {
       ...view(row, language),
       materials: (item.materials || '').split('\n').map(s => s.trim()).filter(Boolean),
       steps: (item.steps || '').split('\n').map(s => s.trim()).filter(Boolean),
-      player: item.videoStatus === 'ready' ? playback(item.provider, ref, item.externalId) : null
+      player, parts
     };
   }
 
@@ -270,7 +313,7 @@ function makeIndex(db) {
     const entries = published.map(row => {
       const item = view(row, language);
       const itemEn = row.translations?.en || {};
-      const optionIds = new Set(item.options.flatMap(option => [option.id, option.parentId].filter(Boolean)));
+      const optionIds = new Set(row.optionIds.flatMap(id => [id, options.get(id)?.parentId].filter(Boolean)));
       return { row, item, optionIds, search: fold([
         item.title, item.description, row.title, row.description, row.keywords, row.tags, itemEn.title, itemEn.description, itemEn.keywords, itemEn.tags,
         ...item.options.map(option => option.label), ...item.kits.map(kit => kit.name)
@@ -278,7 +321,7 @@ function makeIndex(db) {
     });
     const date = entry => new Date(entry.row.publishedAt || entry.row.createdAt).getTime() || 0;
     const newest = entries.slice().sort((a, b) => date(b) - date(a) || a.row.position - b.row.position);
-    const configOptions = optionRows.map(option => {
+    const configOptions = optionRows.filter(option => !option.parentId).map(option => {
       const { id, kind, label, parentId } = catalog(option, language);
       return { id, kind, label, parentId };
     });
@@ -297,11 +340,12 @@ function makeIndex(db) {
     const search = typeof query.q === 'string' ? fold(query.q.slice(0, 180)).trim().split(/\s+/).filter(Boolean) : [];
     const selected = ['technique', 'difficulty', 'audience', 'category', 'subcategory'].filter(key => typeof query[key] === 'string' && query[key]);
     const kit = typeof query.kit === 'string' ? query.kit : '';
-    const bound = value => typeof value === 'string' && /^\d{1,5}$/.test(value) ? Math.min(Number(value), 1440) * 60 : null;
+    const bound = value => typeof value === 'string' && /^\d{1,5}$/.test(value) ? Math.min(Number(value), 2880) * 60 : null;
     const min = bound(query.min), max = bound(query.max);
     const matches = data.entries.filter(({ item, optionIds, search: haystack }) =>
       search.every(word => haystack.includes(word)) &&
       selected.every(key => options.get(query[key])?.kind === (key === 'subcategory' ? 'category' : key) && optionIds.has(query[key])) &&
+      (!VIDEO_LANGUAGES.includes(query.videoLanguage) || item.videoLanguages.includes(query.videoLanguage)) &&
       (!kit || item.kits.some(link => link.id === kit)) &&
       (min === null || (item.durationSeconds !== null && item.durationSeconds >= min)) &&
       (max === null || (item.durationSeconds !== null && item.durationSeconds <= max)));

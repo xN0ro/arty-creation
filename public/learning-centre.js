@@ -2,8 +2,10 @@
   'use strict';
 
   const t = (key, values) => safeText(I18n.t(key, values));
-  const keys = ['q', 'technique', 'difficulty', 'audience', 'category', 'subcategory', 'kit', 'min', 'max', 'sort', 'page'];
-  const filterKeys = keys.slice(1, 9);
+  const filterKeys = ['videoLanguage', 'technique', 'difficulty', 'audience', 'category', 'kit', 'min', 'max'];
+  const keys = ['q', ...filterKeys, 'sort', 'page'];
+  const filterActive = params => ['q', ...filterKeys, 'subcategory'].some(key => params.has(key));
+  const languageLabels = { fr: 'Français', en: 'Anglais' };
   const mobile = matchMedia('(max-width: 820px)');
   const centre = () => document.getElementById('tutorialCentre');
   const listLink = () => artyLocalizedPath('/tutorials');
@@ -14,7 +16,8 @@
   const image = (url, priority = false) => url
     ? `<img src="${safeAttr(url)}" alt="" ${priority ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async">`
     : '';
-  const queryFrom = params => new URLSearchParams(keys.flatMap(key => params.has(key) && params.get(key) !== '' ? [[key, params.get(key)]] : []));
+  const queryFrom = params => new URLSearchParams([...keys, 'subcategory'].flatMap(key =>
+    params.has(key) && params.get(key) !== '' ? [[key, params.get(key)]] : []));
   let routeController;
   let resultsController;
   let timer;
@@ -31,7 +34,9 @@
   function badges(item) {
     const difficulty = item.options.find(option => option.kind === 'difficulty');
     const technique = item.options.find(option => option.kind === 'technique');
-    return [difficulty, technique].filter(Boolean).map(option =>
+    const videoLanguages = (item.videoLanguages || []).map(code => ({ kind: 'language', label: I18n.t(languageLabels[code]) }));
+    const parts = item.partCount > 1 ? [{ kind: 'parts', label: I18n.t('{0} parties', [item.partCount]) }] : [];
+    return [difficulty, technique, ...videoLanguages, ...parts].filter(Boolean).map(option =>
       `<span class="learn-badge learn-badge-${safeAttr(option.kind)}">${safeText(option.label)}</span>`
     ).join('');
   }
@@ -93,35 +98,35 @@
     </select></label>`;
   }
 
-  function categories(options, parent = '') {
-    return options.filter(option => option.kind === 'category' && (parent === '*' ? option.parentId : option.parentId === parent));
-  }
-
   function filterFields(data) {
     const pairs = options => options.map(option => [option.id, option.label]);
     const choices = kind => pairs(data.options.filter(option => option.kind === kind));
     return `<div id="learnFilterFields" class="learn-filter-fields">
+      ${select('videoLanguage', 'Langue de la vidéo', Object.entries(languageLabels).map(([code, label]) => [code, I18n.t(label)]))}
       ${select('technique', 'Technique', choices('technique'))}
       ${select('difficulty', 'Niveau', choices('difficulty'))}
       ${select('audience', 'Public', choices('audience'))}
-      ${select('category', 'Catégorie', pairs(categories(data.options)))}
-      ${select('subcategory', 'Sous-catégorie', pairs(categories(data.options, '*')))}
+      ${select('category', 'Catégorie', choices('category'))}
       ${select('kit', 'Kit de peinture', data.kits.map(kit => [kit.id, kit.name]))}
       <fieldset><legend>${t('Durée (minutes)')}</legend><div class="learn-filter-range">
-        <label><span class="learn-visually-hidden">${t('Durée minimale')}</span><input name="min" type="number" min="0" max="1440" inputmode="numeric" placeholder="${t('Min.')}" /></label>
-        <label><span class="learn-visually-hidden">${t('Durée maximale')}</span><input name="max" type="number" min="0" max="1440" inputmode="numeric" placeholder="${t('Max.')}" /></label>
+        <label><span class="learn-visually-hidden">${t('Durée minimale')}</span><input name="min" type="number" min="0" max="2880" inputmode="numeric" placeholder="${t('Min.')}" /></label>
+        <label><span class="learn-visually-hidden">${t('Durée maximale')}</span><input name="max" type="number" min="0" max="2880" inputmode="numeric" placeholder="${t('Max.')}" /></label>
       </div></fieldset>
       <button class="learn-button learn-button-light learn-clear" type="button" data-learn-clear>${t('Tout effacer')}</button>
     </div>`;
   }
 
+  function searchBar() {
+    return `<form id="learnSearch" role="search" aria-label="${t('Rechercher des tutoriels')}">
+      <label for="learnSearchInput" class="learn-visually-hidden">${t('Rechercher des tutoriels')}</label>
+      ${searchIcon}<input type="search" id="learnSearchInput" name="q" maxlength="180" placeholder="${t('Rechercher une technique, un titre…')}">
+      <button class="learn-button learn-button-primary" type="submit">${t('Rechercher')}</button>
+    </form>`;
+  }
+
   function library(data) {
     return `<section id="learnLibrary" class="learn-section learn-library" aria-labelledby="learnLibraryHeading">
       <header class="learn-library-header"><h2 id="learnLibraryHeading" tabindex="-1">${t('Tous les tutoriels')}</h2>
-        <form id="learnSearch" role="search">
-          <label for="learnSearchInput" class="learn-visually-hidden">${t('Rechercher des tutoriels')}</label>
-          ${searchIcon}<input type="search" id="learnSearchInput" name="q" maxlength="180" placeholder="${t('Rechercher une technique, un titre…')}">
-        </form>
       </header>
       <div class="learn-layout">
         <aside class="learn-filter-sidebar" aria-label="${t('Filtres')}">
@@ -149,12 +154,13 @@
   }
 
   function renderResults(root, result, params) {
+    const hasFilter = filterActive(params);
+    root.querySelectorAll('[data-learn-discovery]').forEach(node => { node.hidden = hasFilter; });
     const count = new Intl.NumberFormat(I18n.locale()).format(result.total);
     root.querySelector('#learnCount').textContent = I18n.t(result.total === 1 ? '{0} tutoriel' : '{0} tutoriels', [count]);
     const results = root.querySelector('#learnResults');
     results.setAttribute('aria-busy', 'false');
     if (!result.items.length) {
-      const hasFilter = ['q', ...filterKeys].some(key => params.has(key));
       results.innerHTML = hasFilter
         ? message('Aucun résultat', 'Essayez un autre mot-clé ou retirez un filtre.',
           `<button type="button" class="learn-button learn-button-light" data-learn-clear>${t('Tout effacer')}</button>`)
@@ -167,14 +173,6 @@
         <span>${t('Page {0} sur {1}', [result.page, result.pages])}</span>
         <button class="learn-button learn-button-light" type="button" data-learn-page="${result.page + 1}" ${result.page >= result.pages ? 'disabled' : ''}>${t('Suivant')}</button>
       </nav>` : ''}`;
-  }
-
-  function setSubcategories(root, data, selectedCategory, selectedSubcategory) {
-    const field = root.querySelector('[name="subcategory"]');
-    const rows = categories(data.options, selectedCategory || '*');
-    field.replaceChildren(new Option(I18n.t('Tous les choix'), ''), ...rows.map(option => new Option(option.label, option.id)));
-    field.value = rows.some(option => option.id === selectedSubcategory) ? selectedSubcategory : '';
-    field.disabled = !rows.length;
   }
 
   function readControls(root, params) {
@@ -194,11 +192,11 @@
     if (url.hash.startsWith('#/')) {
       const [path, old] = url.hash.split('?');
       const query = new URLSearchParams(old);
-      keys.forEach(key => query.delete(key));
+      [...keys, 'subcategory'].forEach(key => query.delete(key));
       params.forEach((value, key) => query.set(key, value));
       url.hash = path + (query.size ? '?' + query : '');
     } else {
-      keys.forEach(key => url.searchParams.delete(key));
+      [...keys, 'subcategory'].forEach(key => url.searchParams.delete(key));
       params.forEach((value, key) => url.searchParams.set(key, value));
     }
     history.replaceState(history.state, '', url);
@@ -217,18 +215,15 @@
 
   mobile.addEventListener('change', closeDrawer);
 
-  function bindLibrary(root, content, initial, params, signal) {
+  function bindLibrary(root, initial, params, signal) {
     const drawer = root.querySelector('#learnDrawer');
     const current = () => !signal.aborted && root.isConnected;
     for (const key of keys) {
       const field = root.querySelector(`[name="${key}"]`);
-      if (field && params.has(key) && key !== 'subcategory') field.value = params.get(key);
+      if (field && params.has(key)) field.value = params.get(key);
     }
-    const category = root.querySelector('[name="category"]');
-    const subcategory = root.querySelector('[name="subcategory"]');
     const min = root.querySelector('[name="min"]');
     const max = root.querySelector('[name="max"]');
-    setSubcategories(root, content, category.value, params.get('subcategory'));
     renderResults(root, initial, params);
     drawer.addEventListener('close', closeDrawer, { signal });
     drawer.addEventListener('click', event => { if (event.target === drawer) closeDrawer(); }, { signal });
@@ -275,7 +270,6 @@
     }, { signal });
     root.addEventListener('change', event => {
       if (event.target.tagName !== 'SELECT') return;
-      if (event.target === category) setSubcategories(root, content, category.value, subcategory.value);
       load();
     }, { signal });
     root.addEventListener('click', event => {
@@ -290,7 +284,6 @@
       else if (trigger.hasAttribute('data-learn-clear')) {
         root.querySelectorAll('#learnSearch input,#learnFilterFields input,#learnFilterFields select').forEach(field => { field.value = ''; });
         root.querySelector('[name="sort"]').value = 'newest';
-        setSubcategories(root, content, '', '');
         if (!drawer.open) root.querySelector('#learnSearchInput').focus({ preventScroll: true });
         load();
       } else if (trigger.hasAttribute('data-learn-page')) load(trigger.dataset.learnPage, { focus: true });
@@ -307,42 +300,177 @@
     }
   };
 
+  const playerCleanup = new WeakMap();
+  const playerScripts = new Map();
+  const partName = index => I18n.t('Partie {0}', [index + 1]);
+  const partsFor = item => item.parts || [{ player: item.player, durationSeconds: item.durationSeconds }];
+
+  function loadPlayerScript(src) {
+    if (!playerScripts.has(src)) {
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      const ready = new Promise((resolve, reject) => {
+        script.addEventListener('load', resolve, { once: true });
+        script.addEventListener('error', reject, { once: true });
+      }).catch(error => {
+        playerScripts.delete(src);
+        script.remove();
+        throw error;
+      });
+      playerScripts.set(src, ready);
+      document.head.append(script);
+    }
+    return playerScripts.get(src);
+  }
+
+  function watchBunnyEnd(frame, origin, ended, signal) {
+    const subscribe = () => {
+      frame.contentWindow?.postMessage(JSON.stringify({
+        context: 'player.js', version: '0.1.0', method: 'addEventListener', value: 'ended', listener: 'arty-lesson'
+      }), origin);
+    };
+    frame.addEventListener('load', subscribe, { signal });
+    window.addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || event.origin !== origin) return;
+      let message = event.data;
+      if (typeof message === 'string') {
+        try { message = JSON.parse(message); } catch { return; }
+      }
+      if (message?.context !== 'player.js') return;
+      if (message.event === 'ready') subscribe();
+      if (message.event === 'ended') ended();
+    }, { signal });
+  }
+
+  async function watchFrameEnd(frame, provider, ended, signal) {
+    if (provider === 'vimeo') {
+      await loadPlayerScript('https://player.vimeo.com/api/player.js');
+      if (signal.aborted || !window.Vimeo?.Player) return;
+      const player = new window.Vimeo.Player(frame);
+      player.on('ended', ended);
+      signal.addEventListener('abort', () => player.off('ended', ended), { once: true });
+    }
+    if (provider === 'youtube') {
+      if (!window.YT?.Player) {
+        await loadPlayerScript('https://www.youtube.com/iframe_api');
+        if (!window.YT?.Player && window.YT?.ready) {
+          await new Promise(resolve => {
+            signal.addEventListener('abort', resolve, { once: true });
+            window.YT.ready(resolve);
+          });
+        }
+      }
+      if (signal.aborted || !window.YT?.Player) return;
+      const player = new window.YT.Player(frame, { events: {
+        onStateChange: ({ data }) => { if (data === window.YT.PlayerState.ENDED) ended(); }
+      } });
+      signal.addEventListener('abort', () => player.destroy(), { once: true });
+    }
+  }
+
+  function playPoster(item, descriptor) {
+    return image(item.thumbnailUrl, true) + (descriptor
+      ? `<button type="button" class="learn-player-trigger"><span class="learn-play-icon">${playIcon}</span><span>${t('Lire la vidéo')}</span></button>`
+      : `<p class="learn-player-error">${t('Cette vidéo est temporairement indisponible.')}</p>`);
+  }
+
+  function stopPlayer(root) {
+    const player = root?.querySelector('[data-learn-player]');
+    if (player) playerCleanup.get(player)?.();
+  }
+
   function attachPlayer(root, item) {
-    const player = root.querySelector('[data-learn-player]');
-    const url = item.player && safePlayerUrl(item.player.url);
-    if (!player || !url) return;
-    const button = player.querySelector('button');
-    button.addEventListener('click', () => {
-      const native = item.player.kind === 'native';
+    const stage = root.querySelector('[data-learn-player]');
+    if (!stage) return;
+    const parts = partsFor(item);
+    const buttons = [...root.querySelectorAll('[data-learn-part]')];
+    const sourceLink = root.querySelector('[data-learn-source]');
+    const status = root.querySelector('[data-learn-part-status]');
+    const controls = new AbortController();
+    let active = 0;
+    let current;
+    playerCleanup.set(stage, () => {
+      controls.abort();
+      current?.abort();
+      stage.replaceChildren();
+      playerCleanup.delete(stage);
+    });
+
+    function play(index, { automatic = false, focus = false } = {}) {
+      if (controls.signal.aborted || !parts[index]) return;
+      const part = parts[index];
+      const descriptor = part.player;
+      const url = descriptor && safePlayerUrl(descriptor.url);
+      current?.abort();
+      current = new AbortController();
+      const { signal } = current;
+      active = index;
+      buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+      if (sourceLink) {
+        sourceLink.hidden = !url;
+        if (url) sourceLink.href = url.href;
+      }
+      if (status) status.textContent = automatic ? I18n.t('Lecture de la partie {0}.', [index + 1]) : '';
+      if (!url) {
+        stage.innerHTML = playPoster(item, null);
+        return;
+      }
+
+      const ended = () => {
+        if (!signal.aborted && parts[index + 1]?.player) play(index + 1, { automatic: true });
+      };
+      const hasNext = Boolean(parts[index + 1]?.player);
+      const native = descriptor.kind === 'native';
       const element = document.createElement(native ? 'video' : 'iframe');
-      element.title = item.title;
+      const title = parts.length > 1 ? item.title + ' — ' + partName(index) : item.title;
+      element.title = title;
       if (native) {
         element.controls = true;
         element.playsInline = true;
         element.preload = 'none';
-        element.setAttribute('aria-label', item.title);
+        element.setAttribute('aria-label', title);
+        if (hasNext) element.addEventListener('ended', ended, { once: true, signal });
         element.addEventListener('error', () => {
-          const status = document.createElement('p');
-          status.className = 'learn-player-error';
-          status.setAttribute('role', 'status');
-          status.textContent = I18n.t('Cette vidéo ne peut pas être lue dans ce navigateur.');
-          element.replaceWith(status);
-        }, { once: true });
+          const notice = document.createElement('p');
+          notice.className = 'learn-player-error';
+          notice.setAttribute('role', 'status');
+          notice.textContent = I18n.t('Cette vidéo ne peut pas être lue dans ce navigateur.');
+          element.replaceWith(notice);
+        }, { once: true, signal });
       } else {
-        if (item.player.sandbox) element.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
-        url.searchParams.set('autoplay', '1');
+        if (descriptor.sandbox) element.setAttribute('sandbox', 'allow-scripts allow-forms allow-presentation');
+        url.searchParams.set('autoplay', descriptor.provider === 'bunny' ? 'true' : '1');
+        if (hasNext) {
+          url.searchParams.set('loop', descriptor.provider === 'bunny' ? 'false' : '0');
+          if (descriptor.provider === 'bunny') watchBunnyEnd(element, url.origin, ended, signal);
+          if (descriptor.provider === 'youtube') {
+            url.searchParams.set('enablejsapi', '1');
+            url.searchParams.set('origin', location.origin);
+          }
+        }
         element.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
         element.allowFullscreen = true;
         element.referrerPolicy = 'strict-origin-when-cross-origin';
       }
       element.src = url.href;
-      player.replaceChildren(element);
+      stage.replaceChildren(element);
+      if (!native && hasNext) watchFrameEnd(element, descriptor.provider, ended, signal).catch(() => {});
       if (native) element.play().catch(() => {});
-      element.focus({ preventScroll: true });
-    }, { once: true });
+      if (focus) element.focus({ preventScroll: true });
+    }
+
+    stage.addEventListener('click', event => {
+      if (event.target.closest('.learn-player-trigger')) play(active, { focus: true });
+    }, { signal: controls.signal });
+    buttons.forEach((button, index) => button.addEventListener('click', () => {
+      if (index !== active || !stage.querySelector('iframe,video')) play(index);
+    }, { signal: controls.signal }));
   }
 
   function detailContent(item, { preview = false } = {}) {
+    const parts = partsFor(item);
+    const first = parts[0]?.player;
     const date = item.publishedAt && new Date(item.publishedAt);
     const dateLabel = date && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat(I18n.locale(), { dateStyle: 'long' }).format(date) : '';
     const time = duration(item.durationSeconds);
@@ -365,11 +493,14 @@
         ${dateLabel ? `<p class="learn-date">${t('Publié le {0}', [dateLabel])}</p>` : ''}
       </header>
       <div class="learn-lesson-layout"><div class="learn-lesson-main">
-        <div class="learn-player" data-learn-player>${image(item.thumbnailUrl, true)}
-          ${item.player ? `<button type="button" aria-label="${t('Lire la vidéo')}" class="learn-player-trigger"><span class="learn-play-icon">${playIcon}</span><span>${t('Lire la vidéo')}</span></button>`
-            : `<p class="learn-player-error">${t('Cette vidéo est temporairement indisponible.')}</p>`}</div>
+        <div class="learn-player" data-learn-player>${playPoster(item, first)}</div>
+        ${parts.length > 1 ? `<div class="learn-part-list" role="group" aria-label="${t('Parties du tutoriel')}">
+          ${parts.map((part, index) => `<button type="button" data-learn-part="${index}" aria-pressed="${index === 0}" ${part.player ? '' : 'disabled'}>
+            <strong>${safeText(partName(index))}</strong>
+            ${part.durationSeconds ? `<small>${safeText(duration(part.durationSeconds))}</small>` : ''}
+          </button>`).join('')}</div><p class="learn-visually-hidden" role="status" data-learn-part-status></p>` : ''}
         <div class="learn-lesson-actions">
-          ${item.player ? `<a target="_blank" rel="noopener noreferrer" href="${safeAttr(item.player.url)}">${t('Ouvrir la vidéo dans un nouvel onglet')} ↗</a>` : ''}
+          <a data-learn-source target="_blank" rel="noopener noreferrer" ${first ? `href="${safeAttr(first.url)}"` : 'hidden'}>${t('Ouvrir la vidéo dans un nouvel onglet')} ↗</a>
           ${!preview ? `<button type="button" data-learn-share class="learn-button learn-button-light">${t('Partager')}</button><span data-learn-share-status role="status"></span>` : ''}
         </div>
         ${item.description ? `<p class="learn-lesson-description">${safeText(item.description)}</p>` : ''}
@@ -411,7 +542,7 @@
     clearTimeout(timer);
     routeController?.abort();
     resultsController?.abort();
-    centre()?.querySelector('[data-learn-player] video, [data-learn-player] iframe')?.remove();
+    stopPlayer(centre());
   }
 
   async function show(h) {
@@ -429,8 +560,9 @@
     const content = root.querySelector('#learnRouteContent');
     root.querySelector('[data-learn-jump]')?.addEventListener('click', event => {
       event.preventDefault();
-      root.querySelector('#learnLibraryHeading')?.focus({ preventScroll: true });
-      content.scrollIntoView({ block: 'start' });
+      const search = root.querySelector('#learnSearchInput');
+      search?.focus({ preventScroll: true });
+      (search || content).scrollIntoView({ block: 'center' });
     }, { signal });
     try {
       if (id) {
@@ -444,8 +576,9 @@
       } else {
         const result = await data('/api/tutorials?' + params, signal);
         if (signal.aborted) return;
-        content.innerHTML = section('Tutoriels à la une', result.featured) + library(result) + section('Récemment ajoutés', result.recent);
-        bindLibrary(content, result, result, params, signal);
+        content.innerHTML = searchBar() + `<div data-learn-discovery>${section('Tutoriels à la une', result.featured)}</div>` +
+          library(result) + `<div data-learn-discovery>${section('Récemment ajoutés', result.recent)}</div>`;
+        bindLibrary(content, result, params, signal);
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -458,5 +591,5 @@
     }
   }
 
-  window.ArtyLearning = { show, leave, detailContent, attachPlayer };
+  window.ArtyLearning = { show, leave, detailContent, attachPlayer, stopPlayer };
 })();

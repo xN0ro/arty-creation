@@ -52,15 +52,18 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     const words = fold(query).split(/\s+/).filter(Boolean);
     const status = ['draft', 'published'].includes(req.query.status) ? req.query.status : '';
     const filter = typeof req.query.option === 'string' ? req.query.option : '';
+    const categoryOptions = new Map(db.tutorialOptions.map(option => [option.id, option.parentId]));
     const matches = rows.map((item, index) => ({ item, index })).filter(({ item }) => {
       const haystack = fold([item.title, item.description, item.tags, item.keywords, ...Object.values(item.translations?.en || {})].join(' '));
-      return (!status || item.status === status) && (!filter || item.optionIds.includes(filter)) && words.every(word => haystack.includes(word));
+      const matchesOption = !filter || item.optionIds.some(id => id === filter || categoryOptions.get(id) === filter);
+      return (!status || item.status === status) && matchesOption && words.every(word => haystack.includes(word));
     });
     const pageSize = 20;
     const pages = Math.max(1, Math.ceil(matches.length / pageSize));
     const page = Math.min(pages, /^\d{1,8}$/.test(req.query.page) ? Math.max(1, Number(req.query.page)) : 1);
     const items = matches.slice((page - 1) * pageSize, page * pageSize).map(({ item, index }) => ({
-      id: item.id, title: catalog(item, req.locale).title, status: item.status, featured: item.featured, videoStatus: item.videoStatus,
+      id: item.id, title: catalog(item, req.locale).title, status: item.status, featured: item.featured,
+      videoStatus: item.partTwo?.videoStatus && item.videoStatus === 'ready' ? item.partTwo.videoStatus : item.videoStatus,
       canMoveUp: index > 0, canMoveDown: index < rows.length - 1
     }));
     res.json({

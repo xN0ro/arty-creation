@@ -2193,5 +2193,16 @@
   "Pour YouTube ou Vimeo, saisissez un identifiant ou une URL. Pour une vidéo hébergée ou Bunny Stream, saisissez l’URL de lecture.": "For YouTube or Vimeo, enter an ID or URL. For a hosted video or Bunny Stream, enter the playback URL.",
   "Actualisation des résultats…": "Updating results…",
   "Tutoriel enregistré.": "Tutorial saved.",
-  "Accueil": "Home"
+  "Accueil": "Home",
+  "Langue de la vidéo": "Video language",
+  "Choisissez le français, l’anglais ou les deux.": "Choose French, English, or both.",
+  "Ajoutez une vidéo valide et prête à lire pour la partie 2.": "Add a valid video that is ready to play for Part 2.",
+  "{0} parties": "{0} parts",
+  "Partie {0}": "Part {0}",
+  "Parties du tutoriel": "Tutorial parts",
+  "Lecture de la partie {0}.": "Playing Part {0}.",
+  "Vidéo principale (partie 1)": "Main video (Part 1)",
+  "Ajouter une deuxième vidéo (partie 2)": "Add a second video (Part 2)",
+  "Langue et miniature": "Language and thumbnail",
+  "Rechercher": "Search"
 };});
