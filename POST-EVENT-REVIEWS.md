@@ -24,7 +24,7 @@ The open pixel is served by the Arty site. This implementation does not need Res
 
 - Keep the existing Resend configuration (`RESEND_API_KEY` and `EMAIL_FROM`). `EMAIL_EVENTS` supplies the contact address and reply-to for this feature.
 - Set `ARTY_PUBLIC_URL` to the public HTTPS origin and `ARTY_POST_EVENT_SECRET` to a stable, high-entropy secret of at least 32 characters. Keep the secret across deployments so links continue to work.
-- Set `ARTY_POST_EVENT_MAILING_ADDRESS` to the verified business mailing address. The signup checkboxes appear once this address is configured. Configure the official Instagram and Facebook URL values in `.env.example`.
+- Set `ARTY_POST_EVENT_MAILING_ADDRESS` to the verified business mailing address. The signup checkboxes appear once this address is configured. The official Instagram and Facebook URLs in `.env.example` are optional links for marketing campaigns.
 - Use the existing persistent data disk and run one application instance, as required by the site's file-backed database. Back up `<database filename>.post-event-reviews.json` beside the main database. Retain the current outbox when restoring booking data so prior sends remain recorded.
 - After approval, set `ARTY_POST_EVENT_DELIVERY=live` to permit customer sends. Enable automation separately in the Reviews dashboard. The worker runs in the existing server process and polls once per minute. Past events with an automatic send time before activation can still be queued manually.
 - For administrator-only test delivery, set `ARTY_POST_EVENT_TEST_DELIVERY=enabled` and add approved test inboxes to `ARTY_POST_EVENT_TEST_RECIPIENTS` as a comma-separated list. Test review invitations open the form in preview mode.

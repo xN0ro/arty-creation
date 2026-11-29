@@ -182,7 +182,7 @@
           <label>${t('Événement terminé', 'Past event')}<select name="event" required>${eventOptions(t('Choisir un événement', 'Choose an event'), selectedEvent)}</select></label>
           <button type="submit" class="pea-button pea-secondary">${t('Voir les destinataires', 'Review recipients')}</button>
         </form>
-        <div id="postEventRecipientList"></div>
+        <div id="postEventRecipientList" aria-live="polite"></div>
       </section>
       ${emailEditor.templateEditor(data.templateCopy)}
       <section class="pea-card pea-preview-panel">
@@ -258,12 +258,19 @@
     if (!target) return;
     const result = await api('/events/' + encodeURIComponent(id) + '/recipients');
     if (selectedEvent !== id || !target.isConnected) return;
+    const deliveryOff = data.mode === 'off';
+    const unavailable = deliveryOff ?
+      t('L’envoi est désactivé dans la configuration du site.', 'Sending is disabled in the site configuration.') :
+      result.count ? '' : t('Aucun nouveau courriel à envoyer pour cet événement.', 'There are no new emails to send for this event.');
     target.innerHTML = `<p><strong>${result.count}</strong> ${t('courriel(s) à mettre en file', 'email(s) ready to queue')}</p>
       ${result.rows.length ? `<div class="pea-recipient-list"><ul>${result.rows.map(row => `<li><span>${esc(row.name || row.email)}
         <small>${esc(row.email)} · ${row.locale.toUpperCase()}</small></span><span class="pea-pill">${row.canQueue ?
           t('À envoyer', 'Ready to queue') : deliveryLabel(row.status)}</span></li>`).join('')}</ul></div>` :
-        `<p>${t('Aucun destinataire admissible.', 'No eligible recipients.')}</p>`}
-      ${result.count && data.mode !== 'off' ? `<button type="button" class="pea-button" data-queue="${esc(result.fingerprint)}">${t('Confirmer l’envoi', 'Confirm and queue emails')}</button>` : ''}`;
+        `<p>${t('Aucun destinataire admissible. Seules les personnes admissibles dont la présence est enregistrée figurent dans cette liste.',
+          'No eligible recipients. This list only includes eligible guests with a checked-in ticket.')}</p>`}
+      ${unavailable ? `<p class="pea-callout">${unavailable}</p>` : ''}
+      <button type="button" class="pea-button" data-queue="${esc(result.fingerprint)}" ${unavailable ? 'disabled' : ''}>
+        ${t('Confirmer l’envoi', 'Confirm and queue emails')}</button>`;
   }
 
   async function loadCampaignPreview() {
@@ -284,6 +291,11 @@
     const result = await api('/campaigns/' + id + '/recipients?page=' + page);
     if (id !== selectedCampaign || !target.isConnected || campaignDirty) return;
     const rows = result.recipients;
+    const deliveryOff = data.mode === 'off';
+    const unavailable = deliveryOff ?
+      t('L’envoi est désactivé dans la configuration du site.', 'Sending is disabled in the site configuration.') :
+      result.count ? '' : t('Cette campagne n’a aucun destinataire admissible qui a accepté les courriels promotionnels.',
+        'This campaign has no eligible recipients who opted in to marketing emails.');
     target.innerHTML = `<p><strong>${result.count}</strong> ${t('destinataire(s) admissible(s)', 'eligible recipient(s)')}</p>
       ${rows.rows.length ? `<div class="pea-recipient-list"><ul>${rows.rows.map(row => `<li><span>${esc(row.name || row.email)}
         <small>${esc(row.email)}</small></span><span class="pea-pill">${row.locale.toUpperCase()}</span></li>`).join('')}</ul></div>` : ''}
@@ -291,8 +303,9 @@
         data-campaign-recipients="${rows.page - 1}" ${rows.page <= 1 ? 'disabled' : ''}>${t('Précédent', 'Previous')}</button>
         <span>${rows.page} / ${rows.pages}</span><button class="pea-button pea-secondary" type="button"
         data-campaign-recipients="${rows.page + 1}" ${rows.page >= rows.pages ? 'disabled' : ''}>${t('Suivant', 'Next')}</button></div>` : ''}
-      ${result.count && data.mode !== 'off' ? `<button type="button" class="pea-button" data-campaign-send="${esc(result.fingerprint)}">
-        ${t('Confirmer la campagne', 'Confirm campaign')} · ${result.count}</button>` : ''}`;
+      ${unavailable ? `<p class="pea-callout">${unavailable}</p>` : ''}
+      <button type="button" class="pea-button" data-campaign-send="${esc(result.fingerprint)}" ${unavailable ? 'disabled' : ''}>
+        ${t('Confirmer la campagne', 'Confirm campaign')} · ${result.count}</button>`;
   }
 
   async function handleClick(event) {

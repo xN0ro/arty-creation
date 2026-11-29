@@ -221,10 +221,13 @@ test('unsubscribing suppresses later invites and remains available after the rev
 test('live gates and test allowlist fail closed', async t => {
   const opts = { publicUrl: 'https://example.test', contact: 'events@example.test', storageSafe: true, mailConfigured: true };
   const env = { ARTY_POST_EVENT_DELIVERY: 'live', ARTY_POST_EVENT_SECRET: secret, ARTY_POST_EVENT_MAILING_ADDRESS: 'Test address',
-    ARTY_POST_EVENT_FACEBOOK_URL: 'https://www.facebook.com/testpage', ARTY_POST_EVENT_INSTAGRAM_URL: 'https://www.instagram.com/testpage/',
     ARTY_POST_EVENT_TEST_DELIVERY: 'enabled', ARTY_POST_EVENT_TEST_RECIPIENTS: 'test@example.test' };
   assert.equal(configFromEnv({}, opts).mode, 'off');
   assert.equal(configFromEnv(env, opts).mode, 'live');
+  assert.equal(configFromEnv({ ...env, ARTY_POST_EVENT_SECRET: '' }, opts).mode, 'off');
+  assert.deepEqual(configFromEnv(env, opts).socials, []);
+  assert.deepEqual(configFromEnv({ ...env, ARTY_POST_EVENT_INSTAGRAM_URL: 'https://www.instagram.com/testpage/' }, opts).socials,
+    [{ label: 'Instagram', url: 'https://www.instagram.com/testpage/' }]);
   assert.equal(configFromEnv(env, { ...opts, storageSafe: false }).mode, 'off');
   assert.equal(configFromEnv({ ...env, ARTY_EMAIL_MODE: 'log' }, opts).mode, 'off');
   assert.equal(configFromEnv({ ...env, ARTY_EMAIL_MODE: 'log', ARTY_POST_EVENT_DELIVERY: 'simulate' }, opts).mode, 'simulate');

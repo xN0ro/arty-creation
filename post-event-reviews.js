@@ -75,7 +75,7 @@ function configFromEnv(env, { publicUrl, contact, storageSafe, mailConfigured })
   const testRecipients = new Set(String(env.ARTY_POST_EVENT_TEST_RECIPIENTS || '').split(',').map(emailKey).filter(safeEmail));
   const site = url(publicUrl);
   const realConfigured = Boolean(storageSafe && mailConfigured && address && secret.length >= 32 && site &&
-    site.pathname === '/' && !site.search && !site.hash && socials.length === 2);
+    site.pathname === '/' && !site.search && !site.hash);
   let mode = 'off';
   if (env.ARTY_EMAIL_MODE === 'log' && env.ARTY_POST_EVENT_DELIVERY === 'simulate' && secret.length >= 32) mode = 'simulate';
   if (env.ARTY_EMAIL_MODE !== 'log' && env.ARTY_POST_EVENT_DELIVERY === 'live' && realConfigured) mode = 'live';
