@@ -34,6 +34,7 @@ const TAB_RULES={
  categories:'categories',
  announcement:'settings',commerce:'settings',
  marketing:'marketing',
+ reviews:'__owner',
  access:'__owner'
 };
 const PANEL_RULES={
@@ -42,7 +43,7 @@ const PANEL_RULES={
  adminEventsPanel:'events',adminEventOptionsPanel:'eventOptions',adminCategoriesPanel:'categories',
  adminAnnouncementPanel:'announcement',adminCommercePanel:'commerce',adminMarketingPanel:'marketing',
  adminCrmOverviewPanel:'crmOverview',adminCrmCustomersPanel:'crmCustomers',adminCrmLeadsPanel:'crmLeads',
- adminAccessPanel:'access',adminTutorialsPanel:'tutorials'
+ adminAccessPanel:'access',adminTutorialsPanel:'tutorials',adminReviewsPanel:'reviews'
 };
 function tabRule(tab){return TAB_RULES[tab]??null}
 function canOpenTab(tab){

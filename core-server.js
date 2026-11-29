@@ -1461,13 +1461,14 @@ function emailShell({ title, intro = '', content = '', ctaLabel = '', ctaUrl = '
 </body>
 </html>`;
 }
-function sendTransactionalEmail({ to, subject, html, idempotencyKey, replyTo = 'info' }) {
+function sendTransactionalEmail({ to, subject, html, text, idempotencyKey, replyTo = 'info' }) {
   const replyAddress = emailReplyToAddress(replyTo);
   return sendResendEmail({
     from:emailFromAddress(),
     to:[String(to || '').trim().toLowerCase()],
     subject,
     html,
+    ...(text ? { text } : {}),
     ...(replyAddress ? { reply_to:replyAddress } : {})
   }, idempotencyKey);
 }
@@ -1682,7 +1683,7 @@ function buildTicketEmailHTML(booking, event) {
 }
 function sendResendEmail(payload, idempotencyKey) {
   if (process.env.ARTY_EMAIL_MODE === 'log') return Promise.resolve({ status: 'sent', id: `log-${Date.now()}` });
-  if (!transactionalEmailIsConfigured()) return Promise.resolve({ status: 'not_configured', error: I18n.t('Configuration courriel incomplète') });
+  if (!transactionalEmailIsConfigured()) return Promise.resolve({ status: 'not_configured', retryable:false, deliveryUncertain:false, error: I18n.t('Configuration courriel incomplète') });
   const body = JSON.stringify(payload);
   return new Promise(resolve => {
     const request = https.request({ hostname:'api.resend.com', path:'/emails', method:'POST', headers:{ Authorization:`Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type':'application/json', 'Content-Length':Buffer.byteLength(body), 'Idempotency-Key':idempotencyKey } }, response => {
@@ -1691,8 +1692,16 @@ function sendResendEmail(payload, idempotencyKey) {
       response.on('end', () => {
         let parsed = {}; try { parsed = JSON.parse(data || '{}'); } catch {}
         if (response.statusCode >= 200 && response.statusCode < 300) resolve({ status:'sent', id:parsed.id || '' });
-        else resolve({ status:'failed', error:String(parsed.message || parsed.error || I18n.msg`Erreur courriel ${response.statusCode}`).slice(0,300) });
+        else {
+          const providerStatus = response.statusCode;
+          const retryable = providerStatus >= 500 || [408, 425, 429].includes(providerStatus) || parsed.name === 'concurrent_idempotent_requests';
+          const deliveryUncertain = providerStatus >= 500 || [408, 409, 425].includes(providerStatus);
+          resolve({ status:'failed', providerStatus, retryable, deliveryUncertain,
+            error:String(parsed.message || parsed.error || I18n.msg`Erreur courriel ${providerStatus}`).slice(0,300) });
+        }
       });
+      response.on('error', error => resolve({ status:'failed', error:error.message }));
+      response.on('aborted', () => resolve({ status:'failed', error:'Email provider response interrupted' }));
     });
     request.setTimeout(12000, () => request.destroy(new Error(I18n.t('Délai de livraison dépassé'))));
     request.on('error', error => resolve({ status:'failed', error:String(error.message || I18n.t('Erreur courriel')).slice(0,300) }));
@@ -4339,8 +4348,31 @@ function reserveInventoryForItems(db, items, orderId) {
   return { success: true };
 }
 
+const { createStore: createPostEventStore, createPostEventReviews, configFromEnv: postEventConfig } = require('./post-event-reviews');
+const postEventReviews = createPostEventReviews({
+  store: createPostEventStore(`${DB_PATH}.post-event-reviews.json`),
+  readDb: () => normalizeDB(safeReadJSON(DB_PATH)),
+  bookingBelongsToEvent,
+  config: postEventConfig(process.env, {
+    publicUrl: normalizePublicUrl(), contact: businessEmailAddress('events'),
+    storageSafe: storageHealth.ok, mailConfigured: transactionalEmailIsConfigured()
+  }),
+  deliver: message => sendTransactionalEmail({ ...message, replyTo: 'events' })
+});
+require('./post-event-routes').install({
+  app, service: postEventReviews, fullAdminOnly, previewSite: '',
+  recordOptOut(email) {
+    const db = readDB();
+    crmCore.updateCustomerPreferences(db, email, { marketingConsent: false, marketingConsentSource: 'post-event-unsubscribe' }, email);
+    writeDB(db);
+  }
+});
+
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
-if (require.main === module) app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
+  postEventReviews.start();
+}
 
 // ===== FINAL SERVER-SIDE PACKAGE PRICING OVERRIDE =====
 // Do not trust client totals for custom bundles/events. Recalculate from kit prices and bundle deal rules.
@@ -4604,4 +4636,4 @@ function buildOrderItems(db, rawItems = []) {
   return { items };
 }
 
-module.exports = { app, readDB, writeDB, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };
+module.exports = { app, startPostEventReviews: postEventReviews.start, readDB, writeDB, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };

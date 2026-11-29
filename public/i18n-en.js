@@ -1,5 +1,7 @@
 /* English catalog. French source messages are stable keys. */
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.ARTY_EN=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){return {
+  "Avis sur nos ateliers": "Workshop reviews",
+  "Avis clients": "Reviews",
   "Kits de peinture": "DIY painting kits",
   "et ateliers créatifs": "and art workshops",
   "À la maison ou en atelier à Ottawa et à Gatineau.": "At home or at a workshop in Ottawa or Gatineau.",

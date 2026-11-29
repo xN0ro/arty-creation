@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Kits de peinture et ateliers à Ottawa–Gatineau | Arty!</title>
   <meta name="description" content="Peignez chez vous avec les kits de peinture étape par étape d’Arty ou réservez un atelier guidé à Ottawa ou à Gatineau.">
-  <script src="i18n-en.js?v=20261128-bunny-playback"></script>
+  <script src="i18n-en.js?v=20261129-post-event"></script>
   <script src="i18n-core.js?v=20261118-storefront-1"></script>
-  <script src="i18n-client.js?v=20261118-storefront-1"></script>
+  <script src="i18n-client.js?v=20261129-post-event"></script>
   <link rel="stylesheet" href="styles.css?v=20261128-learning">
   <link rel="stylesheet" href="mobile.css?v=20261118-storefront-1">
   <noscript><style>.fade-up,.stagger-children>*{opacity:1;transform:none}</style></noscript>
@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="learning-centre.css?v=20261128-bunny">
   <link rel="stylesheet" href="mobile-commerce.css?v=20260921-mobile-6" media="screen and (max-width:820px)">
   <link rel="icon" href="logoarty.png">
+  <link rel="stylesheet" href="/post-event-admin.css?v=1">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://js.stripe.com/v3/"></script>
 </head>
@@ -490,6 +491,7 @@
         <button class="admin-tab" onclick="switchAdminTab('orders',this)">Commandes & remboursements</button>
         <button class="admin-tab" onclick="switchAdminTab('support',this)">Service à la clientèle</button>
         <button class="admin-tab" onclick="switchAdminTab('events',this)">Événements et billets</button>
+        <button type="button" class="admin-tab" id="postEventAdminTab" data-admin-tab-key="reviews" onclick="switchAdminTab('reviews',this)" hidden>Avis clients</button>
         <button class="admin-tab" onclick="switchAdminTab('eventOptions',this)">Options d’événements</button>
         <button class="admin-tab" onclick="switchAdminTab('categories',this)">Catégories</button>
         <button type="button" class="admin-tab" data-admin-tab-key="tutorials" onclick="switchAdminTab('tutorials',this)" hidden>Tutoriels</button>
@@ -502,6 +504,7 @@
       <div id="adminOrdersPanel" style="display:none"></div>
       <div id="adminSupportPanel" style="display:none"></div>
       <div id="adminEventsPanel" style="display:none"></div>
+      <div id="adminReviewsPanel" style="display:none"></div>
       <div id="adminEventOptionsPanel" style="display:none"></div>
       <div id="adminCategoriesPanel" style="display:none"></div>
       <div id="adminTutorialsPanel" style="display:none"></div>
@@ -544,7 +547,7 @@
     <div class="footer-grid">
       <div class="footer-brand"><a href="/" data-public-path="/" class="nav-logo"><img src="logoarty.png" alt="Arty!" class="nav-logo-img"><span class="nav-logo-text">Création</span></a><p>Kits de peinture à faire chez soi. Ateliers guidés à Ottawa et à Gatineau.</p></div>
       <div><h4>Boutique</h4><ul><li><a href="/products" data-public-path="/products">Tous les kits</a></li><li><a href="#/studio">Studio de création</a></li><li><a href="#/checkout">Panier / commande</a></li></ul></div>
-      <div><h4>Événements</h4><ul><li><a href="/events" data-public-path="/events">Tous les événements</a></li><li><a href="/events?section=calendar" data-public-path="/events?section=calendar">Calendrier public</a></li><li><a href="#/event-builder">Créer un événement</a></li><li><a href="/events?section=options" data-public-path="/events?section=options">Événements privés et entreprises</a></li></ul></div>
+      <div><h4>Événements</h4><ul><li><a href="/events" data-public-path="/events">Tous les événements</a></li><li><a href="/events?section=calendar" data-public-path="/events?section=calendar">Calendrier public</a></li><li><a href="#/event-builder">Créer un événement</a></li><li><a href="/avis-publics" id="postEventPublicLink">Avis sur nos ateliers</a></li><li><a href="/events?section=options" data-public-path="/events?section=options">Événements privés et entreprises</a></li></ul></div>
       <div><h4>Informations</h4><ul><li><a href="/tutorials" data-public-path="/tutorials">Tutoriels</a></li><li><a href="#/privacy">Confidentialité</a></li><li><a href="#/policies">Politiques d'achat</a></li><li><a href="/contact" data-public-path="/contact">Contact</a></li></ul></div>
     </div>
     <div class="footer-bottom"><span>&copy; 2026 Arty!</span><span><a href="#/privacy">Confidentialité</a> · <a href="#/policies">Politiques</a></span></div>
@@ -599,7 +602,7 @@
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
 <script src="mobile-gestures.js"></script>
 <script src="mobile.js"></script>
-<script src="app.js?v=20261128-learning"></script>
+<script src="app.js?v=20261129-post-event"></script>
 <script src="learning-centre.js?v=20261128-bunny"></script>
 <script src="bunny-tus.js?v=20261128-bunny"></script>
 <script src="tutorial-bunny-admin.js?v=20261128-bunny-playback"></script>
@@ -619,5 +622,6 @@
 <script src="mobile-commerce.js?v=20261118-storefront-2"></script>
 <script src="arty-insights.js?v=20261110-interac-sales-summary"></script>
 <script src="admin-notifications.js?v=20261112-1"></script>
+<script src="/post-event-admin.js?v=1"></script>
 </body>
 </html>

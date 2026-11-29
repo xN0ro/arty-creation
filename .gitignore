@@ -2,3 +2,4 @@ node_modules/
 data/*.bak
 data/*.tmp
 npm-debug.log*
+data/*.post-event-reviews.json

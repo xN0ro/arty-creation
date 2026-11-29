@@ -51,6 +51,7 @@ try {
 if (require.main === module) {
   const port = process.env.PORT || 3000;
   server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
+  server.startPostEventReviews();
 }
 
 module.exports = server;

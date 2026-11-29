@@ -42,6 +42,7 @@ function updateLanguageControls() {
     }
   });
   document.documentElement.lang = language;
+  document.getElementById('postEventPublicLink')?.setAttribute('href', '/avis-publics?lang=' + language);
   document.querySelectorAll('[data-public-path]').forEach(link => {
     link.href = artyLocalizedPath(link.dataset.publicPath, language);
   });

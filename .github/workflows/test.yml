@@ -25,6 +25,8 @@ jobs:
         run: node --test test/traffic-protection.test.js test/image-optimizer.test.js
       - name: Tutorial Centre tests
         run: node --test test/tutorial-centre.test.js test/bunny-tus.test.js
+      - name: Post-event review tests
+        run: node --test test/post-event-reviews.test.js test/post-event-routes.test.js
       - name: Production startup smoke test
         shell: bash
         run: |
