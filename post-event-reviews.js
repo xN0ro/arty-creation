@@ -5,7 +5,8 @@ const crypto = require('node:crypto');
 const { replaceDataFile } = require('./database-write');
 const { eventEndMs } = require('./event-lifecycle');
 const { catalog } = require('./localization');
-const { renderEmail, sampleEvent } = require('./post-event-email');
+const { renderEmail, sampleEvent, templates, normalizeCopy } = require('./post-event-email');
+const { campaignInput } = require('./post-event-campaigns');
 
 const HOUR = 3_600_000;
 const RETRY_WINDOW = 23 * HOUR; // Resend remembers request keys for 24 hours.
@@ -26,10 +27,11 @@ function createStore(filename) {
       if (state.version !== 1 || !state.settings || !state.jobs || !state.reviews || !state.optOut) {
         throw new Error('Invalid post-event data');
       }
+      state.campaigns ??= {};
       return state;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      return { version: 1, settings: { enabled: false, delayHours: 24, enabledAt: 0 }, jobs: {}, reviews: {}, optOut: {} };
+      return { version: 1, settings: { enabled: false, delayHours: 24, enabledAt: 0 }, jobs: {}, reviews: {}, optOut: {}, campaigns: {} };
     }
   }
 
@@ -85,18 +87,19 @@ function configFromEnv(env, { publicUrl, contact, storageSafe, mailConfigured })
 function prefer(db, email, booking) {
   const meta = db.crmCustomers?.[email] || {};
   const user = (db.users || []).find(row => emailKey(row.email) === email);
-  return { meta, user, locale: language(meta.preferredLanguage || user?.locale || booking.locale) };
+  return { meta, user, locale: language(meta.preferredLanguage || user?.locale || booking?.locale) };
 }
 
-function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, deliver, now = Date.now, onError = console.error }) {
+function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, deliver, pace = async () => {}, now = Date.now, onError = console.error }) {
   let processing = false;
   let timer;
 
-  function attendance(db, event, time) {
+  function attendance(db, event, time, onlyEmail = '') {
     const end = eventEndMs(event);
     if (!event || cancelled(event.status) || !Number.isFinite(end) || end > time) return [];
     const orders = new Map((db.orders || []).map(order => [String(order.id), order]));
     return (db.bookings || []).flatMap(booking => {
+      if (onlyEmail && emailKey(booking.email) !== onlyEmail) return [];
       if (!bookingBelongsToEvent(booking, event) || !booking.id || cancelled(booking.status) || cancelled(booking.paymentStatus) || booking.isTest) return [];
       const order = orders.get(String(booking.sourceOrderId || ''));
       if (booking.sourceOrderId && (!order || order.isTest || order.paymentStatus !== 'paid' || cancelled(order.status))) return [];
@@ -123,10 +126,10 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     return time < expires.getTime() ? { basis: 'purchase', at: iso(purchaseAt), source: String(order?.id || booking.id) } : null;
   }
 
-  function eligible(state, db, event, time) {
+  function eligible(state, db, event, time, onlyEmail = '') {
     const rows = new Map();
     const eventKey = String(event.uid || event.id);
-    for (const attendee of attendance(db, event, time)) {
+    for (const attendee of attendance(db, event, time, onlyEmail)) {
       const consent = findConsent(state, db, attendee, time);
       if (!consent) continue;
       const id = hash(JSON.stringify([eventKey, attendee.email])).slice(0, 40);
@@ -161,26 +164,126 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(linkToken(id, purpose))) ? id : null;
   }
 
-  function message(row, { preview = false, test = false, previewSite = config.site } = {}) {
+  function engagementAllowed(state, db, email, time) {
+    const meta = db.crmCustomers?.[email];
+    const consentAt = Date.parse(meta?.emailEngagementConsentAt || '');
+    return meta?.emailEngagementConsent === true && Number.isFinite(consentAt) && consentAt <= time &&
+      consentAt >= (state.optOut[hash(email)] || 0);
+  }
+
+  function message(row, { preview = false, test = false, previewSite = config.site, copy = row.copy } = {}) {
+    const campaign = Boolean(row.campaignId);
     const site = previewSite;
     const path = `${site}/avis?lang=${row.locale}#`;
+    const openUrl = !preview && row.trackEngagement ? site + '/api/event-reviews/open/' + linkToken(row.id, 'email-open') + '.gif' : '';
     const reviewUrl = path + (preview ? 'preview=1' : 'token=' + linkToken(row.id, 'review'));
     const unsubscribeUrl = path + 'unsubscribe=1&' + (preview ? 'preview=1' : 'token=' + linkToken(row.id, 'unsubscribe'));
     return renderEmail({
       locale: row.locale, name: row.name.split(/\s+/)[0], eventTitle: row.locale === 'en' ? row.titleEn : row.title,
       site, contact: config.contact, socials: config.socials,
       address: config.address || (row.locale === 'en' ? 'Business mailing address' : 'Adresse postale de l’entreprise'),
-      reviewUrl, unsubscribeUrl, test
+      reviewUrl, unsubscribeUrl, openUrl, copy, campaign, test
     });
   }
 
-  function preview(locale, site, test = false) {
+  function followUpCopy(state) {
+    return state.templates || templates;
+  }
+
+  function preview(locale, site, test = false, custom) {
+    const copy = custom === undefined ? followUpCopy(store.read())[locale] : normalizeCopy(custom);
+    if (!copy) return null;
     return message({ locale, name: 'Camille', title: sampleEvent.title, titleEn: titleFor(sampleEvent, 'en') },
-      { preview: true, test, previewSite: site });
+      { preview: true, test, previewSite: site, copy });
+  }
+
+  function saveTemplates(input, actor) {
+    const state = store.read();
+    if (input?.revision !== (state.templatesRevision || 0)) return { result: 'changed' };
+    const fr = normalizeCopy(input.copy?.fr), en = normalizeCopy(input.copy?.en);
+    if (!fr || !en) return { result: 'fields' };
+    state.templates = { fr, en };
+    state.templatesRevision = (state.templatesRevision || 0) + 1;
+    state.templatesUpdatedBy = actor;
+    store.write(state);
+    return { result: 'saved' };
   }
 
   function endedEvent(db, id, time) {
     return (db.events || []).find(event => String(event.id) === String(id) && !cancelled(event.status) && eventEndMs(event) <= time);
+  }
+
+  function campaignRecipient(state, db, campaign, time, email, event, attendee, user) {
+    if (!safeEmail(email)) return null;
+    const booking = attendee?.booking || { locale: user?.locale };
+    const consent = attendee?.consent || findConsent(state, db, { email, booking }, time);
+    const locale = attendee?.locale || prefer(db, email, booking).locale;
+    if (consent?.basis !== 'express' || !campaign.copy[locale]) return null;
+    return {
+      id: hash(JSON.stringify(['campaign', campaign.id, email])).slice(0, 40),
+      campaignId: campaign.id, campaignName: campaign.name, eventId: campaign.eventId,
+      title: event ? titleFor(event, 'fr') : '', titleEn: event ? titleFor(event, 'en') : '',
+      email, locale, consent, name: sanitize(attendee?.name || user?.name, 120)
+    };
+  }
+
+  function campaignRecipients(state, db, campaign, time, email = '') {
+    if (campaign.audience === 'event') {
+      const event = endedEvent(db, campaign.eventId, time);
+      if (!event) return [];
+      return [...eligible(state, db, event, time, email).values()].map(attendee =>
+        campaignRecipient(state, db, campaign, time, attendee.email, event, attendee)).filter(Boolean);
+    }
+    const users = new Map((db.users || []).map(user => [emailKey(user.email), user]));
+    return (email ? [email] : Object.keys(db.crmCustomers || {}).filter(key => db.crmCustomers[key]?.marketingConsent === true))
+      .map(key => campaignRecipient(state, db, campaign, time, key, null, null, users.get(key))).filter(Boolean);
+  }
+
+  function campaignById(state, id) {
+    return /^[a-f0-9-]{36}$/.test(String(id)) ? state.campaigns[id] : null;
+  }
+
+  function saveCampaign(id, input, actor) {
+    const state = store.read();
+    const previous = id ? campaignById(state, id) : null;
+    if (id && (!previous || previous.status !== 'draft' || previous.revision !== input?.revision)) return { result: 'changed' };
+    const draft = campaignInput(input);
+    const time = now();
+    if (!draft || (draft.audience === 'event' && !endedEvent(readDb(), draft.eventId, time))) return { result: 'fields' };
+    const campaign = { ...draft, id: previous?.id || crypto.randomUUID(), revision: (previous?.revision || 0) + 1,
+      status: 'draft', changedBy: actor, updatedAt: time };
+    state.campaigns[campaign.id] = campaign;
+    store.write(state);
+    return { result: 'saved', id: campaign.id };
+  }
+
+  function campaignPreview(id, locale, site, test = false) {
+    const campaign = campaignById(store.read(), id);
+    if (!campaign?.copy[locale]) return null;
+    const event = campaign.eventId ? endedEvent(readDb(), campaign.eventId, now()) : null;
+    return message({ campaignId: campaign.id, locale, name: 'Camille',
+      title: event ? titleFor(event, 'fr') : '', titleEn: event ? titleFor(event, 'en') : '' },
+    { preview: true, test, previewSite: site, copy: campaign.copy[locale] });
+  }
+
+  function campaignSelection(id, requestedPage, ticket, method, actor) {
+    const state = store.read(), campaign = campaignById(state, id);
+    if (!campaign || campaign.status !== 'draft') return { result: 'changed' };
+    const db = readDb(), time = now();
+    if (campaign.eventId && !endedEvent(db, campaign.eventId, time)) return { result: 'event' };
+    const rows = campaignRecipients(state, db, campaign, time).sort((a, b) => a.email.localeCompare(b.email));
+    const fingerprint = sign('campaign-recipients', JSON.stringify([campaign.id, campaign.revision,
+      rows.map(row => [row.id, row.locale, row.name, row.consent, row.title, row.titleEn])]));
+    if (method === 'queue') {
+      if (config.mode === 'off') return { result: 'disabled' };
+      if (!rows.length || !ticket || ticket !== fingerprint) return { result: 'changed' };
+      for (const row of rows) queue(state, row, 'campaign', time, time);
+      Object.assign(campaign, { status: 'queued', queuedAt: time, queuedBy: actor, recipientCount: rows.length });
+      store.write(state);
+      return { result: 'queued', count: rows.length };
+    }
+    return { result: 'preview', fingerprint, count: rows.length,
+      recipients: page(rows.map(({ name, email, locale }) => ({ name, email, locale })), requestedPage, 50) };
   }
 
   function manualRecipients(state, db, event, time) {
@@ -236,9 +339,13 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
   }
 
   function refreshJob(state, db, job, time) {
+    if (job.campaignId) {
+      const campaign = campaignById(state, job.campaignId);
+      return campaign && campaignRecipients(state, db, campaign, time, job.email)[0];
+    }
     const event = endedEvent(db, job.eventId, time);
     if (!event) return null;
-    return eligible(state, db, event, time).get(job.id);
+    return eligible(state, db, event, time, job.email).get(job.id);
   }
 
   function retry(id) {
@@ -270,7 +377,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
         const time = now();
         const job = Object.values(state.jobs)
           .filter(row => ['pending', 'sending'].includes(row.status) && row.nextAt <= time &&
-            (row.source === 'manual' || state.settings.enabled))
+            (row.source !== 'auto' || state.settings.enabled))
           .sort((a, b) => a.nextAt - b.nextAt)[0];
         if (!job) break;
         const row = refreshJob(state, readDb(), job, time);
@@ -294,7 +401,16 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
             continue;
           }
         }
-        if (job.firstAttemptAt == null) Object.assign(job, row);
+        if (job.firstAttemptAt == null) {
+          Object.assign(job, row);
+          job.copy = job.campaignId ? state.campaigns[job.campaignId].copy[job.locale] : followUpCopy(state)[job.locale];
+          job.trackEngagement = config.mode === 'live' && engagementAllowed(state, readDb(), job.email, time);
+        }
+        if (job.trackEngagement && !engagementAllowed(state, readDb(), job.email, time) && job.firstAttemptAt != null) {
+          Object.assign(job, { status: 'failed', error: 'delivery_unknown', locked: true });
+          store.write(state);
+          continue;
+        }
         const mail = message(job);
         const requestHash = hash(JSON.stringify(mail));
         if (!canRetry(job, time) || (job.uncertain && job.requestHash !== requestHash)) {
@@ -338,6 +454,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
           saved.status = saved.failures < 3 && result.retryable !== false && canRetry(saved, saved.nextAt) ? 'pending' : 'failed';
         }
         store.write(state);
+        if (saved.campaignId && config.mode === 'live') await pace();
       }
     } catch (error) {
       onError('Arty post-event worker:', error.message);
@@ -366,7 +483,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
   function linkedReview(state, token) {
     const id = checkToken(token, 'review');
     const job = id && state.jobs[id];
-    if (!job || !job.attempts || now() >= (job.sentAt ?? job.firstAttemptAt) + REVIEW_WINDOW) return null;
+    if (!job || job.campaignId || !job.attempts || now() >= (job.sentAt ?? job.firstAttemptAt) + REVIEW_WINDOW) return null;
     if (!state.reviews[id]) {
       const db = readDb(), event = endedEvent(db, job.eventId, now());
       if (!attendance(db, event, now()).some(attendee => attendee.email === job.email) ||
@@ -375,16 +492,34 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     return job;
   }
 
+  function observe(state, job, field) {
+    const time = now();
+    if (!job?.trackEngagement || job[field] || !job.attempts ||
+        time >= (job.sentAt ?? job.firstAttemptAt) + REVIEW_WINDOW ||
+        !engagementAllowed(state, readDb(), job.email, time)) return;
+    job[field] = time;
+    return true;
+  }
+
+  function observeOpen(token) {
+    const id = checkToken(token, 'email-open');
+    if (!id) return;
+    const state = store.read();
+    if (observe(state, state.jobs[id], 'emailOpenedAt')) store.write(state);
+  }
+
   function review(token, input) {
     const state = store.read(), job = linkedReview(state, token);
     if (!job) return { result: 'invalid' };
     const details = { title: job.locale === 'en' ? job.titleEn : job.title, locale: job.locale };
+    if (input === undefined && observe(state, job, 'reviewOpenedAt')) store.write(state);
     if (state.reviews[job.id]) return { result: 'complete', ...details };
     if (input === undefined) return { result: 'open', ...details };
     const { rating, comment, permission } = input;
     if (!Number.isSafeInteger(rating) || rating < 1 || rating > 5 ||
         (comment !== undefined && (typeof comment !== 'string' || comment.length > 1000)) ||
         (permission !== undefined && typeof permission !== 'boolean')) return { result: 'fields' };
+    observe(state, job, 'reviewOpenedAt');
     state.reviews[job.id] = { id: job.id, rating, comment: (comment || '').trim(), permission: permission === true,
       approved: false, submittedAt: now() };
     store.write(state);
@@ -431,14 +566,16 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     const eventTitles = new Map(events.map(event => [event.id, event.title]));
     const needle = sanitize(query.q, 180).toLocaleLowerCase();
     const jobs = Object.values(state.jobs).map(job => ({
-      id: job.id, eventId: job.eventId, title: locale === 'en' ? job.titleEn : job.title, email: job.email, name: job.name,
+      id: job.id, eventId: job.eventId, title: job.campaignName || (locale === 'en' ? job.titleEn : job.title), email: job.email, name: job.name,
+      campaignId: job.campaignId, tracking: job.trackEngagement === true, emailOpenedAt: job.emailOpenedAt, reviewOpenedAt: job.reviewOpenedAt,
+      reviewSubmitted: Boolean(state.reviews[job.id]),
       locale: job.locale, source: job.source, status: job.status, attempts: job.attempts, dueAt: job.dueAt, sentAt: job.sentAt,
       lastAttemptAt: job.lastAttemptAt, simulated: job.simulated === true, canRetry: job.status === 'failed' && !job.locked && canRetry(job, time),
       error: job.error, providerId: job.providerId, attemptHistory: job.attemptHistory
     }));
     const filterEvents = [...events];
     for (const job of jobs) {
-      if (eventTitles.has(job.eventId)) continue;
+      if (!job.eventId || job.campaignId || eventTitles.has(job.eventId)) continue;
       eventTitles.set(job.eventId, job.title);
       filterEvents.push({ id: job.eventId, title: job.title, date: '' });
     }
@@ -453,6 +590,8 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
       (!query.rating || String(row.rating) === query.rating) &&
       (!query.moderation || (row.approved ? 'approved' : row.permission ? 'consented' : 'private') === query.moderation));
     const deliveryRows = jobs.filter(row => eventMatches(row) && matches(row) &&
+      (!query.campaign || row.campaignId === query.campaign) &&
+      (!query.channel || (row.campaignId ? 'campaign' : 'follow-up') === query.channel) &&
       (!query.status || (row.status === 'sending' ? 'pending' : row.status) === query.status));
     const groups = new Map();
     for (const row of reviews) {
@@ -460,7 +599,20 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
       group.push(row);
       groups.set(row.eventId, group);
     }
+    const counts = new Map();
+    for (const job of jobs) {
+      if (!job.campaignId) continue;
+      const count = counts.get(job.campaignId) || { sent: 0, failed: 0, pending: 0, skipped: 0, opened: 0 };
+      const status = job.status === 'sending' ? 'pending' : job.status;
+      count[status]++;
+      if (job.emailOpenedAt) count.opened++;
+      counts.set(job.campaignId, count);
+    }
     return {
+      campaign: campaignById(state, query.draft) || null,
+      campaigns: Object.values(state.campaigns).sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(({ id, name, status, updatedAt, recipientCount }) => ({ id, name, status, updatedAt, recipientCount, counts: counts.get(id) })),
+      templateCopy: followUpCopy(state), templateRevision: state.templatesRevision || 0,
       settings: state.settings, mode: config.mode, testMode: config.testMode, events, filterEvents, summary: summaries(reviews.filter(eventMatches)),
       byEvent: [...groups].map(([id, rows]) => ({ id, title: eventTitles.get(id), ...summaries(rows) })).sort((a, b) => b.count - a.count),
       reviews: page(reviewRows.sort((a, b) => b.submittedAt - a.submittedAt), query.page, 20),
@@ -480,10 +632,13 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
 
   return {
     start, tick, settings, selection, retry, review, unsubscribe, approve, dashboard, publicReviews, preview, config,
-    async sendTest(locale, email) {
+    observeOpen, saveTemplates, saveCampaign, campaignSelection, campaignPreview,
+    async sendTest(locale, email, campaignId) {
       if (config.testMode === 'off' || !config.testRecipients.has(email)) return 'disabled';
+      const mail = campaignId ? campaignPreview(campaignId, locale, config.site, true) : preview(locale, config.site, true);
+      if (!mail) return 'invalid';
       if (config.testMode === 'simulate') return 'simulated';
-      const result = await deliver({ ...preview(locale, config.site, true), to: email, idempotencyKey: `arty-post-event-test/${crypto.randomUUID()}` });
+      const result = await deliver({ ...mail, to: email, idempotencyKey: `arty-post-event-test/${crypto.randomUUID()}` });
       return result.status === 'sent' ? 'sent' : 'failed';
     }
   };

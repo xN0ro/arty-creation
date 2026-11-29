@@ -232,3 +232,85 @@ test('corrupt persisted outbox fails closed', t => {
   writeFileSync(filename, '{"settings":{}}');
   assert.throws(() => store.read(), /Invalid post-event data/);
 });
+
+test('saved bilingual copy is used by automation and stays fixed through uncertain retries', async t => {
+  const { service, build, advance, calls } = setup(t, {
+    time: end - hour,
+    send: (_message, number) => number === 1 ? { status: 'failed', deliveryUncertain: true } : { status: 'sent' }
+  });
+  const initial = service.dashboard({}, 'fr');
+  const copy = structuredClone(initial.templateCopy);
+  copy.fr.subject = 'Invitation {{eventName}} pour {{firstName}}';
+  copy.fr.heading = 'Merci pour votre créativité !';
+  copy.fr.body = 'Bonjour <Camille>';
+
+  assert.equal(service.saveTemplates({ revision: 0, copy }, 'owner').result, 'saved');
+  assert.equal(service.saveTemplates({ revision: 0, copy }, 'owner').result, 'changed');
+  assert.match(build().preview('fr', 'https://example.test').html, /Merci pour votre créativité/);
+  assert.doesNotMatch(build().preview('en', 'https://example.test').html, /Merci pour votre créativité/);
+  service.settings(true, 24, 'owner');
+  advance(25 * hour);
+  await service.tick();
+  assert.match(calls[0].subject, /Invitation Atelier Aquarelle pour Camille/);
+  assert.match(calls[0].html, /Bonjour &lt;Camille&gt;/);
+  assert.doesNotMatch(calls[0].html, /\/open\//);
+  copy.fr.heading = 'Un nouveau titre';
+  assert.equal(build().saveTemplates({ revision: 1, copy }, 'owner').result, 'saved');
+  assert.match(service.preview('fr', 'https://example.test').html, /Un nouveau titre/);
+  advance(6 * 60_000);
+  await build().tick();
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test('targeted campaigns snapshot approved copy, require express consent and recheck eligibility before each send', async t => {
+  const { service, db, calls, build } = setup(t, {
+    db: { bookings: [booking('a', 'camille@example.test'), booking('b', 'other@example.test'), booking('c', 'third@example.test')],
+      crmCustomers: {
+        'camille@example.test': { marketingConsent: true, marketingConsentAt: '2026-10-01T00:00:00Z', preferredLanguage: 'en' },
+        'third@example.test': { marketingConsent: true, marketingConsentAt: '2026-10-01T00:00:00Z', preferredLanguage: 'en' }
+      } }
+  });
+  const copy = { subject: 'A new event after {{eventName}}', heading: 'New dates',
+    greeting: 'Hi {{firstName}}', body: 'Here are our upcoming workshops.', ctaLabel: 'See events', ctaUrl: 'https://example.test/events' };
+  const draft = { name: 'Past workshop audience', audience: 'event', eventId: '17', language: 'en', copy: { en: copy } };
+  assert.equal(service.saveCampaign(null, { ...draft, audience: 'subscribers' }, 'owner').result, 'fields');
+  assert.equal(service.saveCampaign(null, { ...draft, copy: { en: { ...copy, ctaUrl: 'javascript:alert(1)' } } }, 'owner').result, 'fields');
+  const { id } = service.saveCampaign(null, draft, 'owner');
+  const old = service.campaignSelection(id, 1, '', 'preview');
+  assert.deepEqual(old.recipients.rows.map(row => row.email), ['camille@example.test', 'third@example.test']);
+  draft.copy.en.heading = 'New dates and workshops';
+  assert.equal(build().saveCampaign(id, { ...draft, revision: 1 }, 'owner').result, 'saved');
+  assert.equal(service.saveCampaign(id, { ...draft, revision: 1 }, 'owner').result, 'changed');
+  assert.equal(service.campaignSelection(id, 1, old.fingerprint, 'queue', 'owner').result, 'changed');
+  const reviewed = service.campaignSelection(id, 1, '', 'preview');
+  assert.equal(service.campaignSelection(id, 1, reviewed.fingerprint, 'queue', 'owner').count, 2);
+  assert.equal(service.campaignSelection(id, 1, reviewed.fingerprint, 'queue', 'owner').result, 'changed');
+  db.crmCustomers['third@example.test'].marketingConsent = false;
+  await build().tick();
+  assert.deepEqual(calls.map(call => call.to), ['camille@example.test']);
+  assert.match(calls[0].html, /New dates and workshops/);
+  assert.doesNotMatch(calls[0].html, /rating=/);
+  assert.match(calls[0].subject, /Watercolour Workshop/);
+  assert.equal(service.dashboard({ channel: 'campaign' }, 'en').campaigns[0].counts.skipped, 1);
+  assert.equal(service.dashboard({ channel: 'follow-up' }, 'en').deliveries.total, 0);
+});
+
+test('tracking permission controls both signals and can be withdrawn without breaking review links', async t => {
+  const { service, db, calls } = setup(t, { db: {
+    crmCustomers: { 'camille@example.test': { emailEngagementConsent: true, emailEngagementConsentAt: '2026-11-25T10:00:00Z' } }
+  } });
+  manual(service);
+  await service.tick();
+  const reviewToken = tokens(calls[0])[0];
+  const pixelToken = calls[0].html.match(/\/open\/([a-f0-9]{40}\.[A-Za-z0-9_-]{43})\.gif/)[1];
+  service.observeOpen(reviewToken);
+  assert.equal(service.dashboard({}, 'en').deliveries.rows[0].emailOpenedAt, undefined);
+  db.crmCustomers['camille@example.test'].emailEngagementConsent = false;
+  service.observeOpen(pixelToken);
+  assert.equal(service.review(reviewToken).result, 'open');
+  assert.equal(service.review(reviewToken, { rating: 4 }).result, 'saved');
+  const row = service.dashboard({}, 'en').deliveries.rows[0];
+  assert.equal(row.emailOpenedAt, undefined);
+  assert.equal(row.reviewOpenedAt, undefined);
+  assert.equal(row.reviewSubmitted, true);
+});

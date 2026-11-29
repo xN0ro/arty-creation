@@ -49,13 +49,15 @@ test('the production routes use ticket check-in, the Resend transport, owner per
 
   const yesterday = new Date(Date.now() - 30 * 3_600_000).toISOString().slice(0, 10);
   const booked = new Date(Date.now() - 7 * 24 * 3_600_000).toISOString();
-  const users = [{ id: 1, email: 'owner@example.test', role: 'admin' }, { id: 2, email: 'staff@example.test', role: 'staff' }];
+  const users = [{ id: 1, email: 'owner@example.test', role: 'admin' }, { id: 2, email: 'staff@example.test', role: 'staff' },
+    { id: 3, email: 'camille@example.test', role: 'user', locale: 'en' }];
   const sessions = users.map(user => ({
     userId: user.id, email: user.email,
     tokenHash: createHash('sha256').update(user.role).digest('hex'), expiresAt: '2100-01-01T00:00:00Z'
   }));
   app.writeDB({
-    users, sessions, adminAccessGrants: [{ email: 'staff@example.test', permissions: ['events', 'settings'], active: true, emailVerifiedAt: booked }],
+    users, sessions, crmCustomers: { 'subscriber@example.test': { marketingConsent: true, marketingConsentAt: booked, preferredLanguage: 'en' } },
+    adminAccessGrants: [{ email: 'staff@example.test', permissions: ['events', 'settings'], active: true, emailVerifiedAt: booked }],
     events: [{ id: 17, date: yesterday, time: '08:00', duration: '2 hours', title: 'Atelier peinture', translations: { en: { title: 'Painting Workshop' } }, status: 'published' }],
     bookings: [{ id: 'BKG-1', eventId: 17, name: 'Camille Test', email: 'camille@example.test', bookedAt: booked, locale: 'en',
       guests: 1, status: 'confirmée', total: 40, paymentStatus: 'paid', tickets: [{ id: 'TKT-1', code: 'ARTY-17-TEST', status: 'valid' }] }]
@@ -75,6 +77,9 @@ test('the production routes use ticket check-in, the Resend transport, owner per
 
   assert.equal((await request(adminBase)).status, 401);
   assert.equal((await request(adminBase, { token: 'staff' })).status, 403);
+  const preferencePath = '/api/users/marketing-preferences';
+  assert.equal((await request(preferencePath, { token: 'user' })).result.emailEngagementConsent, false);
+  assert.equal((await request(preferencePath, { token: 'user', method: 'PUT', body: { emailEngagementConsent: true } })).result.emailEngagementConsent, true);
   assert.equal((await admin('/events/17/recipients')).result.count, 0);
   assert.equal((await request('/api/admin/tickets/check-in', { token: 'staff', method: 'POST', body: { code: 'ARTY-17-TEST' } })).status, 200);
   const recipients = await admin('/events/17/recipients');
@@ -101,7 +106,20 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.match(landing.headers.get('Cache-Control'), /no-store/);
   assert.equal(landing.headers.get('Referrer-Policy'), 'no-referrer');
   assert.match(landing.result, /Tell us how it went/);
+  const pixel = new URL(sends[0].body.html.match(/https:\/\/workshop\.example\.test\/api\/event-reviews\/open\/[^\s"<]+\.gif/)[0]);
+  assert.equal((await request(pixel.pathname, { method: 'HEAD' })).status, 200);
+  assert.equal((await admin('')).result.deliveries.rows[0].emailOpenedAt, undefined);
+  const image = await request(pixel.pathname);
+  assert.equal(image.headers.get('Content-Type'), 'image/gif');
+  assert.match(image.headers.get('Cache-Control'), /no-store/);
+  const recordedOpen = (await admin('')).result.deliveries.rows[0];
+  assert.ok(recordedOpen.emailOpenedAt);
+  assert.equal(recordedOpen.reviewOpenedAt, undefined);
   assert.equal((await publicApi('link', { token })).result.result, 'open');
+  await request(pixel.pathname);
+  const recordedVisit = (await admin('')).result.deliveries.rows[0];
+  assert.equal(recordedVisit.emailOpenedAt, recordedOpen.emailOpenedAt);
+  assert.ok(recordedVisit.reviewOpenedAt);
   assert.equal((await publicApi('submit', { token, rating: 0 })).status, 400);
   assert.equal((await publicApi('submit', { token, rating: 1, comment: '<script>review comment</script>', permission: true })).status, 201);
   assert.equal((await publicApi('submit', { token, rating: 5 })).status, 409);
@@ -122,6 +140,22 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.match((await admin('/email-preview?lang=fr')).result.html, /Merci d’avoir/);
   assert.match((await admin('/email-preview?lang=en')).result.html, /Thank you for/);
   assert.equal(sends.length, 2);
+  const draft = { name: 'Summer announcement', audience: 'subscribers', language: 'en', copy: { en: {
+    subject: 'New workshops', heading: 'New dates', greeting: '', body: 'The summer calendar is open.',
+    ctaLabel: 'See dates', ctaUrl: 'https://workshop.example.test/events' } } };
+  assert.equal((await request(adminBase + '/campaigns', { token: 'staff', method: 'POST', body: draft })).status, 403);
+  const campaign = await admin('/campaigns', 'POST', draft);
+  assert.equal(campaign.status, 201);
+  const campaignPath = '/campaigns/' + campaign.result.id;
+  const recipientsForCampaign = (await admin(campaignPath + '/recipients')).result;
+  assert.deepEqual(recipientsForCampaign.recipients.rows.map(row => row.email), ['subscriber@example.test']);
+  assert.match((await admin(campaignPath + '/preview?lang=en')).result.html, /New dates/);
+  assert.equal((await admin(campaignPath + '/queue', 'POST', { fingerprint: recipientsForCampaign.fingerprint })).status, 202);
+  assert.equal((await admin(campaignPath + '/queue', 'POST', { fingerprint: recipientsForCampaign.fingerprint })).status, 409);
+  assert.match(sends[2].body.html, /The summer calendar is open/);
+  assert.doesNotMatch(sends[2].body.html, /rating=|\/open\//);
+  assert.deepEqual(sends[2].body.to, ['subscriber@example.test']);
+  assert.equal((await admin('?channel=campaign')).result.deliveries.total, 1);
   for (let i = 0; i < 10; i++) await publicApi('submit', { token, rating: 3 });
   assert.equal((await publicApi('submit', { token, rating: 3 })).status, 429);
 });

@@ -977,7 +977,7 @@ app.get('/api/users/marketing-preferences', auth, (req,res) => {
   const db=readDB(),user=(db.users||[]).find(u=>u.id===req.session.userId);
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
   const key=String(user.email||'').trim().toLowerCase(),meta=(db.crmCustomers&&db.crmCustomers[key])||{};
-  res.json({preferredLanguage:['fr','en'].includes(meta.preferredLanguage)?meta.preferredLanguage:I18n.normalize(user.locale),marketingConsent:meta.marketingConsent===true,marketingConsentAt:meta.marketingConsentAt||''});
+  res.json({preferredLanguage:['fr','en'].includes(meta.preferredLanguage)?meta.preferredLanguage:I18n.normalize(user.locale),marketingConsent:meta.marketingConsent===true,marketingConsentAt:meta.marketingConsentAt||'',emailEngagementConsent:meta.emailEngagementConsent===true});
 });
 app.put('/api/users/marketing-preferences', auth, (req,res) => {
   const db=readDB(),user=(db.users||[]).find(u=>u.id===req.session.userId);
@@ -987,8 +987,12 @@ app.put('/api/users/marketing-preferences', auth, (req,res) => {
   const existing=db.crmCustomers[key]||{},next={...existing,updatedAt:now,updatedBy:key};
   if(['fr','en'].includes(req.body?.preferredLanguage)){next.preferredLanguage=req.body.preferredLanguage;user.locale=req.body.preferredLanguage}
   if(req.body?.marketingConsent!==undefined){next.marketingConsent=req.body.marketingConsent===true;next.marketingConsentAt=now;next.marketingConsentSource='account'}
+  if (typeof req.body?.emailEngagementConsent === 'boolean' && req.body.emailEngagementConsent !== existing.emailEngagementConsent) {
+    next.emailEngagementConsent = req.body.emailEngagementConsent;
+    next.emailEngagementConsentAt = now;
+  }
   db.crmCustomers[key]=next;writeDB(db);
-  res.json({success:true,preferredLanguage:next.preferredLanguage||I18n.normalize(user.locale),marketingConsent:next.marketingConsent===true,marketingConsentAt:next.marketingConsentAt||''});
+  res.json({success:true,preferredLanguage:next.preferredLanguage||I18n.normalize(user.locale),marketingConsent:next.marketingConsent===true,marketingConsentAt:next.marketingConsentAt||'',emailEngagementConsent:next.emailEngagementConsent===true});
 });
 app.put('/api/users/me', auth, async (req, res) => {
   const db = readDB(); const idx = db.users.findIndex(u=>u.id===req.session.userId); if(idx===-1) return res.status(404).json({error:I18n.t('Non trouvé')});
@@ -4357,13 +4361,15 @@ const postEventReviews = createPostEventReviews({
     publicUrl: normalizePublicUrl(), contact: businessEmailAddress('events'),
     storageSafe: storageHealth.ok, mailConfigured: transactionalEmailIsConfigured()
   }),
-  deliver: message => sendTransactionalEmail({ ...message, replyTo: 'events' })
+  deliver: message => sendTransactionalEmail({ ...message, replyTo: 'events' }),
+  pace: () => new Promise(resolve => setTimeout(resolve, 600))
 });
 require('./post-event-routes').install({
   app, service: postEventReviews, fullAdminOnly, previewSite: '',
   recordOptOut(email) {
     const db = readDB();
     crmCore.updateCustomerPreferences(db, email, { marketingConsent: false, marketingConsentSource: 'post-event-unsubscribe' }, email);
+    Object.assign(db.crmCustomers[email], { emailEngagementConsent: false, emailEngagementConsentAt: new Date().toISOString() });
     writeDB(db);
   }
 });

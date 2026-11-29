@@ -2,6 +2,7 @@
 
 const { createRateLimiter } = require('./traffic-protection');
 const { escapeHtml, sampleEvent } = require('./post-event-email');
+const openPixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const { emailKey, language } = require('./post-event-reviews');
 
 function publicPage(locale, title, contents, script = false) {
@@ -12,7 +13,7 @@ function publicPage(locale, title, contents, script = false) {
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="${script ? 'noindex,nofollow' : 'index,follow'}">
   <title>${escapeHtml(title)} · ARTY Création</title>
-  <link rel="icon" href="/logoarty.png"><link rel="stylesheet" href="/post-event-review.css?v=1">
+  <link rel="icon" href="/logoarty.png"><link rel="stylesheet" href="/post-event-review.css?v=2">
   ${script ? '<script src="/post-event-review.js?v=1" defer></script>' : ''}
 </head>
 <body>
@@ -87,6 +88,14 @@ function install({ app, service, fullAdminOnly, recordOptOut, previewSite }) {
   });
 
   app.use('/api/event-reviews', endpoint);
+  app.get('/api/event-reviews/open/:token.gif', (req, res) => {
+    if (req.method === 'GET') {
+      try { service.observeOpen(req.params.token); }
+      catch (error) { console.error('Arty email open:', error.message); }
+    }
+    res.type('gif').send(openPixel);
+  });
+
   app.post('/api/event-reviews/link', publicLimit, (req, res) => {
     const result = service.review(req.body?.token);
     res.status(result.result === 'invalid' ? 404 : 200).json(result);
@@ -117,10 +126,41 @@ function install({ app, service, fullAdminOnly, recordOptOut, previewSite }) {
     // The same-origin frame loads this preview directly from the authenticated admin UI.
     res.json(service.preview(language(req.query.lang), previewSite));
   });
+  const saveCopy = which => (req, res) => {
+    const result = which === 'templates' ? service.saveTemplates(req.body, req.session.email) :
+      service.saveCampaign(req.params.id, req.body, req.session.email);
+    if (result.result === 'changed') return fail(req, res, 409, 'La version a changé. Actualisez la page.', 'The saved version changed. Refresh this page.');
+    if (result.result === 'fields') return fail(req, res, 400, 'Vérifiez les champs, les variables et les adresses HTTPS.', 'Check the fields, personalization variables and HTTPS links.');
+    res.status(which === 'campaign' && !req.params.id ? 201 : 200).json(result);
+  };
+  app.put(base + '/templates', saveCopy('templates'));
+  app.post(base + '/email-preview', (req, res) => {
+    const preview = req.body?.copy && service.preview(language(req.query.lang), previewSite, false, req.body.copy);
+    if (!preview) return fail(req, res, 400, 'Vérifiez le texte avant de prévisualiser.', 'Check the email copy before previewing.');
+    res.json(preview);
+  });
+  app.post(base + '/campaigns', saveCopy('campaign'));
+  app.put(base + '/campaigns/:id', saveCopy('campaign'));
+  app.get(base + '/campaigns/:id/preview', (req, res) => {
+    const preview = service.campaignPreview(req.params.id, language(req.query.lang), previewSite);
+    if (!preview) return fail(req, res, 404, 'Aucun aperçu dans cette langue.', 'No preview is available in this language.');
+    res.json(preview);
+  });
+  const campaignAudience = method => (req, res) => {
+    const result = service.campaignSelection(req.params.id, req.query.page, req.body?.fingerprint, method, req.session.email);
+    if (result.result === 'disabled') return fail(req, res, 503, 'L’envoi est désactivé dans la configuration du site.', 'Delivery is disabled in the site configuration.');
+    if (result.result === 'event') return fail(req, res, 404, 'Cet événement terminé est introuvable.', 'This past event could not be found.');
+    if (result.result === 'changed') return fail(req, res, 409, 'Le brouillon ou la liste a changé. Vérifiez les destinataires à nouveau.', 'The draft or recipient list changed. Review the recipients again.');
+    res.status(method === 'queue' ? 202 : 200).json(result);
+    if (method === 'queue') void service.tick();
+  };
+  app.get(base + '/campaigns/:id/recipients', campaignAudience('preview'));
+  app.post(base + '/campaigns/:id/queue', campaignAudience('queue'));
   app.post(base + '/test', testLimit, async (req, res, next) => {
     try {
-      const result = await service.sendTest(language(req.body?.locale), emailKey(req.body?.email));
+      const result = await service.sendTest(language(req.body?.locale), emailKey(req.body?.email), req.body?.campaignId);
       if (result === 'disabled') return fail(req, res, 403, 'Utilisez une adresse d’essai autorisée dans la configuration.', 'Use an approved test address from the configuration.');
+      if (result === 'invalid') return fail(req, res, 404, 'Aucun aperçu dans cette langue.', 'No preview is available in this language.');
       if (result === 'failed') return fail(req, res, 502, 'Le fournisseur n’a pas accepté le courriel d’essai.', 'The provider did not accept the test email.');
       res.json({ result });
     } catch (error) { next(error); }

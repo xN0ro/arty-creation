@@ -1,5 +1,7 @@
 /* English catalog. French source messages are stable keys. */
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.ARTY_EN=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){return {
+  "Mesure facultative des courriels": "Optional email measurement",
+  "Si vous activez cette option dans vos préférences de communication, Arty enregistre la première ouverture détectée d’un courriel et la première visite détectée de son lien d’avis, s’il en contient un. Vous pouvez désactiver cette option dans votre compte.": "If you turn on this option in your communication preferences, Arty records the first detected open of an email and the first detected visit to its review link, if it has one. You can turn this option off in your account.",
   "Avis sur nos ateliers": "Workshop reviews",
   "Avis clients": "Reviews",
   "Kits de peinture": "DIY painting kits",

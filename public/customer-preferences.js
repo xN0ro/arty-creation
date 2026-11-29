@@ -3,8 +3,10 @@
 'use strict';
 if(window.__ARTY_CUSTOMER_PREFERENCES__)return;window.__ARTY_CUSTOMER_PREFERENCES__=true;
 const en=()=>{try{return I18n.language?.()==='en'}catch{return false}},t=(fr,enText)=>en()?enText:fr;
-let prefs={preferredLanguage:'',marketingConsent:false,marketingConsentAt:''};
+const defaultPrefs={preferredLanguage:'',marketingConsent:false,marketingConsentAt:'',emailEngagementConsent:false};
+let prefs={...defaultPrefs};
 async function load(){
+  prefs={...defaultPrefs};
   if(!currentUser)return;
   try{const r=await artyFetch('/api/users/marketing-preferences',{headers:authH()});if(r.ok)prefs=await r.json()}catch{}
 }
@@ -14,13 +16,14 @@ function render(){
   section.innerHTML=`<div class="account-card-title"><div><h3>${t('Préférences de communication','Communication preferences')}</h3><p>${t('Choisissez votre langue et si vous souhaitez recevoir les nouvelles, événements et offres ARTY.','Choose your language and whether you want to receive ARTY news, events and offers.')}</p></div></div>
     <div class="form-group"><label>${t('Langue préférée','Preferred language')}</label><select id="accountPreferredLanguage"><option value="fr" ${prefs.preferredLanguage==='fr'?'selected':''}>Français</option><option value="en" ${prefs.preferredLanguage==='en'?'selected':''}>English</option></select></div>
     <label class="account-marketing-consent"><input type="checkbox" id="accountMarketingConsent" ${prefs.marketingConsent?'checked':''}><span><strong>${t('Je souhaite recevoir les nouvelles ARTY','I want to receive ARTY news')}</strong><small>${t('Événements à venir, nouveaux kits et offres occasionnelles. Vous pourrez retirer votre consentement en tout temps.','Upcoming events, new kits and occasional offers. You can withdraw your consent at any time.')}</small></span></label>
+    <label class="account-marketing-consent"><input type="checkbox" id="accountEmailEngagementConsent" ${prefs.emailEngagementConsent?'checked':''}><span><strong>${t('Mesurer mes ouvertures de courriels ARTY','Measure my ARTY email opens')}</strong><small>${t('Permet à ARTY de voir si vous ouvrez un courriel ou son lien d’avis. Ce choix est facultatif et modifiable à tout moment.','Allows ARTY to see if you open an email or its review link. This is optional and you can change it at any time.')}</small></span></label>
     ${prefs.marketingConsentAt?`<p class="account-pref-date">${t('Préférence mise à jour','Preference updated')}: ${new Date(prefs.marketingConsentAt).toLocaleDateString(en()?'en-CA':'fr-CA')}</p>`:''}
     <button type="button" class="btn btn-ghost" onclick="saveAccountCommunicationPreferences()">${t('Enregistrer les préférences','Save preferences')}</button>`;
   stack.prepend(section);style();
 }
 window.saveAccountCommunicationPreferences=async()=>{
   try{
-    const body={preferredLanguage:document.getElementById('accountPreferredLanguage')?.value||'fr',marketingConsent:!!document.getElementById('accountMarketingConsent')?.checked};
+    const body={preferredLanguage:document.getElementById('accountPreferredLanguage')?.value||'fr',marketingConsent:!!document.getElementById('accountMarketingConsent')?.checked,emailEngagementConsent:!!document.getElementById('accountEmailEngagementConsent')?.checked};
     const r=await artyFetch('/api/users/marketing-preferences',{method:'PUT',headers:authH(),body:JSON.stringify(body)}),d=await r.json().catch(()=>({}));
     if(!r.ok)return showToast(d.error||t('Impossible de sauvegarder','Could not save'),'error');
     prefs=d;showToast(t('Préférences sauvegardées','Preferences saved'),'success');
