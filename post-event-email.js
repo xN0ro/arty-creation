@@ -8,20 +8,18 @@ const templates = {
     greeting: 'Bonjour {{firstName}},',
     body: 'Quel plaisir de vous retrouver autour d’une table, pinceaux en main. Merci d’avoir partagé ce moment avec nous.',
     reviewHeading: 'Comment s’est passé votre atelier ?', reviewPrompt: 'Choisissez une note pour nous raconter votre expérience.',
-    reviewLink: 'Laisser un commentaire', signOff: 'Au plaisir de peindre à nouveau ensemble.',
-    ctaLabel: 'Découvrir les prochains événements'
+    reviewLink: 'Laisser un commentaire', signOff: 'L’équipe ARTY Création'
   },
   en: {
     subject: 'Thank you for creating with us · {{eventName}}', heading: 'Thank you for creating with us!',
     greeting: 'Hi {{firstName}},',
     body: 'It was a joy to gather around the table, paintbrushes in hand. Thank you for sharing that time with us.',
     reviewHeading: 'How was your workshop?', reviewPrompt: 'Choose a rating to tell us about your experience.',
-    reviewLink: 'Leave a short review', signOff: 'We’d love to paint with you again.',
-    ctaLabel: 'Explore upcoming events'
+    reviewLink: 'Leave a short review', signOff: 'The ARTY Création team'
   }
 };
 const templateFields = { subject: 160, heading: 100, greeting: 120, body: 2500, reviewHeading: 110, reviewPrompt: 180,
-  reviewLink: 70, signOff: 180, ctaLabel: 70 };
+  reviewLink: 70, signOff: 180 };
 const campaignFields = { subject: 160, heading: 100, greeting: 120, body: 4500, ctaLabel: 70, ctaUrl: 500 };
 
 function escapeHtml(value) {
@@ -31,7 +29,7 @@ function escapeHtml(value) {
 
 function normalizeCopy(input, { campaign = false, event = true } = {}) {
   const fields = campaign ? campaignFields : templateFields;
-  const required = campaign ? ['subject', 'heading', 'body'] : ['subject', 'heading', 'body', 'reviewHeading', 'reviewLink', 'ctaLabel'];
+  const required = campaign ? ['subject', 'heading', 'body'] : ['subject', 'heading', 'body', 'reviewHeading', 'reviewLink'];
   const copy = {};
   for (const [field, max] of Object.entries(fields)) {
     const value = input?.[field];
@@ -40,6 +38,7 @@ function normalizeCopy(input, { campaign = false, event = true } = {}) {
     if (required.includes(field) && !value.trim()) return null;
     const remainder = value.replace(event ? /{{(?:firstName|eventName)}}/g : /{{firstName}}/g, '');
     if (remainder.includes('{{') || remainder.includes('}}')) return null;
+    if (!campaign && /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\b)/i.test(remainder)) return null;
     copy[field] = value.trim();
   }
   if (campaign && Boolean(copy.ctaLabel) !== Boolean(copy.ctaUrl)) return null;
@@ -60,26 +59,27 @@ function renderEmail({ locale, name, eventTitle, site, address, contact, socials
     key, value.replace(/{{(firstName|eventName)}}/g, (_, variable) => variable === 'firstName' ? name || (fr ? 'à vous' : 'there') : eventTitle)
   ]));
   const labels = fr ? {
-    event: 'Votre atelier', unsubscribe: 'Se désabonner', privacy: 'Confidentialité',
+    event: 'Votre atelier', unsubscribe: campaign ? 'Se désabonner' : 'Ne plus recevoir d’invitations à donner un avis', privacy: 'Confidentialité',
     footer: campaign ? 'Vous recevez les nouvelles d’ARTY à votre demande.' : 'Vous recevez ce message à la suite de votre participation à un événement.',
     tracking: campaign ? 'Avec votre accord, nous mesurons les ouvertures de ce courriel.' :
       'Avec votre accord, nous mesurons les ouvertures de ce courriel et de son lien d’avis.',
     scale: ['1 étoile sur 5', '2 étoiles sur 5', '3 étoiles sur 5', '4 étoiles sur 5', '5 étoiles sur 5']
   } : {
-    event: 'Your workshop', unsubscribe: 'Unsubscribe', privacy: 'Privacy',
+    event: 'Your workshop', unsubscribe: campaign ? 'Unsubscribe' : 'Stop receiving review invitations', privacy: 'Privacy',
     footer: campaign ? 'You asked to receive ARTY updates.' : 'You’re receiving this message because you attended an event with us.',
     tracking: campaign ? 'With your permission, we measure opens of this email.' :
       'With your permission, we measure opens of this email and its review link.',
     scale: ['1 star out of 5', '2 stars out of 5', '3 stars out of 5', '4 stars out of 5', '5 stars out of 5']
   };
-  const ctaUrl = campaign ? copy.ctaUrl : `${site}/events?lang=${fr ? 'fr' : 'en'}`;
+  const ctaUrl = campaign ? copy.ctaUrl : '';
   const stars = labels.scale.map((label, index) => `
         <td width="46" align="center" bgcolor="#fff0e2" style="border-radius:9px;border:1px solid #f5dbc5;padding:0">
           <a href="${escapeHtml(reviewUrl + '&rating=' + (index + 1))}" aria-label="${label}" title="${label}" style="display:block;width:46px;line-height:46px;mso-line-height-rule:exactly;font:28px/46px Georgia,serif;text-decoration:none;color:#984714">&#9733;</a>
         </td>`).join('<td width="6" style="font-size:0">&nbsp;</td>');
   const body = copy.body.split(/\r?\n\s*\r?\n/).map(paragraph => `
     <p style="margin:0 0 10px;color:#5c4f3d;font-size:15px;line-height:1.65">${escapeHtml(paragraph).replace(/\r?\n/g, '<br>')}</p>`).join('');
-  const socialLinks = socials.map(({ label, url }) => `<a href="${escapeHtml(url)}" style="color:#086778;text-decoration:underline">${escapeHtml(label)}</a>`).join('&nbsp;&nbsp;·&nbsp;&nbsp;');
+  const footerSocials = campaign ? socials : [];
+  const socialLinks = footerSocials.map(({ label, url }) => `<a href="${escapeHtml(url)}" style="color:#086778;text-decoration:underline">${escapeHtml(label)}</a>`).join('&nbsp;&nbsp;·&nbsp;&nbsp;');
   const privacyUrl = `${site}/?lang=${fr ? 'fr' : 'en'}#/privacy`;
   const html = `<!doctype html>
 <html lang="${fr ? 'fr' : 'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -95,10 +95,10 @@ function renderEmail({ locale, name, eventTitle, site, address, contact, socials
 <!--[if mso]><table role="presentation" width="590" align="center" cellspacing="0" cellpadding="0"><tr><td><![endif]-->
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#fdfbf7" style="width:100%;max-width:590px;background:#fdfbf7;border:1px solid #e5d9c9;border-radius:20px;border-collapse:separate;overflow:hidden">
   <tr><td align="center" bgcolor="#fdfbf7" style="padding:16px 18px">
-    <a href="${escapeHtml(site || '/')}" style="color:#2c2418;text-decoration:none;font-weight:bold">
+    ${campaign ? `<a href="${escapeHtml(site || '/')}" style="color:#2c2418;text-decoration:none;font-weight:bold">` : '<span>'}
       <img src="${escapeHtml(site)}/logoarty.png" width="56" alt="ARTY!" style="width:56px;height:auto;vertical-align:middle;border:0">
       <span style="padding-left:6px;font:700 17px Georgia,serif;vertical-align:middle">Création</span>
-    </a></td></tr>
+    ${campaign ? '</a>' : '</span>'}</td></tr>
   <tr><td height="5" bgcolor="#e8863a" style="height:5px;font-size:0;line-height:0">&nbsp;</td></tr>
   <tr><td class="arty-pad" bgcolor="#e8f7f9" align="center" style="padding:34px 42px 33px;background:#e8f7f9">
     <h1 class="arty-title" style="font:normal 45px/1.07 Georgia,serif;letter-spacing:-1px;color:#164e5d;margin:0;overflow-wrap:anywhere">${escapeHtml(copy.heading)}</h1>
@@ -143,7 +143,7 @@ ${openUrl ? `<img src="${escapeHtml(openUrl)}" width="1" height="1" alt="" role=
       `${copy.reviewLink} — ${reviewUrl}`] : []),
     ctaUrl ? `${copy.ctaLabel} — ${ctaUrl}` : '', 'ARTY Création', address, contact,
     ...(openUrl ? [labels.tracking, privacyUrl] : []),
-    ...socials.map(({ label, url }) => `${label} — ${url}`), labels.footer, `${labels.unsubscribe} — ${unsubscribeUrl}`
+    ...footerSocials.map(({ label, url }) => `${label} — ${url}`), labels.footer, `${labels.unsubscribe} — ${unsubscribeUrl}`
   ].filter(Boolean).join('\n');
   return { subject: (test ? (fr ? '[ESSAI] ' : '[TEST] ') : '') + copy.subject.replace(/[\r\n]+/g, ' '), html, text };
 }

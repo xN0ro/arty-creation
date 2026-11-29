@@ -14,14 +14,14 @@
       ctaLabel: [t('Texte du bouton', 'Button label'), 70],
       ctaUrl: [t('Adresse du bouton (HTTPS)', 'Button URL (HTTPS)'), 500]
     });
-    const templateFields = ['subject', 'heading', 'greeting', 'body', 'reviewHeading', 'reviewPrompt', 'reviewLink', 'signOff', 'ctaLabel'];
+    const templateFields = ['subject', 'heading', 'greeting', 'body', 'reviewHeading', 'reviewPrompt', 'reviewLink', 'signOff'];
     const campaignFields = ['subject', 'heading', 'greeting', 'body', 'ctaLabel', 'ctaUrl'];
     const languageNames = { fr: 'Français', en: 'English' };
 
     function copyFields(locale, copy, campaign, disabled = false) {
       const names = campaign ? campaignFields : templateFields;
       const labels = fields();
-      const required = campaign ? ['subject', 'heading', 'body'] : ['subject', 'heading', 'body', 'reviewHeading', 'reviewLink', 'ctaLabel'];
+      const required = campaign ? ['subject', 'heading', 'body'] : ['subject', 'heading', 'body', 'reviewHeading', 'reviewLink'];
       return `<fieldset class="pea-copy-fields" data-copy-locale="${locale}">
         <legend>${languageNames[locale]}</legend>
         ${names.map(key => {
@@ -40,8 +40,8 @@
     function templateEditor(copy) {
       return `<section class="pea-card pea-preview-panel">
         <h3>${t('Texte du courriel automatique', 'Automatic email copy')}</h3>
-        <p class="pea-help">${t('Le texte enregistré sera utilisé pour les prochains envois automatiques et manuels de remerciement.',
-          'Saved copy is used for upcoming automatic and manual thank-you sends.')}</p>
+        <p class="pea-help">${t('Ce texte remercie les participants et les invite à donner un avis. Utilisez une campagne courriel pour les offres et les événements à venir.',
+          'Use this message to thank attendees and request a review. Use an email campaign for offers and upcoming events.')}</p>
         <p class="pea-vars">${t('Variables de personnalisation', 'Personalization variables')} <code>{{firstName}}</code> <code>{{eventName}}</code></p>
         <form id="postEventTemplates" class="pea-editor">
           <div class="pea-editor-grid">${['fr', 'en'].map(locale => copyFields(locale, copy[locale], false)).join('')}</div>

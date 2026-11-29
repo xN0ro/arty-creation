@@ -14,12 +14,12 @@ function publicPage(locale, title, contents, script = false) {
   <meta name="robots" content="${script ? 'noindex,nofollow' : 'index,follow'}">
   <title>${escapeHtml(title)} · ARTY Création</title>
   <link rel="icon" href="/logoarty.png"><link rel="stylesheet" href="/post-event-review.css?v=2">
-  ${script ? '<script src="/post-event-review.js?v=1" defer></script>' : ''}
+  ${script ? '<script src="/post-event-review.js?v=2" defer></script>' : ''}
 </head>
 <body>
   <header class="review-header"><div class="review-wrap">
     <a class="review-brand" href="/?lang=${locale}"><img src="/logoarty.png" width="57" alt="ARTY!"><span>Création</span></a>
-    <a href="/events?lang=${locale}">${en ? 'Upcoming events' : 'Prochains événements'} <span aria-hidden="true">↗</span></a>
+    ${script ? '' : `<a href="/events?lang=${locale}">${en ? 'Upcoming events' : 'Prochains événements'} <span aria-hidden="true">↗</span></a>`}
   </div></header>
   ${contents}
   <footer class="review-footer"><div class="review-wrap">
@@ -108,7 +108,7 @@ function install({ app, service, fullAdminOnly, recordOptOut, previewSite }) {
   app.post('/api/event-reviews/unsubscribe', submitLimit, (req, res) => {
     const recipient = service.unsubscribe(req.body?.token);
     if (!recipient) return res.status(404).json({ result: 'invalid' });
-    recordOptOut(recipient.email);
+    if (recipient.marketing) recordOptOut(recipient.email);
     res.json({ result: 'unsubscribed' });
   });
 

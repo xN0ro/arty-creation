@@ -23,6 +23,7 @@ const { installStorefrontPages, eventPlace } = require('./storefront-pages');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { replaceDataFile } = require('./database-write');
+const marketingOptIn = require('./marketing-opt-in');
 const { ensureState: ensureTutorialState, makeIndex: makeTutorialIndex, suppressLegacyPlayback } = require('./tutorial-catalog');
 const { installTutorialRoutes } = require('./tutorial-routes');
 
@@ -657,6 +658,7 @@ app.get('/api/config', (req, res) => {
     ticketPaymentsConfigured: isTicketPaymentEnabled(),
     emailConfigured: transactionalEmailIsConfigured(),
     ticketEmailConfigured: ticketEmailIsConfigured(),
+    marketingSignup: marketingSignupDisclosure(),
     announcement: db.announcement || DEFAULT_DB.announcement
   });
 });
@@ -729,7 +731,7 @@ function cleanExpiredPasswordResets(db) {
 }
 app.post('/api/users/register', async (req, res) => {
   try {
-    const db = readDB();
+    let db = readDB();
     const name = String(req.body.name || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
@@ -741,12 +743,16 @@ app.post('/api/users/register', async (req, res) => {
     db.users = db.users || [];
     if (db.users.find(u => String(u.email || '').toLowerCase() === email)) return res.status(400).json({ error: I18n.t('Courriel déjà utilisé') });
     const hashed = await bcrypt.hash(password, 10);
+    db = readDB();
+    if (db.users.some(user => String(user.email || '').toLowerCase() === email)) return res.status(400).json({ error: I18n.t('Courriel déjà utilisé') });
     const isAdmin = canPromoteAdmin(db, { email, provider: 'local' });
     const user = { locale:req.locale, id: Date.now(), name, email, password: hashed, role: isAdmin ? 'admin' : 'user', provider: 'local', linkedProviders:['local'], picture: '', phone: '', defaultAddress: normalizeAccountAddress(), createdAt: new Date().toISOString() };
     syncUserAccessRole(db, user);
-    db.users.push(user); writeDB(db);
+    db.users.push(user);
+    const subscribed = marketingOptIn.record(db, email, marketingOptIn.capture(req.body, marketingSignupDisclosure(), 'registration', req.locale, name, user.id));
+    writeDB(db);
     const token = createToken(user);
-    const emailResult = await sendAccountWelcomeEmail(user);
+    const emailResult = await sendAccountWelcomeEmail(user, '', subscribed);
     res.json({ success: true, token, user: publicUserAccount(user), emailStatus:emailResult.status });
   } catch (err) { console.error(err); res.status(500).json({ error: I18n.t('Erreur serveur') }); }
 });
@@ -800,9 +806,12 @@ app.post('/api/users/google', async (req, res) => {
     user.lastLoginAt = new Date().toISOString();
     syncUserAccessRole(db, user);
     if (staffGrant && !staffGrant.acceptedAt) staffGrant.acceptedAt = new Date().toISOString();
-    user.locale = req.locale; writeDB(db);
+    user.locale = req.locale;
+    const subscribed = isNewAccount && marketingOptIn.record(db, user.email,
+      marketingOptIn.capture(req.body, marketingSignupDisclosure(), 'google-registration', req.locale, user.name, user.id));
+    writeDB(db);
     const token = createToken(user);
-    const emailResult = isNewAccount ? await sendAccountWelcomeEmail(user) : await sendLoginAlertEmail(user);
+    const emailResult = isNewAccount ? await sendAccountWelcomeEmail(user, '', subscribed) : await sendLoginAlertEmail(user);
     res.json({ success: true, token, user: publicUserAccount(user), emailStatus:emailResult.status });
   } catch (err) { res.status(401).json({ error: I18n.t('Échec Google: ') + err.message }); }
 });
@@ -1126,6 +1135,9 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
     updatedAt: createdAt
   };
 
+  const evidence = !isTestOrder && marketingOptIn.capture(req.body, marketingSignupDisclosure(), 'checkout', req.locale, customerName, orderId);
+  if (evidence) order.marketingOptIn = evidence;
+
   // Commit the seat reservation synchronously before awaiting Stripe. Otherwise
   // concurrent checkouts can both read the same remaining capacity and oversell.
   if (!db.orders) db.orders = [];
@@ -1190,10 +1202,10 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
     }
   }
 
-  res.json({ success: true, order, payment });
+  res.json({ success: true, order: { ...order, marketingOptIn: undefined }, payment });
 });
 function customerOrderView(order) {
-  const { paymentReference, stripe, inventoryReserved, inventoryRestocked, userId, cancellation, ...safeOrder } = order;
+  const { paymentReference, stripe, inventoryReserved, inventoryRestocked, marketingOptIn, marketingOptInProcessedAt, marketingOptInRecorded, userId, cancellation, ...safeOrder } = order;
   return {
     ...safeOrder,
     cancellation:cancellation?{reason:cancellation.reason,at:cancellation.at}:undefined,
@@ -1342,12 +1354,16 @@ app.post('/api/stripe/confirm-order', optionalAuth, async (req, res) => {
     const orderId = String(req.body.orderId || '').trim();
     const paymentIntentId = String(req.body.paymentIntentId || '').trim();
     if (!orderId || !paymentIntentId) return res.status(400).json({ error: I18n.t('Commande ou paiement manquant') });
-    const db = readDB();
+    let db = readDB();
     const order = (db.orders || []).find(o => String(o.id) === orderId);
     if (!order) return res.status(404).json({ error: I18n.t('Commande non trouvée') });
     if (String(order.paymentReference || '') !== paymentIntentId) return res.status(400).json({ error: I18n.t('Paiement non associé à cette commande') });
 
     const pi = await retrieveStripePaymentIntent(paymentIntentId);
+    db = readDB();
+    if (!(db.orders || []).some(item => String(item.id) === orderId && String(item.paymentReference) === paymentIntentId)) {
+      return res.status(409).json({ error: I18n.t('Paiement non associé à cette commande') });
+    }
     const syncedOrder = syncOrderFromStripePaymentIntent(db, pi, 'client-confirm');
     if (syncedOrder?.paymentStatus === 'paid') ensurePaidOrderBookings(db, syncedOrder);
     if (syncedOrder?.paymentStatus === 'cancelled') { releaseEventSeatsForOrder(db, syncedOrder); cancelOrderTicketBookings(db, syncedOrder); }
@@ -1355,7 +1371,7 @@ app.post('/api/stripe/confirm-order', optionalAuth, async (req, res) => {
     const delivery = syncedOrder?.paymentStatus === 'paid' ? await deliverPaidOrderCommunications(syncedOrder.id, 'stripe-confirmation') : { status:'not_paid', tickets:[] };
     const latestDB = readDB();
     const updated = (latestDB.orders || []).find(o => String(o.id) === orderId) || order;
-    res.json({ success: true, order: updated, stripeStatus: pi.status, emailStatus:delivery.status, tickets:delivery.tickets });
+    res.json({ success: true, order: { ...updated, marketingOptIn: undefined, marketingOptInProcessedAt: undefined, marketingOptInRecorded: undefined }, stripeStatus: pi.status, emailStatus:delivery.status, tickets:delivery.tickets });
   } catch (err) {
     console.error('Stripe confirm-order error:', err);
     res.status(500).json({ error: I18n.t('Impossible de confirmer le paiement: ') + err.message });
@@ -1390,6 +1406,9 @@ function businessEmailAddress(channel = 'info') {
 function emailReplyToAddress(channel = 'info') {
   if (validEmail(channel)) return String(channel).trim().toLowerCase();
   return businessEmailAddress(channel);
+}
+function marketingSignupDisclosure() {
+  return marketingOptIn.disclosure(process.env.ARTY_POST_EVENT_MAILING_ADDRESS, businessEmailAddress('info'));
 }
 function transactionalEmailIsConfigured() { return Boolean(process.env.RESEND_API_KEY && emailFromAddress() && normalizePublicUrl()); }
 function ticketEmailIsConfigured() { return transactionalEmailIsConfigured(); }
@@ -1495,7 +1514,10 @@ function sendStaffAccessInviteEmail(grant, token) {
     })
   });
 }
-function sendAccountWelcomeEmail(user, keySuffix = '') {
+function marketingOptInAcknowledgment() {
+  return I18n.html`<p>Votre inscription aux courriels d’Arty Création est confirmée. Vous pouvez vous désabonner à tout moment.</p>`;
+}
+function sendAccountWelcomeEmail(user, keySuffix = '', subscribed = false) {
   return withLocale(user.locale, () => {
 
   const profileUrl = `${normalizePublicUrl()}/?lang=${I18n.language()}#/profile`;
@@ -1508,7 +1530,7 @@ function sendAccountWelcomeEmail(user, keySuffix = '') {
       title:I18n.t('Bienvenue chez ARTY'),
       intro:I18n.t('Votre compte a été créé avec succès.'),
       preheader:I18n.t('Votre compte ARTY est prêt.'),
-      content:I18n.html`<p>Bonjour ${escapeEmailHTML(user.name)},</p><p>Vous pouvez maintenant consulter vos commandes, retrouver vos billets et contacter notre équipe depuis votre espace client.</p>`,
+      content:I18n.html`<p>Bonjour ${escapeEmailHTML(user.name)},</p><p>Vous pouvez maintenant consulter vos commandes, retrouver vos billets et contacter notre équipe depuis votre espace client.</p>${subscribed ? marketingOptInAcknowledgment() : ''}`,
       ctaLabel:I18n.t('Accéder à mon compte'),
       ctaUrl:profileUrl,
       footer:I18n.t('Si vous n’avez pas créé ce compte, répondez à ce courriel pour nous prévenir.')
@@ -1779,6 +1801,7 @@ function cancelOrderTicketBookings(db, order) {
 }
 function ensurePaidOrderBookings(db, order) {
   if (!order || order.paymentStatus !== 'paid') return [];
+  marketingOptIn.completeOrder(db, order);
   db.bookings = db.bookings || [];
   const bookingIds = new Set((order.ticketBookingIds || []).map(String));
   for (const existing of db.bookings.filter(item => String(item.sourceOrderId || '') === String(order.id))) bookingIds.add(String(existing.id));
@@ -1865,7 +1888,7 @@ function buildOrderConfirmationEmailHTML(order) {
     title:I18n.t('Commande confirmée'),
     intro:I18n.msg`Votre paiement pour la commande ${order.id} a été confirmé.`,
     preheader:I18n.msg`Confirmation de la commande ${order.id}`,
-    content:I18n.html`<p>Bonjour ${escapeEmailHTML(order.customer?.name || I18n.t('Client ARTY'))},</p>${emailPanel(I18n.html`<span style="color:#7a6e62;font-size:12px;text-transform:uppercase;letter-spacing:1px">Numéro de commande</span><br><strong style="color:#332b22;font-size:18px">${escapeEmailHTML(order.id)}</strong>`,'orange')}<div style="margin:20px 0">${orderEmailItemsHTML(order)}</div>${emailAmountSummary(I18n.t('Total payé'),`${I18n.currency(money(order.total).toFixed(2))} CAD`)}${addressBlock}<p>${hasShipping?I18n.t('Nous vous écrirons dès que votre commande sera expédiée.'):I18n.t('Votre billet est envoyé dans un courriel séparé et reste aussi disponible dans votre compte.')}</p>`,
+    content:I18n.html`<p>Bonjour ${escapeEmailHTML(order.customer?.name || I18n.t('Client ARTY'))},</p>${emailPanel(I18n.html`<span style="color:#7a6e62;font-size:12px;text-transform:uppercase;letter-spacing:1px">Numéro de commande</span><br><strong style="color:#332b22;font-size:18px">${escapeEmailHTML(order.id)}</strong>`,'orange')}<div style="margin:20px 0">${orderEmailItemsHTML(order)}</div>${emailAmountSummary(I18n.t('Total payé'),`${I18n.currency(money(order.total).toFixed(2))} CAD`)}${addressBlock}<p>${hasShipping?I18n.t('Nous vous écrirons dès que votre commande sera expédiée.'):I18n.t('Votre billet est envoyé dans un courriel séparé et reste aussi disponible dans votre compte.')}</p>${order.marketingOptInRecorded ? marketingOptInAcknowledgment() : ''}`,
     ctaLabel:order.userId ? I18n.t('Voir mes commandes') : I18n.t('Visiter ARTY'),
     ctaUrl:order.userId ? `${normalizePublicUrl()}/?lang=${I18n.language()}#/profile` : normalizePublicUrl(),
     footer:I18n.msg`Conservez ce courriel comme confirmation de la commande ${order.id}.`
@@ -4369,7 +4392,6 @@ require('./post-event-routes').install({
   recordOptOut(email) {
     const db = readDB();
     crmCore.updateCustomerPreferences(db, email, { marketingConsent: false, marketingConsentSource: 'post-event-unsubscribe' }, email);
-    Object.assign(db.crmCustomers[email], { emailEngagementConsent: false, emailEngagementConsentAt: new Date().toISOString() });
     writeDB(db);
   }
 });

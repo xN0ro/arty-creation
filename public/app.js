@@ -1,4 +1,5 @@
 /* Arty! — Application v3 */
+let marketingSignup=null;
 let currentUser=null,authToken=null,allKits=[],allEvents=[],allCategories=[],allBundles=[],cart=[],currentFilter='all',googleClientId='',adminEvents=[],adminBookings=[],eventRequests=[],adminOrders=[];
 let paymentProvider='not_connected',stripeMode='test',stripePublishableKey='',stripeConfigured=false,ticketPaymentsConfigured=false,stripeInstance=null,stripeElements=null,currentStripeOrder=null,currentStripePayment=null;
 let ticketSeatHoldTimer=null,stripePaymentInProgress=false;
@@ -19,7 +20,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   authToken=localStorage.getItem('arty_token');
   const u=localStorage.getItem('arty_user'); if(u) currentUser=JSON.parse(u);
   const c=localStorage.getItem('arty_cart'); if(c) cart=JSON.parse(c);
-  try{const r=await artyFetch('/api/config');const cfg=await r.json();googleClientId=cfg.googleClientId||'';paymentProvider=cfg.paymentProvider||'not_connected';stripeMode=cfg.stripeMode||'test';stripePublishableKey=cfg.stripePublishableKey||'';stripeConfigured=!!cfg.stripeConfigured;ticketPaymentsConfigured=!!cfg.ticketPaymentsConfigured;transactionalEmailConfigured=!!cfg.emailConfigured;ticketEmailConfigured=!!cfg.ticketEmailConfigured;siteAnnouncement=cfg.announcement||siteAnnouncement}catch{}
+  try{const r=await artyFetch('/api/config');const cfg=await r.json();googleClientId=cfg.googleClientId||'';paymentProvider=cfg.paymentProvider||'not_connected';stripeMode=cfg.stripeMode||'test';stripePublishableKey=cfg.stripePublishableKey||'';stripeConfigured=!!cfg.stripeConfigured;ticketPaymentsConfigured=!!cfg.ticketPaymentsConfigured;transactionalEmailConfigured=!!cfg.emailConfigured;ticketEmailConfigured=!!cfg.ticketEmailConfigured;siteAnnouncement=cfg.announcement||siteAnnouncement;marketingSignup=cfg.marketingSignup||null}catch{}
   if(authToken&&currentUser){try{const r=await artyFetch('/api/users/me',{headers:authH()});if(!r.ok)throw 0;currentUser=await r.json();localStorage.setItem('arty_user',JSON.stringify(currentUser))}catch{logout(1)}}
   await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles(),loadBundleDealRules()]);
   localizeCart();initNavbar();updateAuthUI();updateCartUI();renderSiteAnnouncement();initGoogleSignIn();initAuthValidation();
@@ -785,6 +786,22 @@ function renderCartItems(){
 function checkout(){goToCheckout()}
 function refreshCheckoutIfOpen(){if((window.location.hash||'')==='#/checkout')renderCheckoutPage()}
 function validateEmail(email){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email||'').trim())}
+function marketingOptInMarkup(id){
+  if (!marketingSignup) return '';
+  return `<div class="marketing-opt-in">
+    <label for="${id}"><input type="checkbox" id="${id}" aria-describedby="${id}Details">
+      <span>${I18n.t('Je souhaite recevoir les courriels d’Arty Création sur les ateliers, les nouveautés et les offres.')} </span></label>
+    <small id="${id}Details">${I18n.t('Facultatif. Vous pouvez vous désabonner en tout temps.')}<br>
+      ARTY Création · ${safeText(marketingSignup.address)} · <a href="mailto:${safeAttr(marketingSignup.contact)}">${safeText(marketingSignup.contact)}</a></small>
+  </div>`;
+}
+function selectedMarketingOptIn(id){
+  return marketingSignup && document.getElementById(id)?.checked ? { marketingConsent:true, marketingConsentVersion:marketingSignup.version } : {};
+}
+function clearMarketingOptIn(id){
+  const checkbox=document.getElementById(id);
+  if(checkbox && !checkbox.disabled) checkbox.checked=false;
+}
 function renderCheckoutPage(){
   const c=document.getElementById('checkoutPageContent');
   if(!c)return;
@@ -811,6 +828,7 @@ function renderCheckoutPage(){
         ${userBox}
         <div class="form-row"><div class="form-group"><label>Nom complet</label><input type="text" id="coName" value="${safeAttr(checkoutName)}" placeholder="Votre nom"></div><div class="form-group"><label>Courriel *</label><input type="email" id="coEmail" value="${safeAttr(checkoutEmail)}" placeholder="nom@exemple.com"></div></div>
         <div class="form-group"><label>Téléphone</label><input type="text" id="coPhone" value="${safeAttr(checkoutPhone)}" placeholder="Optionnel"></div>
+        ${marketingOptInMarkup('coMarketingOptIn')}
         ${shippingStep}
         <div class="checkout-step-title"><span>3</span><div><h3>Paiement sécurisé</h3><p>${paymentUnavailable?I18n.t('Le paiement et sa confirmation automatique doivent être configurés avant la vente de billets.'):stripeConfigured?I18n.t('Paiement intégré avec Stripe. ARTY ne reçoit jamais le numéro complet de la carte.'):I18n.t('Le paiement en ligne n’est pas encore connecté.')}</p></div></div>
         <div class="payment-provider-box ${stripeConfigured&&!paymentUnavailable?'stripe-ready':''} ${paymentUnavailable?'payment-required':''}"><strong>${paymentUnavailable?I18n.t('Paiement des billets indisponible'):stripeConfigured?I18n.t('Paiement sécurisé par Stripe'):I18n.t('Paiement en ligne indisponible')}</strong><p>${paymentUnavailable?I18n.t('La commande ne peut pas être passée et aucun billet ne sera créé tant que la confirmation sécurisée du paiement n’est pas active.'):stripeConfigured?I18n.t('Cliquez sur Continuer au paiement pour afficher le formulaire sécurisé.'):I18n.t('La commande sera enregistrée en attente de paiement.')}</p></div>
@@ -830,6 +848,7 @@ function renderCheckoutPage(){
         <div class="checkout-note-small">${hasEventTickets?(needsShipping?I18n.t('Les accès seront envoyés après paiement. Les produits physiques seront livrés à l’adresse indiquée.'):I18n.t('Un seul billet par événement indiquera le nombre total de personnes admises.')):I18n.t('Les taxes et frais de livraison applicables sont confirmés au paiement.')}</div>
       </aside>
     </div>`;
+  document.getElementById('coEmail')?.addEventListener('input',()=>clearMarketingOptIn('coMarketingOptIn'));
 }
 async function placeOrder(){
   if(!cart.length)return showToast(I18n.t('Panier vide'),'error');
@@ -848,13 +867,15 @@ async function placeOrder(){
   if(needsShipping&&!address)return showToast(I18n.t('Entrez l’adresse de livraison'),'error');
   if(hasEventTickets&&!ticketPaymentsConfigured)return showToast(I18n.t('Le paiement sécurisé doit être entièrement configuré avant de vendre des billets'),'error');
   if(!document.getElementById('coPolicyAccept')?.checked)return showToast(I18n.t('Veuillez accepter les politiques avant de continuer'),'error');
-  const payload={items:cart,total:getTotal(),customer:{name,email,phone},address:{line1:address,city,province,postal,country,notes},checkoutMode:currentUser?'account':'guest'};
+  const payload={items:cart,total:getTotal(),customer:{name,email,phone},address:{line1:address,city,province,postal,country,notes},checkoutMode:currentUser?'account':'guest',...selectedMarketingOptIn('coMarketingOptIn')};
+  const marketingCheckbox=document.getElementById('coMarketingOptIn');
+  if(marketingCheckbox)marketingCheckbox.disabled=true;
   const btn=document.getElementById('placeOrderBtn');
   if(btn){btn.disabled=true;btn.textContent=I18n.t('Préparation du paiement...')}
   try{
     const r=await artyFetch('/api/orders',{method:'POST',headers:authH(),body:JSON.stringify(payload)});
     const d=await r.json();
-    if(!r.ok){if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')};return showToast(d.error||I18n.t('Erreur'),'error')}
+    if(!r.ok){if(marketingCheckbox)marketingCheckbox.disabled=false;if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')};return showToast(d.error||I18n.t('Erreur'),'error')}
     if(d.payment?.provider==='stripe' && d.payment?.clientSecret){
       await mountStripePayment(d.order,d.payment);
       if(btn)btn.style.display='none';
@@ -866,6 +887,7 @@ async function placeOrder(){
   }catch(err){
     console.error(err);
     showToast(I18n.t('Erreur lors de la commande'),'error');
+    if(marketingCheckbox)marketingCheckbox.disabled=false;
     if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')}
   }
 }
@@ -992,12 +1014,15 @@ function openModal(t,tab){
   if(t==='auth')switchAuthTab(['register','forgot','reset'].includes(tab)?tab:'login');
   if(t==='auth')setTimeout(()=>initGoogleSignIn(),120);
 }
-function closeModal(t){document.getElementById(t+'Modal').classList.remove('active');document.body.style.overflow=''}
+function closeModal(t){document.getElementById(t+'Modal').classList.remove('active');document.body.style.overflow='';if(t==='auth')clearMarketingOptIn('regMarketingOptIn')}
 function switchAuthTab(t){
   const active=['login','register','forgot','reset'].includes(t)?t:'login';
   document.getElementById('tabLogin')?.classList.toggle('active',active==='login');
   document.getElementById('tabRegister')?.classList.toggle('active',active==='register');
   const tabs=document.querySelector('#authModal .modal-tabs');if(tabs)tabs.style.display=['login','register'].includes(active)?'flex':'none';
+  const googleOptions=document.getElementById('authGoogleOptions');
+  const googleSlot=document.getElementById(active==='register'?'registerGoogleSlot':'loginGoogleSlot');
+  if(googleOptions && googleSlot && googleOptions.parentElement!==googleSlot) googleSlot.append(googleOptions);
   const google=document.getElementById('googleBtnWrap'),divider=document.querySelector('#authModal .divider');
   if(google)google.style.display=['login','register'].includes(active)?'block':'none';
   if(divider)divider.style.display=['login','register'].includes(active)?'flex':'none';
@@ -1005,14 +1030,22 @@ function switchAuthTab(t){
   const copy={login:[I18n.t('Bienvenue'),I18n.t('Connectez-vous à votre compte.')],register:[I18n.t('Créer un compte'),I18n.t('Inscription rapide et sécurisée.')],forgot:[I18n.t('Mot de passe oublié'),I18n.t('Recevez un lien sécurisé par courriel.')],reset:[I18n.t('Nouveau mot de passe'),I18n.t('Choisissez votre nouveau mot de passe.')]}[active];
   document.getElementById('authModalTitle').textContent=copy[0];
   document.getElementById('authModalSub').textContent=copy[1];
-  if(active==='register')updatePasswordMatchUI();
+  if(active==='register'){
+    const slot=document.getElementById('registerMarketingSlot');
+    if(slot){
+      const checked=slot.querySelector('input')?.checked===true;
+      slot.innerHTML=marketingOptInMarkup('regMarketingOptIn');
+      if(checked && slot.firstElementChild) slot.querySelector('input').checked=true;
+    }
+    updatePasswordMatchUI();
+  } else clearMarketingOptIn('regMarketingOptIn');
 }
 async function doLogin(){
   const e=document.getElementById('loginEmail').value.trim().toLowerCase(),p=document.getElementById('loginPassword').value;
   if(!e||!p)return showToast(I18n.t('Remplissez tous les champs'),'error');
   try{const r=await artyFetch('/api/users/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e,password:p})});const d=await r.json();if(!r.ok)return showToast(d.error||I18n.t('Connexion impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(I18n.msg`Bienvenue, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Erreur de connexion'),'error')}
 }
-function initAuthValidation(){['regPassword','regPasswordConfirm'].forEach(id=>document.getElementById(id)?.addEventListener('input',updatePasswordMatchUI))}
+function initAuthValidation(){['regPassword','regPasswordConfirm'].forEach(id=>document.getElementById(id)?.addEventListener('input',updatePasswordMatchUI));document.getElementById('regEmail')?.addEventListener('input',()=>clearMarketingOptIn('regMarketingOptIn'))}
 function togglePasswordField(id,btn){const input=document.getElementById(id);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';if(btn)btn.textContent=show?I18n.t('Cacher'):I18n.t('Voir')}
 function updatePasswordMatchUI(){
   const p=document.getElementById('regPassword')?.value||'';
@@ -1032,7 +1065,7 @@ async function doRegister(){
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))return showToast(I18n.t('Entrez un courriel valide'),'error');
   if(p.length<6)return showToast(I18n.t('Mot de passe: 6 caractères minimum'),'error');
   if(p!==pc){updatePasswordMatchUI();return showToast(I18n.t('Les mots de passe ne correspondent pas'),'error')}
-  try{const r=await artyFetch('/api/users/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,email:e,password:p,confirmPassword:pc})});const d=await r.json();if(!r.ok)return showToast(d.error||I18n.t('Inscription impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(d.emailStatus==='sent'?I18n.t('Compte créé. Un courriel de bienvenue vous a été envoyé.'):I18n.msg`Bienvenue chez ARTY, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Erreur'),'error')}
+  try{const r=await artyFetch('/api/users/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:n,email:e,password:p,confirmPassword:pc,...selectedMarketingOptIn('regMarketingOptIn')})});const d=await r.json();if(!r.ok)return showToast(d.error||I18n.t('Inscription impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(d.emailStatus==='sent'?I18n.t('Compte créé. Un courriel de bienvenue vous a été envoyé.'):I18n.msg`Bienvenue chez ARTY, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Erreur'),'error')}
 }
 async function requestPasswordReset(){
   const email=document.getElementById('forgotEmail')?.value.trim().toLowerCase(),button=document.getElementById('forgotPasswordButton');
@@ -1072,7 +1105,7 @@ function initGoogleSignIn(retry=0){
     w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" onclick="showToast('Google non disponible pour ce domaine. Vérifiez Authorized JavaScript origins.','error')">${googleIcon()}Google non disponible</button>`;
   }
 }
-async function handleGoogle(r){try{const res=await artyFetch('/api/users/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.credential})});const d=await res.json();if(!res.ok)return showToast(d.error||I18n.t('Connexion Google impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(I18n.msg`Bienvenue, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Échec Google'),'error')}}
+async function handleGoogle(r){try{const res=await artyFetch('/api/users/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.credential,...(document.getElementById('tabRegister')?.classList.contains('active') ? selectedMarketingOptIn('regMarketingOptIn') : {})})});const d=await res.json();if(!res.ok)return showToast(d.error||I18n.t('Connexion Google impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(I18n.msg`Bienvenue, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Échec Google'),'error')}}
 
 // ===== BOOKING =====
 function openBooking(eventId){

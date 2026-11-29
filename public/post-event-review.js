@@ -6,11 +6,12 @@
   const options = new URLSearchParams(location.hash.slice(1));
   const token = options.get('token');
   const preview = !token && options.get('preview') === '1';
-  const optOut = options.get('unsubscribe') === '1';
+  const unsubscribe = options.get('unsubscribe');
+  const reviewOptOut = unsubscribe === 'review';
+  const optOut = reviewOptOut || unsubscribe === '1';
   const en = document.documentElement.lang === 'en';
   const lang = en ? 'en' : 'fr';
   const pick = (fr, english) => en ? english : fr;
-  const eventLink = `/events?lang=${lang}`;
   const status = {
     invalid: pick('Ce lien est invalide ou a expiré.', 'This link is invalid or has expired.'),
     generic: pick('Un problème est survenu. Réessayez dans un instant.', 'Something went wrong. Try again in a moment.'),
@@ -30,8 +31,7 @@
     panel.classList.add('review-notice');
     panel.innerHTML = `
       <span class="review-seal" aria-hidden="true">${success ? '✓' : '✦'}</span>
-      <h2 tabindex="-1"></h2><p></p>
-      <a class="review-button" href="${eventLink}">${pick('Voir les prochains événements', 'See upcoming events')} <span aria-hidden="true">→</span></a>`;
+      <h2 tabindex="-1"></h2><p></p>`;
     panel.querySelector('h2').textContent = title;
     panel.querySelector('p').textContent = message;
     panel.querySelector('h2').focus({ preventScroll: true });
@@ -110,8 +110,9 @@
     eventName.hidden = true;
     panel.innerHTML = `
       <h2>${pick('Se désabonner', 'Unsubscribe')}</h2>
-      <p>${pick('Vous pouvez cesser de recevoir les courriels promotionnels d’Arty Création.',
-      'You can stop receiving promotional emails from Arty Création.')}</p>
+      <p>${reviewOptOut ? pick('Vous pouvez cesser de recevoir les invitations à donner un avis après vos événements.',
+        'You can stop receiving invitations to review your events.') : pick('Vous pouvez cesser de recevoir les courriels promotionnels d’Arty Création.',
+        'You can stop receiving promotional emails from Arty Création.')}</p>
       <p class="review-error" role="alert" hidden></p>
       <button class="review-button" type="button">${pick('Confirmer le désabonnement', 'Confirm unsubscribe')}</button>`;
     const button = panel.querySelector('button');

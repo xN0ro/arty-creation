@@ -279,6 +279,11 @@ body.has-site-announcement .page.active{margin-top:44px}
 .google-btn:hover{background:var(--bg2);border-color:var(--text-faint)}
 .google-btn svg{width:20px;height:20px}
 .auth-submit-button{width:100%;justify-content:center}
+.marketing-opt-in{margin:0 0 17px;padding:13px 14px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--teal-pale);color:var(--text-md);font-size:.86rem;line-height:1.45}
+.marketing-opt-in label{display:flex;align-items:flex-start;gap:9px;font-weight:650;cursor:pointer}
+.marketing-opt-in input{flex:none;margin:3px 0 0;accent-color:var(--teal);width:16px;height:16px}
+.marketing-opt-in small{display:block;margin:5px 0 0 25px;font-size:.74rem;overflow-wrap:anywhere}
+.marketing-opt-in a{color:#086778;text-decoration:underline;text-underline-offset:2px}
 .auth-forgot-link,.auth-back-link{display:block;margin:2px 0 16px auto;padding:2px 0;border:0;background:none;color:var(--teal);font-size:.84rem;font-weight:700;text-decoration:underline;text-underline-offset:3px}
 .auth-back-link{margin:15px auto 0}
 .auth-message-box{margin-bottom:18px;padding:14px 16px;border:1px solid rgba(27,154,170,.18);border-radius:14px;background:var(--teal-pale);color:var(--text-md);font-size:.86rem;line-height:1.55}

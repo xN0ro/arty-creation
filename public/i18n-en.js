@@ -1,5 +1,8 @@
 /* English catalog. French source messages are stable keys. */
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.ARTY_EN=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){return {
+  "Je souhaite recevoir les courriels d’Arty Création sur les ateliers, les nouveautés et les offres.": "I’d like Arty Création to email me about workshops, news, and offers.",
+  "Facultatif. Vous pouvez vous désabonner en tout temps.": "Optional. You can unsubscribe at any time.",
+  "Votre inscription aux courriels d’Arty Création est confirmée. Vous pouvez vous désabonner à tout moment.": "Your subscription to Arty Création emails is confirmed. You can unsubscribe at any time.",
   "Mesure facultative des courriels": "Optional email measurement",
   "Si vous activez cette option dans vos préférences de communication, Arty enregistre la première ouverture détectée d’un courriel et la première visite détectée de son lien d’avis, s’il en contient un. Vous pouvez désactiver cette option dans votre compte.": "If you turn on this option in your communication preferences, Arty records the first detected open of an email and the first detected visit to its review link, if it has one. You can turn this option off in your account.",
   "Avis sur nos ateliers": "Workshop reviews",

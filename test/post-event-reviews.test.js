@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -68,7 +69,7 @@ test('automatic scheduling survives restart and honors Toronto time, delay and c
   assert.equal(manual(service).count, 0);
 });
 
-test('manual preview deduplicates attendees and excludes cancellations, no-shows, tests and recipients without consent', async t => {
+test('review recipients include checked-in guests regardless of marketing consent and exclude test orders and no-shows', async t => {
   const db = {
     bookings: [
       booking('a', 'Camille@example.test'),
@@ -76,7 +77,7 @@ test('manual preview deduplicates attendees and excludes cancellations, no-shows
       booking('c', 'cancel@example.test', { status: 'annulée' }),
       booking('d', 'noshow@example.test', { tickets: [{ status: 'valid' }] }),
       booking('e', 'optout@example.test'),
-      booking('f', 'unpaid@example.test', { total: 0 }),
+      booking('f', 'unpaid@example.test', { total: 0, paymentStatus: 'pending', sourceOrderId: 'unpaid' }),
       booking('g', 'paid-old@example.test', { bookedAt: '2024-11-21T10:00:00Z' }),
       booking('h', 'test@example.test', { sourceOrderId: 'test' }),
       booking('i', 'wrong-event@example.test', { eventUid: 'another-event' }),
@@ -90,17 +91,18 @@ test('manual preview deduplicates attendees and excludes cancellations, no-shows
     },
     orders: [
       { id: 'test', isTest: true, paymentStatus: 'paid' },
+      { id: 'unpaid', paymentStatus: 'pending' },
       { id: 'cancelled-order', paymentStatus: 'paid', status: 'cancelled' }
     ]
   };
   const { service, calls } = setup(t, { db });
   const preview = service.selection(17, null, 'preview');
-  assert.deepEqual(preview.rows.map(row => row.email), ['camille@example.test', 'free@example.test']);
+  assert.deepEqual(preview.rows.map(row => row.email), ['camille@example.test', 'free@example.test', 'optout@example.test', 'paid-old@example.test']);
   db.bookings.find(row => row.id === 'j').tickets[0].status = 'cancelled';
   assert.equal(service.selection(17, preview.fingerprint, 'queue').result, 'changed');
-  assert.equal(manual(service).count, 1);
+  assert.equal(manual(service).count, 3);
   await service.tick();
-  assert.deepEqual(calls.map(call => call.to), ['camille@example.test']);
+  assert.deepEqual(calls.map(call => call.to), ['camille@example.test', 'optout@example.test', 'paid-old@example.test']);
   assert.equal(manual(service).count, 0);
 });
 
@@ -122,7 +124,9 @@ test('automation pauses, recalculates delay and rechecks check-in, opt-out and c
   assert.equal(Object.values(store.read().jobs)[0].status, 'skipped');
   db.bookings[0].tickets[0].status = 'checked_in';
   assert.equal(manual(service).count, 1);
-  db.crmCustomers = { 'camille@example.test': { marketingConsent: false } };
+  const state = store.read();
+  state.reviewOptOut[createHash('sha256').update('camille@example.test').digest('hex')] = end + 3 * hour;
+  store.write(state);
   await service.tick();
   assert.equal(calls.length, 0);
   assert.equal(Object.values(store.read().jobs)[0].status, 'skipped');
@@ -195,18 +199,23 @@ test('all ratings are accepted once; moderation requires consent; public data om
 });
 
 test('unsubscribing suppresses later invites and remains available after the review link expires', async t => {
-  const { service, advance, calls, db } = setup(t);
+  const { service, advance, calls, db } = setup(t, { db: {
+    crmCustomers: { 'camille@example.test': { marketingConsent: true, marketingConsentAt: '2026-11-25T10:00:00Z' } }
+  } });
   manual(service);
   await service.tick();
   const invitations = tokens(calls[0]);
   assert.equal(service.unsubscribe(invitations[0]), null);
   advance(100 * 24 * hour);
   assert.equal(service.review(invitations[0]).result, 'invalid');
-  assert.equal(service.unsubscribe(invitations.at(-1)).email, 'camille@example.test');
+  assert.deepEqual(service.unsubscribe(invitations.at(-1)), { email: 'camille@example.test', locale: 'fr', marketing: false });
   db.events.push({ ...event, id: 18, uid: 'workshop-18' });
   db.bookings.push(booking('second', 'camille@example.test', { eventId: 18, eventUid: 'workshop-18' }));
   // The production booking identity callback permits multiple event IDs.
   assert.equal(service.selection(17, null, 'preview').rows.length, 0);
+  const draft = service.saveCampaign(null, { name: 'News', audience: 'subscribers', language: 'fr', copy: { fr: {
+    subject: 'Nouvelles', heading: 'Nouvelles', greeting: '', body: 'Nouvelles ARTY', ctaLabel: '', ctaUrl: '' } } }, 'owner');
+  assert.deepEqual(service.campaignSelection(draft.id, 1, '', 'preview').recipients.rows.map(row => row.email), ['camille@example.test']);
 });
 
 test('live gates and test allowlist fail closed', async t => {
@@ -244,6 +253,9 @@ test('saved bilingual copy is used by automation and stays fixed through uncerta
   copy.fr.heading = 'Merci pour votre créativité !';
   copy.fr.body = 'Bonjour <Camille>';
 
+  const withLink = structuredClone(copy);
+  withLink.fr.body = 'Voir https://example.test/events.';
+  assert.equal(service.saveTemplates({ revision: 0, copy: withLink }, 'owner').result, 'fields');
   assert.equal(service.saveTemplates({ revision: 0, copy }, 'owner').result, 'saved');
   assert.equal(service.saveTemplates({ revision: 0, copy }, 'owner').result, 'changed');
   assert.match(build().preview('fr', 'https://example.test').html, /Merci pour votre créativité/);

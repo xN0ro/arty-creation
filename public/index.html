@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Kits de peinture et ateliers à Ottawa–Gatineau | Arty!</title>
   <meta name="description" content="Peignez chez vous avec les kits de peinture étape par étape d’Arty ou réservez un atelier guidé à Ottawa ou à Gatineau.">
-  <script src="i18n-en.js?v=20261129-email-engagement"></script>
+  <script src="i18n-en.js?v=20261129-marketing-opt-in"></script>
   <script src="i18n-core.js?v=20261118-storefront-1"></script>
   <script src="i18n-client.js?v=20261129-post-event"></script>
-  <link rel="stylesheet" href="styles.css?v=20261128-learning">
+  <link rel="stylesheet" href="styles.css?v=20261129-marketing-opt-in">
   <link rel="stylesheet" href="mobile.css?v=20261118-storefront-1">
   <noscript><style>.fade-up,.stagger-children>*{opacity:1;transform:none}</style></noscript>
   <link rel="stylesheet" href="contact-center.css?v=20260921-contact-1">
@@ -561,7 +561,7 @@
   <div class="modal">
     <button class="modal-close" onclick="closeModal('auth')">&times;</button>
     <h2 id="authModalTitle">Bienvenue</h2><p class="modal-subtitle" id="authModalSub">Connectez-vous.</p>
-    <div id="googleBtnWrap" class="google-btn-wrap"></div><div class="divider">ou</div>
+    <div id="loginGoogleSlot"><div id="authGoogleOptions"><div id="googleBtnWrap" class="google-btn-wrap"></div><div class="divider">ou</div></div></div>
     <div class="modal-tabs"><button class="modal-tab active" id="tabLogin" onclick="switchAuthTab('login')">Connexion</button><button class="modal-tab" id="tabRegister" onclick="switchAuthTab('register')">Inscription</button></div>
     <div id="loginForm">
       <div class="form-group"><label>Courriel</label><input type="email" id="loginEmail" placeholder="vous@exemple.com" autocomplete="email"></div>
@@ -577,6 +577,8 @@
         <div class="form-group"><label>Confirmer</label><div class="password-field"><input type="password" id="regPasswordConfirm" placeholder="Répéter le mot de passe" autocomplete="new-password" oninput="updatePasswordMatchUI()"><button type="button" class="pw-toggle" onclick="togglePasswordField('regPasswordConfirm',this)">Voir</button></div></div>
       </div>
       <div class="password-feedback" id="passwordFeedback">Utilisez au moins 6 caractères. Les deux mots de passe doivent être identiques.</div>
+      <div id="registerMarketingSlot"></div>
+      <div id="registerGoogleSlot"></div>
       <button class="btn btn-orange auth-submit-button" onclick="doRegister()">Créer un compte →</button>
     </div>
     <div id="forgotPasswordForm" style="display:none">
@@ -604,7 +606,7 @@
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
 <script src="mobile-gestures.js"></script>
 <script src="mobile.js"></script>
-<script src="app.js?v=20261129-post-event"></script>
+<script src="app.js?v=20261129-marketing-opt-in"></script>
 <script src="learning-centre.js?v=20261128-bunny"></script>
 <script src="bunny-tus.js?v=20261128-bunny"></script>
 <script src="tutorial-bunny-admin.js?v=20261128-bunny-playback"></script>
@@ -624,7 +626,7 @@
 <script src="mobile-commerce.js?v=20261118-storefront-2"></script>
 <script src="arty-insights.js?v=20261110-interac-sales-summary"></script>
 <script src="admin-notifications.js?v=20261112-1"></script>
-<script src="/post-event-admin-email.js?v=1"></script>
+<script src="/post-event-admin-email.js?v=2"></script>
 <script src="/post-event-admin.js?v=2"></script>
 </body>
 </html>

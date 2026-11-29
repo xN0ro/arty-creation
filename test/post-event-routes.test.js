@@ -96,7 +96,8 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.match(sends[0].key, /^arty-post-event\//);
   assert.deepEqual(sends[0].body.to, ['camille@example.test']);
   assert.match(sends[0].body.subject, /Thank you for creating.*Painting Workshop/);
-  assert.match(sends[0].body.html, /Rating|rating=5/);
+  assert.match(sends[0].body.html, /rating=5/);
+  assert.doesNotMatch(sends[0].body.html, /\/events\b|facebook\.com|instagram\.com/i);
   assert.equal((await admin('/events/17/recipients')).result.count, 0);
   assert.equal((await admin(`/deliveries/${history.id}/retry`, 'POST', {})).status, 409);
 
@@ -106,6 +107,7 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.match(landing.headers.get('Cache-Control'), /no-store/);
   assert.equal(landing.headers.get('Referrer-Policy'), 'no-referrer');
   assert.match(landing.result, /Tell us how it went/);
+  assert.doesNotMatch(landing.result, /Upcoming events/);
   const pixel = new URL(sends[0].body.html.match(/https:\/\/workshop\.example\.test\/api\/event-reviews\/open\/[^\s"<]+\.gif/)[0]);
   assert.equal((await request(pixel.pathname, { method: 'HEAD' })).status, 200);
   assert.equal((await admin('')).result.deliveries.rows[0].emailOpenedAt, undefined);
@@ -131,9 +133,9 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.equal((await admin('/reviews/' + history.id, 'PATCH', { approved: false })).status, 200);
   assert.doesNotMatch((await request('/avis-publics?lang=en')).result, /review comment/);
 
-  const unsubscribe = sends[0].body.text.match(/unsubscribe=1&token=([^\s]+)/)[1];
+  const unsubscribe = sends[0].body.text.match(/unsubscribe=review&token=([^\s]+)/)[1];
   assert.equal((await publicApi('unsubscribe', { token: unsubscribe })).result.result, 'unsubscribed');
-  assert.equal(app.readDB().crmCustomers['camille@example.test'].marketingConsent, false);
+  assert.equal(app.readDB().crmCustomers['camille@example.test'].marketingConsent, undefined);
   assert.equal((await admin('/test', 'POST', { locale: 'en', email: 'camille@example.test' })).status, 403);
   assert.equal((await admin('/test', 'POST', { locale: 'fr', email: 'mailbox@example.test' })).result.result, 'sent');
   assert.match(sends[1].body.subject, /^\[ESSAI\]/);
@@ -156,6 +158,9 @@ test('the production routes use ticket check-in, the Resend transport, owner per
   assert.doesNotMatch(sends[2].body.html, /rating=|\/open\//);
   assert.deepEqual(sends[2].body.to, ['subscriber@example.test']);
   assert.equal((await admin('?channel=campaign')).result.deliveries.total, 1);
-  for (let i = 0; i < 10; i++) await publicApi('submit', { token, rating: 3 });
+  const marketingToken = sends[2].body.text.match(/unsubscribe=1&token=([^\s]+)/)[1];
+  assert.equal((await publicApi('unsubscribe', { token: marketingToken })).result.result, 'unsubscribed');
+  assert.equal(app.readDB().crmCustomers['subscriber@example.test'].marketingConsent, false);
+  for (let i = 0; i < 9; i++) await publicApi('submit', { token, rating: 3 });
   assert.equal((await publicApi('submit', { token, rating: 3 })).status, 429);
 });

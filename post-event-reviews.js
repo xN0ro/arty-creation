@@ -28,10 +28,11 @@ function createStore(filename) {
         throw new Error('Invalid post-event data');
       }
       state.campaigns ??= {};
+      state.reviewOptOut ??= {};
       return state;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      return { version: 1, settings: { enabled: false, delayHours: 24, enabledAt: 0 }, jobs: {}, reviews: {}, optOut: {}, campaigns: {} };
+      return { version: 1, settings: { enabled: false, delayHours: 24, enabledAt: 0 }, jobs: {}, reviews: {}, optOut: {}, reviewOptOut: {}, campaigns: {} };
     }
   }
 
@@ -87,7 +88,7 @@ function configFromEnv(env, { publicUrl, contact, storageSafe, mailConfigured })
 function prefer(db, email, booking) {
   const meta = db.crmCustomers?.[email] || {};
   const user = (db.users || []).find(row => emailKey(row.email) === email);
-  return { meta, user, locale: language(meta.preferredLanguage || user?.locale || booking?.locale) };
+  return { meta, user, locale: language(meta.preferredLanguage || user?.locale || booking?.locale || meta.marketingConsentLocale) };
 }
 
 function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, deliver, pace = async () => {}, now = Date.now, onError = console.error }) {
@@ -105,12 +106,11 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
       if (booking.sourceOrderId && (!order || order.isTest || order.paymentStatus !== 'paid' || cancelled(order.status))) return [];
       const ticket = booking.tickets?.find(row => row.status === 'checked_in');
       const email = emailKey(booking.email);
-      return ticket && safeEmail(email) ? [{ booking, order, email, ticketId: ticket.id }] : [];
+      return ticket && safeEmail(email) ? [{ booking, email, ticketId: ticket.id }] : [];
     });
   }
 
-  function findConsent(state, db, attendee, time) {
-    const { email, booking, order } = attendee;
+  function marketingConsent(state, db, email, booking, time) {
     const { meta, user } = prefer(db, email, booking);
     const optedOutAt = state.optOut[hash(email)] || 0;
     const consentAt = Date.parse(meta.marketingConsentAt || '');
@@ -119,27 +119,21 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     if (meta.marketingConsent === true && Number.isFinite(consentAt) && consentAt <= time) {
       return { basis: 'express', at: iso(consentAt), source: meta.marketingConsentSource || 'account' };
     }
-    const purchaseAt = Date.parse(order?.paidAt || booking.manualPayment?.confirmedAt || booking.bookedAt || '');
-    if (!(booking.paymentStatus === 'paid' && Number(booking.total) > 0 && Number.isFinite(purchaseAt) && purchaseAt <= time)) return null;
-    const expires = new Date(purchaseAt);
-    expires.setUTCFullYear(expires.getUTCFullYear() + 2);
-    return time < expires.getTime() ? { basis: 'purchase', at: iso(purchaseAt), source: String(order?.id || booking.id) } : null;
+    return null;
   }
 
   function eligible(state, db, event, time, onlyEmail = '') {
     const rows = new Map();
     const eventKey = String(event.uid || event.id);
     for (const attendee of attendance(db, event, time, onlyEmail)) {
-      const consent = findConsent(state, db, attendee, time);
-      if (!consent) continue;
+      const { user, locale } = prefer(db, attendee.email, attendee.booking);
+      if (state.reviewOptOut[hash(attendee.email)] || user?.accountDisabledAt || user?.disabled || user?.disabledAt) continue;
       const id = hash(JSON.stringify([eventKey, attendee.email])).slice(0, 40);
-      const prior = rows.get(id);
-      if (prior && (prior.consent.basis === 'express' || consent.basis !== 'express')) continue;
+      if (rows.has(id)) continue;
       rows.set(id, {
         id, eventKey, eventId: String(event.id), title: titleFor(event, 'fr'), titleEn: titleFor(event, 'en'),
         email: attendee.email, name: sanitize(attendee.booking.name, 120), bookingId: String(attendee.booking.id),
-        ticketId: String(attendee.ticketId || ''), consent,
-        locale: prefer(db, attendee.email, attendee.booking).locale
+        ticketId: String(attendee.ticketId || ''), locale
       });
     }
     return rows;
@@ -164,11 +158,12 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(linkToken(id, purpose))) ? id : null;
   }
 
-  function engagementAllowed(state, db, email, time) {
-    const meta = db.crmCustomers?.[email];
+  function engagementAllowed(state, db, job, time) {
+    const meta = db.crmCustomers?.[job.email];
+    const optOut = job.campaignId ? state.optOut : state.reviewOptOut;
     const consentAt = Date.parse(meta?.emailEngagementConsentAt || '');
     return meta?.emailEngagementConsent === true && Number.isFinite(consentAt) && consentAt <= time &&
-      consentAt >= (state.optOut[hash(email)] || 0);
+      consentAt >= (optOut[hash(job.email)] || 0);
   }
 
   function message(row, { preview = false, test = false, previewSite = config.site, copy = row.copy } = {}) {
@@ -177,7 +172,9 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     const path = `${site}/avis?lang=${row.locale}#`;
     const openUrl = !preview && row.trackEngagement ? site + '/api/event-reviews/open/' + linkToken(row.id, 'email-open') + '.gif' : '';
     const reviewUrl = path + (preview ? 'preview=1' : 'token=' + linkToken(row.id, 'review'));
-    const unsubscribeUrl = path + 'unsubscribe=1&' + (preview ? 'preview=1' : 'token=' + linkToken(row.id, 'unsubscribe'));
+    const unsubscribePurpose = campaign ? 'unsubscribe' : 'review-unsubscribe';
+    const unsubscribeUrl = path + (campaign ? 'unsubscribe=1&' : 'unsubscribe=review&') +
+      (preview ? 'preview=1' : 'token=' + linkToken(row.id, unsubscribePurpose));
     return renderEmail({
       locale: row.locale, name: row.name.split(/\s+/)[0], eventTitle: row.locale === 'en' ? row.titleEn : row.title,
       site, contact: config.contact, socials: config.socials,
@@ -187,7 +184,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
   }
 
   function followUpCopy(state) {
-    return state.templates || templates;
+    return { fr: normalizeCopy(state.templates?.fr) || templates.fr, en: normalizeCopy(state.templates?.en) || templates.en };
   }
 
   function preview(locale, site, test = false, custom) {
@@ -213,17 +210,16 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     return (db.events || []).find(event => String(event.id) === String(id) && !cancelled(event.status) && eventEndMs(event) <= time);
   }
 
-  function campaignRecipient(state, db, campaign, time, email, event, attendee, user) {
+  function campaignRecipient(state, db, campaign, time, email, event, booking) {
     if (!safeEmail(email)) return null;
-    const booking = attendee?.booking || { locale: user?.locale };
-    const consent = attendee?.consent || findConsent(state, db, { email, booking }, time);
-    const locale = attendee?.locale || prefer(db, email, booking).locale;
+    const { user, locale } = prefer(db, email, booking);
+    const consent = marketingConsent(state, db, email, booking || {}, time);
     if (consent?.basis !== 'express' || !campaign.copy[locale]) return null;
     return {
       id: hash(JSON.stringify(['campaign', campaign.id, email])).slice(0, 40),
       campaignId: campaign.id, campaignName: campaign.name, eventId: campaign.eventId,
       title: event ? titleFor(event, 'fr') : '', titleEn: event ? titleFor(event, 'en') : '',
-      email, locale, consent, name: sanitize(attendee?.name || user?.name, 120)
+      email, locale, consent, name: sanitize(booking?.name || user?.name || db.crmCustomers?.[email]?.marketingConsentName, 120)
     };
   }
 
@@ -231,12 +227,16 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     if (campaign.audience === 'event') {
       const event = endedEvent(db, campaign.eventId, time);
       if (!event) return [];
-      return [...eligible(state, db, event, time, email).values()].map(attendee =>
-        campaignRecipient(state, db, campaign, time, attendee.email, event, attendee)).filter(Boolean);
+      const rows = new Map();
+      for (const attendee of attendance(db, event, time, email)) {
+        if (rows.has(attendee.email)) continue;
+        const row = campaignRecipient(state, db, campaign, time, attendee.email, event, attendee.booking);
+        if (row) rows.set(attendee.email, row);
+      }
+      return [...rows.values()];
     }
-    const users = new Map((db.users || []).map(user => [emailKey(user.email), user]));
     return (email ? [email] : Object.keys(db.crmCustomers || {}).filter(key => db.crmCustomers[key]?.marketingConsent === true))
-      .map(key => campaignRecipient(state, db, campaign, time, key, null, null, users.get(key))).filter(Boolean);
+      .map(key => campaignRecipient(state, db, campaign, time, key, null, null)).filter(Boolean);
   }
 
   function campaignById(state, id) {
@@ -300,7 +300,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     if (!event) return { result: 'event' };
     const rows = manualRecipients(state, db, event, time);
     const sendable = rows.filter(row => row.canQueue);
-    const fingerprint = sign('recipients', JSON.stringify(sendable.map(row => [row.id, row.locale, row.name, row.bookingId, row.consent])));
+    const fingerprint = sign('recipients', JSON.stringify(sendable.map(row => [row.id, row.locale, row.name, row.bookingId, row.ticketId])));
     if (method === 'queue') {
       if (config.mode === 'off') return { result: 'disabled' };
       if (!ticket || ticket !== fingerprint) return { result: 'changed' };
@@ -404,9 +404,9 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
         if (job.firstAttemptAt == null) {
           Object.assign(job, row);
           job.copy = job.campaignId ? state.campaigns[job.campaignId].copy[job.locale] : followUpCopy(state)[job.locale];
-          job.trackEngagement = config.mode === 'live' && engagementAllowed(state, readDb(), job.email, time);
+          job.trackEngagement = config.mode === 'live' && engagementAllowed(state, readDb(), job, time);
         }
-        if (job.trackEngagement && !engagementAllowed(state, readDb(), job.email, time) && job.firstAttemptAt != null) {
+        if (job.trackEngagement && !engagementAllowed(state, readDb(), job, time) && job.firstAttemptAt != null) {
           Object.assign(job, { status: 'failed', error: 'delivery_unknown', locked: true });
           store.write(state);
           continue;
@@ -496,7 +496,7 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
     const time = now();
     if (!job?.trackEngagement || job[field] || !job.attempts ||
         time >= (job.sentAt ?? job.firstAttemptAt) + REVIEW_WINDOW ||
-        !engagementAllowed(state, readDb(), job.email, time)) return;
+        !engagementAllowed(state, readDb(), job, time)) return;
     job[field] = time;
     return true;
   }
@@ -527,13 +527,16 @@ function createPostEventReviews({ store, readDb, bookingBelongsToEvent, config, 
   }
 
   function unsubscribe(token) {
-    const id = checkToken(token, 'unsubscribe');
+    const reviewId = checkToken(token, 'review-unsubscribe');
+    const id = reviewId || checkToken(token, 'unsubscribe');
     const state = store.read(), job = id && state.jobs[id];
-    if (!job || !job.attempts) return null;
-    const key = hash(job.email);
-    state.optOut[key] = now();
+    if (!job || !job.attempts || (reviewId && job.campaignId)) return null;
+    const key = hash(job.email), time = now();
+    // Old follow-up emails used the marketing unsubscribe link. Honour either preference for those links.
+    if (!job.campaignId) state.reviewOptOut[key] = time;
+    if (!reviewId) state.optOut[key] = time;
     store.write(state);
-    return { email: job.email, locale: job.locale };
+    return { email: job.email, locale: job.locale, marketing: !reviewId };
   }
 
   function approve(id, approved, actor) {

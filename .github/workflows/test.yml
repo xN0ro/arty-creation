@@ -26,7 +26,7 @@ jobs:
       - name: Tutorial Centre tests
         run: node --test test/tutorial-centre.test.js test/bunny-tus.test.js
       - name: Post-event review tests
-        run: node --test test/post-event-reviews.test.js test/post-event-routes.test.js
+        run: node --test test/post-event-reviews.test.js test/post-event-routes.test.js test/marketing-opt-in.test.js
       - name: Production startup smoke test
         shell: bash
         run: |
