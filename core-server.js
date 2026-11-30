@@ -705,6 +705,7 @@ function publicUserAccount(user, db = null) {
     picture: user.picture || '',
     provider: user.provider || 'local',
     emailVerified: ownsMailbox(user),
+    googleLinked: Boolean(user.googleSubject),
     linkedProviders: Array.isArray(user.linkedProviders) ? user.linkedProviders : [user.provider || 'local'],
     phone: String(user.phone || ''),
     defaultAddress: normalizeAccountAddress(user.defaultAddress),
@@ -771,20 +772,53 @@ app.post('/api/users/login', async (req, res) => {
   } catch (err) { console.error(err); res.status(500).json({ error: I18n.t('Erreur serveur') }); }
 });
 
+function linkGoogleIdentity(user, claims) {
+  user.googleSubject = claims.sub;
+  user.linkedProviders = [...new Set([...(user.linkedProviders || []), ...(user.password ? ['local'] : []), 'google'])];
+  user.googleLinkedAt ||= new Date().toISOString();
+}
+
+app.post('/api/users/google/link', auth, async (req, res) => {
+  const {credential} = req.body;
+  if (!credential) return res.status(400).json({error:I18n.t('Pas de credential')});
+  const accountId = req.session.userId;
+  if (!ownsMailbox(readDB().users.find(user => user.id === accountId))) {
+    return res.status(403).json({error:I18n.t('Vérifiez votre courriel avant d’associer Google.')});
+  }
+  let claims;
+  try { claims = await verifyGoogleToken(credential); }
+  catch (error) { return res.status(401).json({error:I18n.t('Échec Google: ') + error.message}); }
+  const session = getSession(req);
+  if (!session || session.userId !== accountId) return res.sendStatus(401);
+  const db = readDB();
+  const user = db.users.find(item => item.id === accountId);
+  if (getConfiguredGoogleClientId(db) !== claims.clientId || !user || user.accountDisabledAt) return res.sendStatus(401);
+  if (!ownsMailbox(user)) return res.status(403).json({error:I18n.t('Vérifiez votre courriel avant d’associer Google.')});
+  if (String(user.email || '').trim().toLowerCase() !== claims.email) {
+    return res.status(409).json({error:I18n.t('Choisissez un compte Google qui utilise le courriel de votre compte ARTY.')});
+  }
+  if ((user.googleSubject && user.googleSubject !== claims.sub) || db.users.some(item => item.id !== accountId && item.googleSubject === claims.sub)) {
+    return res.status(409).json({error:I18n.t('Ce compte est déjà lié à une autre identité Google.')});
+  }
+  linkGoogleIdentity(user,claims);
+  writeDB(db);
+  res.json({success:true,user:publicUserAccount(user,db)});
+});
+
 app.post('/api/users/google', async (req, res) => {
   try {
     const { credential } = req.body;
     if (!credential) return res.status(400).json({ error: I18n.t('Pas de credential') });
     const g = await verifyGoogleToken(credential);
-    const session = getSession(req), db = readDB();
+    const db = readDB();
     if (getConfiguredGoogleClientId(db) !== g.clientId) return res.sendStatus(401);
     let user = db.users.find(item => item.googleSubject === g.sub);
     if (user && user.email !== g.email) return res.status(409).json({ error:I18n.t('Contactez ARTY pour modifier le courriel de votre compte Google.') });
     user ||= db.users.find(item => String(item.email || '').toLowerCase() === g.email);
     if (user?.googleSubject && user.googleSubject !== g.sub) return res.status(409).json({ error:I18n.t('Ce compte est déjà lié à une autre identité Google.') });
     if (user?.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
-    if (user && !user.googleSubject && !g.authoritative && !(session?.userId === user.id && ownsMailbox(user))) {
-      return res.status(409).json({ error:I18n.t('Vérifiez votre courriel avec « Mot de passe oublié », puis connectez-vous avec votre mot de passe.') });
+    if (user && !user.googleSubject && !g.authoritative) {
+      return res.status(409).json({ error:I18n.t('Récupérez votre compte par courriel si nécessaire. Connectez-vous avec votre mot de passe, puis sélectionnez « Associer Google » dans les paramètres.') });
     }
     const isNewAccount = !user;
     if (!user) {
@@ -794,9 +828,7 @@ app.post('/api/users/google', async (req, res) => {
     if (g.authoritative) verifyMailbox(db, user);
     user.name ||= g.name;
     user.picture ||= g.picture;
-    user.googleSubject = g.sub;
-    user.linkedProviders = [...new Set([...(user.linkedProviders || []), ...(user.password ? ['local'] : []), 'google'])];
-    user.googleLinkedAt ||= new Date().toISOString();
+    linkGoogleIdentity(user,g);
     user.lastLoginAt = new Date().toISOString();
     if (canPromoteAdmin(db, user)) user.role = 'admin';
     else syncUserAccessRole(db, user);
@@ -1014,7 +1046,7 @@ app.put('/api/users/marketing-preferences', auth, (req,res) => {
 
 app.put('/api/users/me', auth, async (req, res) => {
   const {name,currentPassword,newPassword,phone,defaultAddress} = req.body;
-  const cleanName = String(name || '').replace(/s+/g, ' ').trim();
+  const cleanName = String(name || '').replace(/\s+/g, ' ').trim();
   if (cleanName.length < 2 || cleanName.length > 80) return res.status(400).json({error:I18n.t('Entrez un nom valide')});
   const checked = readDB().users.find(item => item.id === req.session.userId);
   if (!checked) return res.sendStatus(404);
@@ -1029,7 +1061,7 @@ app.put('/api/users/me', auth, async (req, res) => {
   const db = readDB(), user = db.users.find(item => item.id === session?.userId);
   if (!user || user.password !== checked.password) return res.status(401).json({error:I18n.t('Non authentifié')});
   user.name = cleanName;
-  user.phone = String(phone || '').replace(/s+/g, ' ').trim().slice(0, 30);
+  user.phone = String(phone || '').replace(/\s+/g, ' ').trim().slice(0, 30);
   user.defaultAddress = normalizeAccountAddress(defaultAddress, user.defaultAddress);
   if (hashed) {
     user.password = hashed;
@@ -1819,7 +1851,7 @@ function cancelOrderTicketBookings(db, order) {
     }
   }
 }
-function ensurePaidOrderBookings(db, order) {
+function ensurePaidOrderBookings(db, order, {restoreCancelled = false} = {}) {
   if (!stripeState.canFulfill(order)) return [];
   marketingOptIn.completeOrder(db, order);
   db.bookings = db.bookings || [];
@@ -1827,7 +1859,18 @@ function ensurePaidOrderBookings(db, order) {
   for (const existing of db.bookings.filter(item => String(item.sourceOrderId || '') === String(order.id))) bookingIds.add(String(existing.id));
   for (const group of groupEventTicketItems(eventTicketItems(order))) {
     const existing = db.bookings.find(item => String(item.sourceOrderId || '') === String(order.id) && Number(item.eventId) === group.eventId);
-    if (existing) { bookingIds.add(String(existing.id)); continue; }
+    if (existing) {
+      if (restoreCancelled && existing.status === 'annulée' && order.eventSeatsReserved && !order.eventSeatsReleased) {
+        for (const ticket of existing.tickets || []) {
+          if (ticket.status !== 'cancelled') continue;
+          ticket.status = ticket.checkedInAt ? 'checked_in' : 'valid';
+          delete ticket.cancelledAt;
+        }
+        updateBookingAttendanceStatus(existing);
+      }
+      bookingIds.add(String(existing.id));
+      continue;
+    }
     const event = (db.events || []).find(item => Number(item.id) === group.eventId);
     if (!event) continue;
     const bookedAt = order.paidAt || new Date().toISOString();
@@ -2909,16 +2952,30 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   const order = db.orders[i];
   if (status === 'remboursée' && order.refundStatus !== 'refunded') return res.status(409).json({error:I18n.t('Utilisez le remboursement Stripe pour confirmer le remboursement.')});
   const fulfillment = ['payée','préparation','expédiée','livrée'].includes(status);
-  if (fulfillment && order.paymentProvider === 'stripe' && (!stripeState.confirmedPayment(order) || order.refundStatus === 'refunded')) return res.status(409).json({error:I18n.t('Paiement Stripe à vérifier')});
-  if (order.paymentResolution?.required && fulfillment && (status !== 'payée' || order.inventoryRestocked || order.eventSeatsReleased)) return res.status(409).json({error:I18n.t('La réservation doit être rétablie avant de traiter la commande.')});
-  if (status === 'payée' && order.eventSeatsReleased && eventTicketItems(order).length) return res.status(409).json({ error:'Cette réservation de billets a expiré. Créez une nouvelle commande selon la capacité disponible.' });
   const oldStatus = order.status;
-  order.status = status;
+  const hadReleasedSeats = order.eventSeatsReleased;
+  const reopening = oldStatus === 'annulée' || order.inventoryRestocked || hadReleasedSeats || order.paymentResolution?.required;
+  const hasRefund = oldStatus === 'remboursée' || ['refunded','refund_pending'].includes(order.refundStatus) ||
+    ['refunded','refund_pending'].includes(order.paymentStatus) ||
+    (reopening && (order.refundStatus === 'partial_refund' || Number(order.refundedTotal) > 0)) ||
+    targetRefunds(db,'order',order).some(row => refundStatus(row) === 'creating' || refundPending(row) || (reopening && refundStatus(row) === 'succeeded'));
+  if (fulfillment && (hasRefund || (!stripeState.confirmedPayment(order) && (order.paymentProvider === 'stripe' || status !== 'payée')))) {
+    return res.status(409).json({error:I18n.t('Vérifiez le paiement et les remboursements avant de traiter la commande.')});
+  }
   const trackingInput = req.body.tracking && typeof req.body.tracking === 'object' ? req.body.tracking : {};
   const currentTracking = order.tracking && typeof order.tracking === 'object' ? order.tracking : {};
   const previousTracking = JSON.stringify([currentTracking.carrier || '', currentTracking.number || '', currentTracking.url || '', currentTracking.estimatedDelivery || '']);
   const trackingUrl = String(trackingInput.url ?? currentTracking.url ?? '').trim().slice(0, 500);
   if (trackingUrl && !/^https?:\/\//i.test(trackingUrl)) return res.status(400).json({ error: I18n.t('Le lien de suivi doit commencer par http:// ou https://') });
+  if (fulfillment) {
+    const reservations = recoverOrderReservations(db,order);
+    if (reservations.error) {
+      order.paymentResolution = { required:true, reason:'reservation_unavailable', at:new Date().toISOString() };
+      writeDB(db);
+      return res.status(409).json({error:reservations.error});
+    }
+  }
+  order.status = status;
   order.tracking = {
     carrier: String(trackingInput.carrier ?? currentTracking.carrier ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
     number: String(trackingInput.number ?? currentTracking.number ?? '').replace(/\s+/g, ' ').trim().slice(0, 100),
@@ -2927,11 +2984,11 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
     updatedAt: new Date().toISOString()
   };
   const trackingChanged = previousTracking !== JSON.stringify([order.tracking.carrier, order.tracking.number, order.tracking.url, order.tracking.estimatedDelivery]);
-  if (status === 'payée') {
+  if (fulfillment) {
     order.paymentStatus = 'paid';
     if (order.paymentResolution?.required) order.paymentResolution = {...order.paymentResolution,required:false,resolvedAt:new Date().toISOString(),resolvedBy:req.session.email};
     order.paidAt = order.paidAt || new Date().toISOString();
-    ensurePaidOrderBookings(db, order);
+    ensurePaidOrderBookings(db,order,{restoreCancelled: oldStatus === 'annulée' || hadReleasedSeats});
   }
   if (status === 'annulée') {
     if (oldStatus !== 'annulée') orderCancellation.recordCancellation(order,'admin_cancelled',{
@@ -2955,7 +3012,7 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   if (status === 'livrée' && !order.deliveredAt) order.deliveredAt = new Date().toISOString();
   order.updatedAt = new Date().toISOString();
   writeDB(db);
-  const delivery = status === 'payée' ? await deliverPaidOrderCommunications(order.id, 'admin-payment') : { status:'not_sent', tickets:[] };
+  const delivery = fulfillment && (status === 'payée' || oldStatus === 'annulée') ? await deliverPaidOrderCommunications(order.id, 'admin-payment') : { status:'not_sent', tickets:[] };
   const statusDelivery = status !== 'payée' && (oldStatus !== status || (status === 'expédiée' && trackingChanged)) ? await deliverOrderStatusEmail(order.id, status, 'admin-status') : { status:'not_needed' };
   const latestOrder = (readDB().orders || []).find(item => String(item.id) === String(order.id)) || order;
   res.json({ success: true, order:latestOrder, emailStatus:delivery.status, statusEmailStatus:statusDelivery.status, tickets:delivery.tickets });
@@ -3697,6 +3754,43 @@ function reserveInventoryForItems(db, items, orderId) {
   return result;
 }
 
+function recoverOrderReservations(db, order) {
+  // Stripe sandbox orders intentionally do not hold stock or seats.
+  if (order.paymentProvider === 'stripe' && order.paymentEnvironment === 'test') return {};
+  const held = new Map((!order.inventoryRestocked ? reservedOrderInventory(db,order) : [])
+    .map(({kitId,qty}) => [Number(kitId),qty]));
+  const stockToReserve = [];
+  for (const [kitId,qty] of inventoryNeeds(order.items || [])) {
+    const missing = qty - (held.get(kitId) || 0);
+    if (missing <= 0) continue;
+    const kit = findKit(db,kitId);
+    const stock = kit ? getStockQty(kit) : null;
+    if (!kit || !isKitAvailable(kit) || (stock !== null && stock < missing)) {
+      return {error:I18n.t('Inventaire insuffisant pour rétablir cette commande.')};
+    }
+    if (stock !== null) stockToReserve.push({kitId,qty:missing,kit});
+  }
+  const tickets = eventTicketItems(order);
+  const needsSeats = tickets.length && (!order.eventSeatsReserved || order.eventSeatsReleased);
+  if (needsSeats) {
+    const seats = reserveEventSeatsForItems(db,tickets);
+    if (seats.error) return seats;
+    order.eventSeatsReserved = true;
+    order.eventSeatsReleased = false;
+  }
+  // Seat validation precedes every physical debit and all writes are synchronous.
+  if (stockToReserve.length || order.inventoryRestocked || (held.size && !order.inventoryReserved)) {
+    for (const {kitId,qty,kit} of stockToReserve) {
+      updateKitStock(kit,-qty,db,order.id,I18n.t('Commande / forfait client'));
+      held.set(kitId,(held.get(kitId) || 0) + qty);
+    }
+    order.inventoryReserved = held.size > 0;
+    order.inventoryRestocked = false;
+    order.inventoryReservation = {tracked:[...held].map(([kitId,qty])=>({kitId,qty})),recoveredAt:new Date().toISOString(),releasedAt:''};
+  }
+  return {};
+}
+
 function legacyInventoryDebits(db) {
   const byOrder = new Map();
   for (const move of db.inventoryMovements || []) {
@@ -3995,6 +4089,13 @@ function targetRefunds(db, kind, target) {
   return (db.refunds ||= []).filter(refund => String(refund.orderId) === String(target.id));
 }
 
+function refundKeyUsedElsewhere(db, kind, targetId, key) {
+  const usesKey = row => row.clientRequestKey === key || (row.requestKey === key && row.requestKey !== row.fingerprint);
+  return (db.refunds || []).some(row => usesKey(row) && (kind !== 'order' || String(row.orderId) !== String(targetId))) ||
+    (db.eventRequests || []).some(request => (kind !== 'event' || String(request.id) !== String(targetId)) &&
+      (request.quoteRefunds || []).some(usesKey));
+}
+
 function addTargetRefund(db, kind, target, refund) {
   if (kind === 'event') (target.quoteRefunds ||= []).push(refund);
   else (db.refunds ||= []).push({ ...refund, orderId:target.id });
@@ -4085,17 +4186,19 @@ function executeRefund(kind, target, refund) {
 }
 
 async function refundPayment(kind, req, res) {
-  const translateError = (status, message) => res.status(status).json({error:I18n.t(message)});
+  const translateError = (status,message,operationStatus) => res.status(status).json({error:I18n.t(message),operationStatus});
   if (!hasRefundPermission(req.session,kind)) return translateError(403,'Permission insuffisante');
   const target = paymentTarget(readDB(),kind,req.params.id);
   if (!target) return translateError(404,'Demande non trouvée');
   if (!refundableTarget(target,kind)) return translateError(409,'Aucun paiement Stripe confirmé n’a été encaissé pour cette commande. Aucun remboursement n’est nécessaire.');
   if (!isStripeEnabled()) return translateError(503,'Stripe n’est pas configuré');
   const requested = req.body.amount == null || req.body.amount === '' ? null : stripeState.cents(req.body.amount);
-  if (requested !== null && (!validPrice(req.body.amount) || !Number.isSafeInteger(requested) || requested <= 0)) return translateError(400,'Montant de remboursement invalide');
+  if (requested !== null && (!validPrice(req.body.amount) || !Number.isSafeInteger(requested) || requested <= 0)) return translateError(400,'Montant de remboursement invalide','rejected');
   const reason = String(req.body.reason || I18n.t('Demande client')).trim().slice(0,450);
   const fingerprint = hashToken(JSON.stringify([requested,reason,Boolean(req.body.restock)]));
-  const requestKey = String(req.get('Idempotency-Key') || fingerprint).slice(0,200);
+  const clientKey = req.get('Idempotency-Key');
+  if (clientKey !== undefined && (!clientKey || clientKey.length > 200)) return translateError(400,'Identifiant de remboursement invalide.','rejected');
+  const requestKey = clientKey || fingerprint;
   try {
     const [intent, remoteRefunds] = await Promise.all([retrieveStripePaymentIntent(target.paymentReference), listStripeRefunds(target.paymentReference)]);
     const session = getSession(req);
@@ -4104,19 +4207,28 @@ async function refundPayment(kind, req, res) {
     if (!refundableTarget(current,kind) || current.paymentReference !== target.paymentReference || intent.status !== 'succeeded' ||
       !(kind === 'order' ? orderMatchesIntent(current,intent) : eventMatchesIntent(current,intent))) return translateError(409,'Stripe ne confirme aucun paiement réussi pour cette commande.');
     for (const remote of remoteRefunds) if (!applyStripeRefund(db,remote)) return translateError(502,'Impossible de vérifier le remboursement Stripe.');
+    const rejectOperation = (status,message) => {
+      if (remoteRefunds.length) writeDB(db);
+      return translateError(status,message,'rejected');
+    };
     const rows = targetRefunds(db,kind,current);
     const matching = rows.find(item => item.requestKey === requestKey);
-    if (matching && matching.fingerprint !== fingerprint) return translateError(409,'Cette opération de remboursement correspond à une autre demande.');
+    if ((matching && matching.fingerprint !== fingerprint) || (clientKey && refundKeyUsedElsewhere(db,kind,current.id,clientKey))) {
+      return rejectOperation(409,'Cette opération de remboursement correspond à une autre demande.');
+    }
     const unresolved = rows.find(item => refundStatus(item) === 'creating');
-    if (!matching && unresolved && unresolved.fingerprint !== fingerprint) return translateError(409,'Une autre opération Stripe doit être vérifiée avant de créer un remboursement.');
+    if (!matching && unresolved && (clientKey || unresolved.fingerprint !== fingerprint)) {
+      return rejectOperation(409,'Une autre opération Stripe doit être vérifiée avant de créer un remboursement.');
+    }
     let refund = matching || unresolved;
+    const replayed = Boolean(refund);
     if (!refund) {
-      if (rows.some(refundPending)) return translateError(409,'Un remboursement Stripe est déjà en cours. Attendez sa confirmation avant d’en créer un autre.');
+      if (rows.some(refundPending)) return rejectOperation(409,'Un remboursement Stripe est déjà en cours. Attendez sa confirmation avant d’en créer un autre.');
       const committed = rows.filter(item => item.stripeRefundId && refundIsCommitted(item)).reduce((sum,item) => sum + stripeState.cents(item.amount), 0);
       const remaining = intent.amount_received - committed;
       const amount = requested ?? remaining;
-      if (amount <= 0 || amount > remaining) return translateError(400,'Montant de remboursement invalide');
-      refund = {id:(kind === 'order' ? 'RF-' : 'ERF-') + crypto.randomUUID(),amount:amount / 100,reason,requestKey,fingerprint,
+      if (amount <= 0 || amount > remaining) return rejectOperation(400,'Montant de remboursement invalide');
+      refund = {id:(kind === 'order' ? 'RF-' : 'ERF-') + crypto.randomUUID(),amount:amount / 100,reason,requestKey,clientRequestKey:clientKey,fingerprint,
         status:'creating',providerStatus:'creating',paymentReference:current.paymentReference,paymentProvider:'stripe',
         restock:kind === 'order' && amount === remaining && Boolean(req.body.restock),createdAt:new Date().toISOString(),by:session.email};
       addTargetRefund(db,kind,current,refund);
@@ -4127,15 +4239,16 @@ async function refundPayment(kind, req, res) {
     const updatedSession = getSession(req);
     if (!hasRefundPermission(updatedSession,kind)) return translateError(updatedSession ? 403 : 401,'Permission insuffisante');
     const saved = outcome.refund;
-    if (['failed','canceled'].includes(refundStatus(saved))) return res.status(502).json({error:I18n.t('Stripe n’a pas pu compléter le remboursement.'),refund:saved,stripeStatus:refundStatus(saved)});
-    if (kind === 'order') return res.json({success:true,refund:saved,order:outcome.target,stripeStatus:refundStatus(saved),restockApplied:!!saved.restock && !!outcome.target.inventoryRestocked});
+    if (['failed','canceled'].includes(refundStatus(saved))) return res.status(502).json({error:I18n.t('Stripe n’a pas pu compléter le remboursement.'),refund:saved,stripeStatus:refundStatus(saved),operationStatus:'failed',replayed});
+    if (kind === 'order') return res.json({success:true,refund:saved,order:outcome.target,stripeStatus:refundStatus(saved),replayed,restockApplied:!!saved.restock && !!outcome.target.inventoryRestocked});
     const emailStatus = refundStatus(saved) === 'succeeded' ? (await deliverEventQuoteRefundEmail(current.id,saved.id)).status : 'not_needed';
     const latest = paymentTarget(readDB(),kind,current.id);
-    res.json({success:true,refund:saved,request:latest,savedRequest:latest,stripeStatus:refundStatus(saved),emailStatus});
+    res.json({success:true,refund:saved,request:latest,savedRequest:latest,stripeStatus:refundStatus(saved),replayed,emailStatus});
   } catch (error) {
     console.error('Stripe refund reconciliation failed:',error.message);
     if (error.code === 'REFUND_REVIEW_REQUIRED') return translateError(409,'Résultat Stripe incertain. Vérifiez cette opération dans Stripe avant de poursuivre.');
-    translateError(502,error.statusCode === 400 && error.stripeError === 'invalid_request_error' ? 'Stripe n’a pas pu compléter le remboursement.' : 'Résultat Stripe incertain. Réessayez la même opération de remboursement.');
+    const failed = error.statusCode === 400 && error.stripeError === 'invalid_request_error';
+    translateError(502,failed ? 'Stripe n’a pas pu compléter le remboursement.' : 'Résultat Stripe incertain. Réessayez la même opération de remboursement.',failed ? 'failed' : 'uncertain');
   }
 }
 
@@ -4177,23 +4290,7 @@ function setCheckoutCancelled(db, order, reason, by) {
 function reconcileLatePayment(db, order) {
   const reason = orderCancellation.cancellationDetails(order)?.reason;
   const expired = ['reservation_expired','stripe_cancelled','payment_setup_failed'].includes(reason);
-  let reserved = false;
-  if (expired && (order.inventoryRestocked || order.eventSeatsReleased)) {
-    const inventory = order.inventoryRestocked ? validateInventory(db, order.items || []) : {};
-    const tickets = order.eventSeatsReleased ? validateEventSeats(db, order.items || []) : {};
-    if (!inventory.error && !tickets.error) {
-      if (order.inventoryRestocked) {
-        const result = reserveInventoryForItems(db, order.items || [], order.id);
-        order.inventoryRestocked = false;
-        order.inventoryReservation = { tracked:result.tracked, recoveredAt:new Date().toISOString(), releasedAt:'' };
-      }
-      if (order.eventSeatsReleased) {
-        reserveEventSeatsForItems(db, order.items || []);
-        order.eventSeatsReleased = false;
-      }
-      reserved = true;
-    }
-  }
+  const reserved = expired && (order.inventoryRestocked || order.eventSeatsReleased) && !recoverOrderReservations(db,order).error;
   order.paymentResolution = { required:true, reason:expired ? (reserved ? 'reservation_recovered' : 'reservation_unavailable') : 'order_cancelled', at:new Date().toISOString() };
 }
 

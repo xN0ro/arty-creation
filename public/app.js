@@ -1085,6 +1085,13 @@ function logout(s){artyFetch('/api/users/logout',{method:'POST',headers:authH()}
 
 // ===== GOOGLE =====
 function googleIcon(){return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>`}
+let initializedGoogleClient = '';
+let googleLinkAction = null;
+function initializeGoogleClient(){
+  if(initializedGoogleClient===googleClientId)return;
+  google.accounts.id.initialize({client_id:googleClientId,callback:handleGoogle,auto_select:false,cancel_on_tap_outside:true});
+  initializedGoogleClient=googleClientId;
+}
 function initGoogleSignIn(retry=0){
   const w=document.getElementById('googleBtnWrap');if(!w)return;
   if(!googleClientId||googleClientId==='YOUR_GOOGLE_CLIENT_ID_HERE'){
@@ -1097,7 +1104,7 @@ function initGoogleSignIn(retry=0){
     return;
   }
   try{
-    google.accounts.id.initialize({client_id:googleClientId,callback:handleGoogle,auto_select:false,cancel_on_tap_outside:true});
+    initializeGoogleClient();
     w.innerHTML='';
     google.accounts.id.renderButton(w,{theme:'outline',size:'large',width:380,text:'continue_with',shape:'pill',locale:I18n.language()});
   }catch(err){
@@ -1105,7 +1112,49 @@ function initGoogleSignIn(retry=0){
     w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" onclick="showToast('Google non disponible pour ce domaine. Vérifiez Authorized JavaScript origins.','error')">${googleIcon()}Google non disponible</button>`;
   }
 }
-async function handleGoogle(r){try{const res=await artyFetch('/api/users/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.credential,...(document.getElementById('tabRegister')?.classList.contains('active') ? selectedMarketingOptIn('regMarketingOptIn') : {})})});const d=await res.json();if(!res.ok)return showToast(d.error||I18n.t('Connexion Google impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(I18n.msg`Bienvenue, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Échec Google'),'error')}}
+function renderProfileGoogleLink(){
+  if(currentUser.googleLinked)return I18n.html`<p class="account-security-note">Identité Google associée</p>`;
+  if(!googleClientId || googleClientId==='YOUR_GOOGLE_CLIENT_ID_HERE')return '';
+  if(!currentUser.emailVerified)return I18n.html`<p class="account-security-note">Vérifiez votre courriel avant d’associer Google.</p>`;
+  return I18n.html`<div class="account-provider-card"><div><strong>Associer Google</strong><p>Choisissez une identité Google qui utilise le courriel de ce compte.</p><div id="profileGoogleLinkButton"></div></div></div>`;
+}
+function initProfileGoogleLink(retry=0){
+  const button=document.getElementById('profileGoogleLinkButton');
+  if(!button || !currentUser?.emailVerified || currentUser.googleLinked || !authToken)return;
+  if(googleLinkAction?.button===button && googleLinkAction.token===authToken)return;
+  if(!window.google?.accounts?.id){
+    button.textContent=I18n.t(retry<24?'Chargement de Google...':'Google non disponible');
+    if(retry<24)setTimeout(()=>initProfileGoogleLink(retry+1),250);
+    return;
+  }
+  try{
+    initializeGoogleClient();
+    const state='link-'+crypto.randomUUID();
+    googleLinkAction={state,button,token:authToken,userId:currentUser.id};
+    button.textContent='';
+    google.accounts.id.renderButton(button,{theme:'outline',size:'large',text:'continue_with',shape:'pill',locale:I18n.language(),state});
+  }catch{
+    googleLinkAction=null;
+    button.textContent=I18n.t('Google non disponible');
+  }
+}
+async function completeGoogleLink(response){
+  const action=googleLinkAction;
+  if(!action || response.state!==action.state || authToken!==action.token || currentUser?.id!==action.userId)return;
+  try{
+    const result=await artyFetch('/api/users/google/link',{method:'POST',headers:authH(),body:JSON.stringify({credential:response.credential})});
+    const data=await result.json().catch(()=>({}));
+    if(authToken!==action.token || currentUser?.id!==action.userId)return;
+    if(!result.ok)return showToast(data.error||I18n.t('Association Google impossible'),'error');
+    currentUser=data.user;
+    googleLinkAction=null;
+    localStorage.setItem('arty_user',JSON.stringify(currentUser));
+    updateAuthUI();
+    if(document.getElementById('profileGoogleLinkButton')===action.button)await renderProfilePage();
+    showToast(I18n.t('Identité Google associée'),'success');
+  }catch{showToast(I18n.t('Association Google impossible'),'error')}
+}
+async function handleGoogle(r){if(String(r.state||'').startsWith('link-'))return completeGoogleLink(r);try{const res=await artyFetch('/api/users/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.credential,...(document.getElementById('tabRegister')?.classList.contains('active') ? selectedMarketingOptIn('regMarketingOptIn') : {})})});const d=await res.json();if(!res.ok)return showToast(d.error||I18n.t('Connexion Google impossible'),'error');authToken=d.token;currentUser=d.user;localStorage.setItem('arty_token',authToken);localStorage.setItem('arty_user',JSON.stringify(currentUser));updateAuthUI();closeModal('auth');refreshCheckoutIfOpen();showToast(I18n.msg`Bienvenue, ${currentUser.name}!`,'success')}catch{showToast(I18n.t('Échec Google'),'error')}}
 
 // ===== BOOKING =====
 function openBooking(eventId){
@@ -1878,26 +1927,98 @@ function renderAdminOrders(){
   panel.innerHTML=I18n.html`<div class="admin-form-card"><h3>Commandes & remboursements</h3><p class="admin-help">Les commandes réduisent l’inventaire automatiquement. Si vous annulez ou remboursez avec retour stock, l’inventaire est remis.</p></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Commande</th><th>Client</th><th>Articles</th><th>Total</th><th>Paiement</th><th>Statut / action</th></tr></thead><tbody>${rows||I18n.html('<tr><td colspan="6" class="admin-muted">Aucune commande pour le moment.</td></tr>')}</tbody></table></div><div class="admin-section-title"><h3>Historique des remboursements</h3><p>Pour l’instant c’est un registre interne. Quand Stripe/Square/Moneris sera branché, l’action pourra déclencher le vrai remboursement.</p></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Remboursement</th><th>Commande</th><th>Montant</th><th>Raison</th><th>Statut</th></tr></thead><tbody>${refundRows||I18n.html('<tr><td colspan="5" class="admin-muted">Aucun remboursement.</td></tr>')}</tbody></table></div>`;
 }
 async function updateOrderStatus(id,status){try{const r=await artyFetch(`/api/admin/orders/${encodeURIComponent(id)}/status`,{method:'PUT',headers:authH(),body:JSON.stringify({status})});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');showToast(I18n.t('Statut mis à jour'),'success');await loadAdminData()}catch{showToast(I18n.t('Erreur'),'error')}}
-async function createRefund(orderId){
-  const o=adminOrders.find(x=>String(x.id)===String(orderId));if(!o)return;
-  if(o.isTest||o.paymentProvider!=='stripe'||!o.paymentReference||!['paid','refund_needed'].includes(o.paymentStatus)||Number(o.refundPendingTotal||0)>0)return showToast(I18n.t('Aucun paiement Stripe confirmé à rembourser pour cette commande'),'error');
-  const remaining=Math.max(0,Number(o.total||0)-Number(o.refundedTotal||0)-Number(o.refundPendingTotal||0));
-  if(remaining<=0)return showToast(I18n.t('Aucun montant remboursable'),'error');
-  const raw=prompt(`Montant à rembourser (max ${I18n.currency(toMoney(remaining))})`,toMoney(remaining));if(raw===null)return;
-  const amount=Number(raw);if(!Number.isFinite(amount)||amount<=0||amount>remaining)return showToast(I18n.t('Montant de remboursement invalide'),'error');
-  const reason=prompt(I18n.t('Raison du remboursement'),I18n.t('Demande client'))||I18n.t('Demande client');
-  const full=Math.abs(amount-remaining)<0.01;
-  const restock=full?confirm(I18n.t('Remettre les produits physiques en inventaire après confirmation du remboursement Stripe?')):false;
-  if(!confirm(I18n.msg`Confirmer le remboursement de ${I18n.currency(toMoney(amount))}? ARTY enverra maintenant le remboursement directement à Stripe et l’argent retournera au mode de paiement original.`))return;
-  try{
-    const r=await artyFetch(`/api/admin/orders/${encodeURIComponent(orderId)}/refund`,{method:'POST',headers:authH(),body:JSON.stringify({amount,reason,restock})}),d=await r.json().catch(()=>({}));
-    if(!r.ok)return showToast(d.error||I18n.t('Remboursement impossible'),'error');
-    const pending=['pending','requires_action'].includes(String(d.stripeStatus||''));
-    showToast(pending?I18n.t('Remboursement accepté par Stripe et en traitement'):I18n.t('Remboursement effectué dans Stripe'),'success');
-    await loadAdminData();
-  }catch{showToast(I18n.t('Erreur de connexion'),'error')}
+const activeRefundActions=new Set();
+function refundStorageName(kind,id){
+  return 'arty_refund_action:'+String(currentUser?.id)+':'+kind+':'+String(id);
 }
-
+function readRefundAction(kind,id){
+  const raw=localStorage.getItem(refundStorageName(kind,id));
+  if(raw===null)return null;
+  const action=JSON.parse(raw);
+  if(!action || typeof action.key!=='string' || !action.body)throw Error('Invalid saved refund action');
+  return action;
+}
+function hasSavedRefundAction(kind,id){
+  try{return !!readRefundAction(kind,id)}catch{return false}
+}
+function refundActionLabel(kind,id){
+  return I18n.t(hasSavedRefundAction(kind,id)?'Réessayer le remboursement':'Effectuer un remboursement');
+}
+function promptRefundInputs(remaining,allowRestock){
+  if(remaining<=0){showToast(I18n.t('Aucun montant remboursable'),'error');return null;}
+  const raw=prompt(I18n.msg`Montant à rembourser (max ${I18n.currency(toMoney(remaining))})`,toMoney(remaining));
+  if(raw===null)return null;
+  const amount=Number(raw);
+  if(!Number.isFinite(amount)||amount<=0||amount>remaining){showToast(I18n.t('Montant de remboursement invalide'),'error');return null;}
+  const reason=prompt(I18n.t('Raison du remboursement'),I18n.t('Demande client'));
+  if(reason===null)return null;
+  const restock=allowRestock && Math.abs(amount-remaining)<0.01 && confirm(I18n.t('Remettre les produits physiques en inventaire après confirmation du remboursement Stripe?'));
+  if(!confirm(I18n.msg`Confirmer le remboursement de ${I18n.currency(toMoney(amount))}? ARTY enverra le remboursement directement à Stripe et au mode de paiement original du client.`))return null;
+  return {amount,reason:reason || I18n.t('Demande client'),...(allowRestock?{restock}:{})};
+}
+async function submitRefundAction(kind,id,prepare,refresh){
+  const storageName=refundStorageName(kind,id);
+  if(!authToken || currentUser?.id==null || activeRefundActions.has(storageName))return;
+  activeRefundActions.add(storageName);
+  try{
+    let action;
+    try{
+      action=readRefundAction(kind,id);
+      if(action){
+        if(!confirm(I18n.t('Vérifier ou réessayer la demande de remboursement précédente?')))return;
+      }else{
+        const body=prepare();
+        if(!body)return;
+        action={key:crypto.randomUUID(),body};
+        localStorage.setItem(storageName,JSON.stringify(action));
+      }
+    }catch{
+      showToast(I18n.t('Impossible de conserver cette demande de remboursement sur cet appareil.'),'error');
+      return;
+    }
+    const collection=kind==='order'?'orders':'event-requests';
+    let response,data;
+    try{
+      response=await artyFetch('/api/admin/'+collection+'/'+encodeURIComponent(id)+'/refund',{
+        method:'POST',headers:{...authH(),'Idempotency-Key':action.key},body:JSON.stringify(action.body)
+      });
+      data=await response.json();
+    }catch{
+      showToast(I18n.t('Résultat incertain. Réessayez la demande de remboursement précédente.'),'error');
+      return;
+    }
+    const status=String(data.stripeStatus||'');
+    if(['succeeded','failed','canceled'].includes(status) || ['failed','rejected'].includes(data.operationStatus)){
+      // Another tab may already have resolved this operation and begun a new one.
+      if(readRefundAction(kind,id)?.key===action.key)localStorage.removeItem(storageName);
+    }
+    if(!response.ok){
+      showToast(data.error||I18n.t('Remboursement impossible'),'error');
+      return;
+    }
+    if(['pending','requires_action'].includes(status)){
+      showToast(I18n.t('Remboursement accepté par Stripe et en traitement'),'success');
+    }else if(status==='succeeded'){
+      showToast(I18n.t(data.replayed?'Ce remboursement avait déjà été effectué.':'Remboursement effectué dans Stripe'),'success');
+    }else{
+      showToast(I18n.t('Résultat incertain. Réessayez la demande de remboursement précédente.'),'error');
+      return;
+    }
+    await refresh();
+  }catch{showToast(I18n.t('Erreur de connexion'),'error')}
+  finally{activeRefundActions.delete(storageName)}
+}
+async function createRefund(orderId){
+  const order=adminOrders.find(item=>String(item.id)===String(orderId));
+  if(!order)return;
+  return submitRefundAction('order',orderId,()=>{
+    if(order.isTest||order.paymentProvider!=='stripe'||!order.paymentReference||!['paid','refund_needed'].includes(order.paymentStatus)||Number(order.refundPendingTotal||0)>0){
+      showToast(I18n.t('Aucun paiement Stripe confirmé à rembourser pour cette commande'),'error');
+      return null;
+    }
+    return promptRefundInputs(Math.max(0,Number(order.total||0)-Number(order.refundedTotal||0)-Number(order.refundPendingTotal||0)),true);
+  },loadAdminData);
+}
 
 // ===== CUSTOM PRODUCTS =====
 let customPhotoState={image:'',size:'moyen',notes:''};
@@ -2684,7 +2805,7 @@ async function renderProfilePage(){
         <section class="account-panel" id="panel-orders" data-account-panel="orders"><div class="account-panel-head"><div><span>Commandes</span><h2>Suivi de vos achats</h2><p>Consultez vos commandes, événements privés, paiements et détails de livraison.</p></div><button type="button" class="btn btn-orange btn-sm" onclick="navigate('#/paintings')">Magasiner</button></div><div class="account-summary-grid" id="profileOrderSummary"></div><div id="ordersWrap" class="account-order-list"><div class="account-loading"></div><div class="account-loading"></div></div><div class="account-private-event-section"><div class="account-card-title">${profileIcon('calendar')}<div><h3>Événements privés & devis</h3><p>Retrouvez vos demandes, créations, devis et paiements d’événements privés.</p></div></div><div id="privateEventPurchasesWrap" class="account-private-event-list"><div class="account-loading"></div></div></div></section>
         <section class="account-panel" id="panel-bookings" data-account-panel="bookings"><div class="account-panel-head"><div><span>Réservations</span><h2>Vos activités ARTY</h2><p>Retrouvez les événements et le nombre de places réservées.</p></div><button type="button" class="btn btn-orange btn-sm" onclick="navigate('#/party')">Voir les événements</button></div><div id="bookingsWrap" class="account-booking-list"><div class="account-loading"></div></div></section>
         <section class="account-panel" id="panel-support" data-account-panel="support"><div class="account-panel-head"><div><span>Service à la clientèle</span><h2>Comment pouvons-nous vous aider?</h2><p>Envoyez une demande et suivez la réponse directement dans votre compte.</p></div></div><div class="account-support-layout"><form class="account-form-card" onsubmit="submitProfileSupport(event)"><div class="account-card-title">${profileIcon('support')}<div><h3>Nouvelle demande</h3><p>Donnez-nous les informations nécessaires pour vous aider.</p></div></div><div class="account-form-grid"><div class="form-group"><label>Sujet</label><select id="supportTopic"><option value="commande">Commande</option><option value="livraison">Livraison</option><option value="produit">Produit</option><option value="paiement">Paiement</option><option value="événement">Événement</option><option value="autre">Autre</option></select></div><div class="form-group"><label>Commande concernée</label><select id="supportOrderId"><option value="">Aucune commande</option></select></div></div><div class="form-group"><label>Objet de la demande</label><input id="supportSubject" maxlength="120" placeholder="Ex: Question concernant la livraison"></div><div class="form-group"><label>Message</label><textarea id="supportMessage" maxlength="2400" placeholder="Expliquez-nous votre demande"></textarea></div><button class="btn btn-orange" id="supportSubmitButton" type="submit">Envoyer la demande</button></form><div class="account-support-history"><div class="account-card-title">${profileIcon('receipt')}<div><h3>Vos demandes</h3><p>Consultez leur statut et les réponses reçues.</p></div></div><div id="supportRequestsWrap"><div class="account-loading"></div></div></div></div></section>
-        <section class="account-panel" id="panel-settings" data-account-panel="settings"><div class="account-panel-head"><div><span>Paramètres</span><h2>Informations du compte</h2><p>Gardez vos coordonnées et votre adresse de livraison à jour.</p></div></div><div class="account-settings-grid"><form class="account-form-card account-settings-primary" onsubmit="updateProfile(event)"><div class="account-card-title">${profileIcon('user')}<div><h3>Profil et livraison</h3><p>Ces renseignements simplifient vos prochaines commandes.</p></div></div><div class="account-form-grid"><div class="form-group"><label>Nom complet</label><input id="profileName" value="${safeAttr(currentUser.name||'')}" autocomplete="name"></div><div class="form-group"><label>Téléphone</label><input id="profilePhone" value="${safeAttr(currentUser.phone||'')}" autocomplete="tel" placeholder="Numéro de téléphone"></div></div><div class="form-group"><label>Courriel</label><input value="${safeAttr(currentUser.email||'')}" disabled></div><div class="form-group"><label>Adresse</label><input id="profileAddress" value="${safeAttr(address.line1||'')}" autocomplete="street-address" placeholder="Numéro, rue, appartement"></div><div class="account-form-grid"><div class="form-group"><label>Ville</label><input id="profileCity" value="${safeAttr(address.city||'')}" autocomplete="address-level2"></div><div class="form-group"><label>Province</label><input id="profileProvince" value="${safeAttr(address.province||'QC')}" autocomplete="address-level1"></div><div class="form-group"><label>Code postal</label><input id="profilePostal" value="${safeAttr(address.postal||'')}" autocomplete="postal-code"></div><div class="form-group"><label>Pays</label><input id="profileCountry" value="${safeAttr(address.country||'Canada')}" autocomplete="country-name"></div></div><button class="btn btn-orange" id="profileSaveButton" type="submit">Enregistrer les modifications</button></form><div class="account-settings-stack"><section class="account-form-card"><div class="account-card-title">${profileIcon('lock')}<div><h3>Sécurité et connexion</h3><p>Votre compte est connecté avec ${safeText(provider)}.</p></div></div>${currentUser.provider==='local'?I18n.html`<div class="form-group"><label>Mot de passe actuel</label><div class="account-password-field"><input type="password" id="pCurPw" autocomplete="current-password"><button type="button" onclick="togglePasswordField('pCurPw',this)">Voir</button></div></div><div class="form-group"><label>Nouveau mot de passe</label><div class="account-password-field"><input type="password" id="pNewPw" autocomplete="new-password"><button type="button" onclick="togglePasswordField('pNewPw',this)">Voir</button></div></div><div class="form-group"><label>Confirmer le nouveau mot de passe</label><input type="password" id="pNewPwConfirm" autocomplete="new-password"></div><p class="account-security-note">Laissez les champs vides pour conserver votre mot de passe actuel.</p>`:I18n.html`<div class="account-provider-card"><div class="account-provider-mark">G</div><div><strong>Compte Google connecté</strong><span>La sécurité du mot de passe est gérée par Google.</span></div></div>`}</section><section class="account-form-card account-session-card"><div class="account-card-title">${profileIcon('logout')}<div><h3>Session active</h3><p>Vous êtes actuellement connecté sur cet appareil.</p></div></div><button type="button" class="btn btn-ghost" onclick="logout()">Se déconnecter</button></section></div></div></section>
+        <section class="account-panel" id="panel-settings" data-account-panel="settings"><div class="account-panel-head"><div><span>Paramètres</span><h2>Informations du compte</h2><p>Gardez vos coordonnées et votre adresse de livraison à jour.</p></div></div><div class="account-settings-grid"><form class="account-form-card account-settings-primary" onsubmit="updateProfile(event)"><div class="account-card-title">${profileIcon('user')}<div><h3>Profil et livraison</h3><p>Ces renseignements simplifient vos prochaines commandes.</p></div></div><div class="account-form-grid"><div class="form-group"><label>Nom complet</label><input id="profileName" value="${safeAttr(currentUser.name||'')}" autocomplete="name"></div><div class="form-group"><label>Téléphone</label><input id="profilePhone" value="${safeAttr(currentUser.phone||'')}" autocomplete="tel" placeholder="Numéro de téléphone"></div></div><div class="form-group"><label>Courriel</label><input value="${safeAttr(currentUser.email||'')}" disabled></div><div class="form-group"><label>Adresse</label><input id="profileAddress" value="${safeAttr(address.line1||'')}" autocomplete="street-address" placeholder="Numéro, rue, appartement"></div><div class="account-form-grid"><div class="form-group"><label>Ville</label><input id="profileCity" value="${safeAttr(address.city||'')}" autocomplete="address-level2"></div><div class="form-group"><label>Province</label><input id="profileProvince" value="${safeAttr(address.province||'QC')}" autocomplete="address-level1"></div><div class="form-group"><label>Code postal</label><input id="profilePostal" value="${safeAttr(address.postal||'')}" autocomplete="postal-code"></div><div class="form-group"><label>Pays</label><input id="profileCountry" value="${safeAttr(address.country||'Canada')}" autocomplete="country-name"></div></div><button class="btn btn-orange" id="profileSaveButton" type="submit">Enregistrer les modifications</button></form><div class="account-settings-stack"><section class="account-form-card"><div class="account-card-title">${profileIcon('lock')}<div><h3>Sécurité et connexion</h3><p>Votre compte est connecté avec ${safeText(provider)}.</p></div></div>${(currentUser.provider==='local'||currentUser.linkedProviders?.includes('local'))?I18n.html`<div class="form-group"><label>Mot de passe actuel</label><div class="account-password-field"><input type="password" id="pCurPw" autocomplete="current-password"><button type="button" onclick="togglePasswordField('pCurPw',this)">Voir</button></div></div><div class="form-group"><label>Nouveau mot de passe</label><div class="account-password-field"><input type="password" id="pNewPw" autocomplete="new-password"><button type="button" onclick="togglePasswordField('pNewPw',this)">Voir</button></div></div><div class="form-group"><label>Confirmer le nouveau mot de passe</label><input type="password" id="pNewPwConfirm" autocomplete="new-password"></div><p class="account-security-note">Laissez les champs vides pour conserver votre mot de passe actuel.</p>`:currentUser.googleLinked?I18n.html`<div class="account-provider-card"><div class="account-provider-mark">G</div><div><strong>Compte Google connecté</strong><span>La sécurité du mot de passe est gérée par Google.</span></div></div>`:''}${renderProfileGoogleLink()}</section><section class="account-form-card account-session-card"><div class="account-card-title">${profileIcon('logout')}<div><h3>Session active</h3><p>Vous êtes actuellement connecté sur cet appareil.</p></div></div><button type="button" class="btn btn-ghost" onclick="logout()">Se déconnecter</button></section></div></div></section>
       </main>
     </div>
     <div class="account-order-modal" id="profileOrderModal" hidden><button type="button" class="account-modal-backdrop" onclick="closeProfileOrder()" aria-label="Fermer"></button><section class="account-order-sheet" role="dialog" aria-modal="true" aria-labelledby="profileOrderTitle"><button type="button" class="account-sheet-close" onclick="closeProfileOrder()" aria-label="Fermer">×</button><div id="profileOrderDetail"></div></section></div>`;
@@ -2695,6 +2816,7 @@ function switchProfileTab(tab){
   profileActiveTab=['orders','bookings','support','settings'].includes(tab)?tab:'orders';
   document.querySelectorAll('[data-profile-tab]').forEach(button=>button.classList.toggle('active',button.dataset.profileTab===profileActiveTab));
   document.querySelectorAll('[data-account-panel]').forEach(panel=>panel.classList.toggle('active',panel.dataset.accountPanel===profileActiveTab));
+  if(profileActiveTab==='settings')initProfileGoogleLink();
 }
 function switchPTab(tab){switchProfileTab(tab)}
 function profilePrivateEventPathLabel(path){return {inventory:I18n.t('Kits du catalogue'),custom:I18n.t('Création Studio personnalisée'),expert:I18n.t('Accompagnement expert')}[path]||I18n.t('Événement privé')}
@@ -2844,7 +2966,7 @@ function adminCancellationDetailHtml(order){
    (info.note?'<p class="admin-cancel-note">'+safeText(info.note)+'</p>':'')+warning+'</section>';
 }
 
-function adminPaymentMeta(status,resolution){if(resolution?.required)return{label:I18n.t(resolution.reason==='payment_setup_uncertain'?'Paiement Stripe à vérifier':'Payée — intervention requise'),className:'pending'};const key=String(status||'pending').toLowerCase(),map={paid:[I18n.t('Paiement confirmé'),'ok'],pending:[I18n.t('En attente'),'pending'],cancelled:[I18n.t('Annulé'),'out'],refund_needed:[I18n.t('Remboursement requis'),'pending'],refund_pending:[I18n.t('Remboursement en cours'),'pending'],refunded:[I18n.t('Remboursé'),'out'],provider_not_connected:[I18n.t('Paiement à confirmer'),'pending']};const value=map[key]||[status||I18n.t('À confirmer'),'pending'];return{label:value[0],className:value[1]}}
+function adminPaymentMeta(status,resolution){if(resolution?.required&&resolution.reason==='reservation_unavailable')return{label:I18n.t('Réservation à rétablir'),className:'pending'};if(resolution?.required)return{label:I18n.t(resolution.reason==='payment_setup_uncertain'?'Paiement Stripe à vérifier':'Payée — intervention requise'),className:'pending'};const key=String(status||'pending').toLowerCase(),map={paid:[I18n.t('Paiement confirmé'),'ok'],pending:[I18n.t('En attente'),'pending'],cancelled:[I18n.t('Annulé'),'out'],refund_needed:[I18n.t('Remboursement requis'),'pending'],refund_pending:[I18n.t('Remboursement en cours'),'pending'],refunded:[I18n.t('Remboursé'),'out'],provider_not_connected:[I18n.t('Paiement à confirmer'),'pending']};const value=map[key]||[status||I18n.t('À confirmer'),'pending'];return{label:value[0],className:value[1]}}
 function adminOrderItemDetails(item){
   const custom=item.customData||{},details=[];
   if(custom.kind==='event-ticket'){
@@ -2931,7 +3053,7 @@ function openAdminOrderDetail(orderId){
     return '<div class="admin-order-history-entry"><span></span><div><strong>'+safeText(profileStatusMeta(entry.to).label)+'</strong><small>'+profileDate(entry.at,true)+'</small>'+(reason?'<small>'+safeText(reason)+'</small>':'')+'</div></div>';
   }).join('');
   const paymentProviderLabel=order.paymentProvider==='stripe'?'Stripe':order.paymentProvider&&order.paymentProvider!=='not_connected'?order.paymentProvider:I18n.t('À confirmer');
-  content.innerHTML=I18n.html`<header class="admin-order-detail-head"><div><span>Commande ${safeText(order.id)}</span><h2 id="adminOrderDetailTitle">Détails de la commande</h2><p>Reçue le ${profileDate(order.createdAt,true)}</p></div><div>${order.isTest?'<b class="admin-test-badge admin-test-badge-large">TEST</b>':''}<b class="account-status ${statusMeta.className}">${safeText(statusMeta.label)}</b><b class="admin-status ${payment.className}">${safeText(payment.label)}</b></div></header><div class="admin-order-detail-summary"><div>${profileIcon('receipt')}<span>Total de la commande<strong>${I18n.currency(toMoney(order.total))}</strong></span></div><div>${profileIcon('orders')}<span>${quantityLabel}<strong>${items.reduce((total,item)=>total+(Number(item.qty)||1),0)}</strong></span></div><div>${profileIcon('user')}<span>Type de commande<strong>${order.checkoutMode==='account'?I18n.t('Compte client'):I18n.t('Commande invité')}</strong></span></div></div><div class="admin-order-detail-columns"><main><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('user')}<h3>Informations du client</h3></div><span>Pour communiquer au besoin</span></div><div class="admin-customer-info"><div><span>Nom complet</span><strong>${safeText(customer.name||I18n.t('Non indiqué'))}</strong></div><div><span>Courriel</span><strong>${safeText(email||I18n.t('Non indiqué'))}</strong></div><div><span>Téléphone</span><strong>${safeText(phone||I18n.t('Non indiqué'))}</strong></div></div><div class="admin-contact-actions">${email?I18n.html`<a href="mailto:${safeAttr(email)}">Envoyer un courriel</a>`:''}${phoneHref?I18n.html`<a href="tel:${safeAttr(phoneHref)}">Appeler le client</a>`:''}</div></section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('location')}<h3>Adresse de livraison</h3></div><button type="button" onclick="copyAdminShippingAddress('${safeAttr(order.id)}')">Copier l’adresse</button></div><address><strong>${safeText(customer.name||'')}</strong><span>${safeText(address.line1||I18n.t('Adresse non indiquée'))}</span><span>${safeText([address.city,address.province,address.postal].filter(Boolean).join(', '))}</span><span>${safeText(address.country||'')}</span></address>${address.notes?I18n.html`<div class="admin-shipping-note"><strong>Instructions de livraison</strong><p>${safeText(address.notes)}</p></div>`:''}</section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('orders')}<h3>Produits commandés</h3></div><span>${items.length} produit${items.length>1?'s':''}</span></div><div class="admin-order-detail-items">${itemRows||I18n.html('<p class="admin-muted">Aucun produit enregistré.</p>')}</div><div class="admin-order-detail-totals"><div><span>Sous-total</span><strong>${I18n.currency(toMoney(order.subtotal??order.total))}</strong></div>${Number(order.discountTotal)>0?I18n.html`<div class="discount"><span>Rabais</span><strong>− ${I18n.currency(toMoney(order.discountTotal))}</strong></div>`:''}${Number(order.refundedTotal)>0?I18n.html`<div><span>Montant remboursé</span><strong>− ${I18n.currency(toMoney(order.refundedTotal))}</strong></div>`:''}${Number(order.refundPendingTotal)>0?I18n.html`<div><span>Remboursement en cours</span><strong>${I18n.currency(toMoney(order.refundPendingTotal))}</strong></div>`:''}<div class="total"><span>Total</span><strong>${I18n.currency(toMoney(order.total))}</strong></div></div></section></main><aside><section class="admin-order-detail-card admin-order-management"><div class="admin-order-detail-title"><div>${profileIcon('truck')}<h3>Statut et suivi</h3></div></div><div class="form-group"><label>Statut de la commande</label><select id="detailStatus-${domId}" onchange="toggleAdminOrderCancelNote('${safeAttr(domId)}')">${adminOrderStatusOptions(order.status)}</select></div><div class="form-group" id="detailCancelNoteWrap-${domId}" style="${order.status==='annulée'?'':'display:none'}"><label>${I18n.language?.()==='en'?'Additional cancellation note (optional)':'Note d’annulation complémentaire (facultative)'}</label><textarea id="detailCancelNote-${domId}" rows="2" maxlength="500" placeholder="${I18n.language?.()==='en'?'For example, customer requested cancellation':'Ex. : annulation demandée par le client'}">${safeText(order.cancellation?.note||'')}</textarea></div><div class="form-group"><label>Transporteur</label><input id="detailCarrier-${domId}" value="${safeAttr(tracking.carrier||'')}" placeholder="Ex: Postes Canada"></div><div class="form-group"><label>Numéro de suivi</label><input id="detailNumber-${domId}" value="${safeAttr(tracking.number||'')}" placeholder="Numéro de suivi"></div><div class="form-group"><label>Livraison estimée</label><input id="detailDate-${domId}" type="date" value="${safeAttr(tracking.estimatedDelivery||'')}"></div><div class="form-group"><label>Lien de suivi</label><input id="detailUrl-${domId}" value="${safeAttr(tracking.url||'')}" placeholder="https://..."></div><button class="btn btn-teal" type="button" id="detailSave-${domId}" onclick="saveAdminOrderDetail('${safeAttr(order.id)}','${safeAttr(domId)}')">Enregistrer les changements</button></section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Paiement</h3></div></div><div class="admin-payment-details"><div><span>Statut</span><strong>${safeText(payment.label)}</strong></div><div><span>Mode</span><strong>${safeText(paymentProviderLabel)}</strong></div><div><span>Environnement</span><strong>${safeText(order.isTest?I18n.t('Test / Sandbox'):I18n.t('Réel'))}</strong></div>${order.paymentReference?I18n.html`<div><span>Référence</span><strong>${safeText(order.paymentReference)}</strong></div>`:''}</div><div class="admin-test-order-control"><strong>${order.isTest?I18n.t('Commande de test'):I18n.t('Vente réelle')}</strong><p>${order.isTest?I18n.t('Cette commande est conservée pour référence, mais elle ne compte pas dans les statistiques.'):I18n.t('Cette commande compte dans le chiffre d’affaires et les statistiques du tableau de bord.')}</p><button type="button" class="btn btn-ghost btn-sm" onclick="setAdminOrderTestFlag('${safeAttr(order.id)}',${order.isTest?'false':'true'})">${order.isTest?I18n.t('Compter comme vente réelle'):I18n.t('Marquer comme commande TEST')}</button></div>${remaining>0&&!order.isTest&&order.paymentProvider==='stripe'&&!!order.paymentReference&&['paid','refund_needed'].includes(order.paymentStatus)&&Number(order.refundPendingTotal||0)<=0?I18n.html`<button class="admin-refund-button" type="button" onclick="closeAdminOrderDetail();createRefund('${safeAttr(order.id)}')">Effectuer un remboursement</button>`:''}${order.paymentStatus==='pending'&&!order.paymentResolution?.required?I18n.html`<p class="admin-muted" style="margin-top:12px">Aucun paiement n’a encore été encaissé. Cette commande ne peut pas être remboursée. Annulez-la si le client a abandonné le paiement.</p>`:''}</section>${adminCancellationDetailHtml(order)}${history?I18n.html`<section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Historique</h3></div></div><div class="admin-order-history">${history}</div></section>`:''}</aside></div>`;
+  content.innerHTML=I18n.html`<header class="admin-order-detail-head"><div><span>Commande ${safeText(order.id)}</span><h2 id="adminOrderDetailTitle">Détails de la commande</h2><p>Reçue le ${profileDate(order.createdAt,true)}</p></div><div>${order.isTest?'<b class="admin-test-badge admin-test-badge-large">TEST</b>':''}<b class="account-status ${statusMeta.className}">${safeText(statusMeta.label)}</b><b class="admin-status ${payment.className}">${safeText(payment.label)}</b></div></header><div class="admin-order-detail-summary"><div>${profileIcon('receipt')}<span>Total de la commande<strong>${I18n.currency(toMoney(order.total))}</strong></span></div><div>${profileIcon('orders')}<span>${quantityLabel}<strong>${items.reduce((total,item)=>total+(Number(item.qty)||1),0)}</strong></span></div><div>${profileIcon('user')}<span>Type de commande<strong>${order.checkoutMode==='account'?I18n.t('Compte client'):I18n.t('Commande invité')}</strong></span></div></div><div class="admin-order-detail-columns"><main><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('user')}<h3>Informations du client</h3></div><span>Pour communiquer au besoin</span></div><div class="admin-customer-info"><div><span>Nom complet</span><strong>${safeText(customer.name||I18n.t('Non indiqué'))}</strong></div><div><span>Courriel</span><strong>${safeText(email||I18n.t('Non indiqué'))}</strong></div><div><span>Téléphone</span><strong>${safeText(phone||I18n.t('Non indiqué'))}</strong></div></div><div class="admin-contact-actions">${email?I18n.html`<a href="mailto:${safeAttr(email)}">Envoyer un courriel</a>`:''}${phoneHref?I18n.html`<a href="tel:${safeAttr(phoneHref)}">Appeler le client</a>`:''}</div></section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('location')}<h3>Adresse de livraison</h3></div><button type="button" onclick="copyAdminShippingAddress('${safeAttr(order.id)}')">Copier l’adresse</button></div><address><strong>${safeText(customer.name||'')}</strong><span>${safeText(address.line1||I18n.t('Adresse non indiquée'))}</span><span>${safeText([address.city,address.province,address.postal].filter(Boolean).join(', '))}</span><span>${safeText(address.country||'')}</span></address>${address.notes?I18n.html`<div class="admin-shipping-note"><strong>Instructions de livraison</strong><p>${safeText(address.notes)}</p></div>`:''}</section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('orders')}<h3>Produits commandés</h3></div><span>${items.length} produit${items.length>1?'s':''}</span></div><div class="admin-order-detail-items">${itemRows||I18n.html('<p class="admin-muted">Aucun produit enregistré.</p>')}</div><div class="admin-order-detail-totals"><div><span>Sous-total</span><strong>${I18n.currency(toMoney(order.subtotal??order.total))}</strong></div>${Number(order.discountTotal)>0?I18n.html`<div class="discount"><span>Rabais</span><strong>− ${I18n.currency(toMoney(order.discountTotal))}</strong></div>`:''}${Number(order.refundedTotal)>0?I18n.html`<div><span>Montant remboursé</span><strong>− ${I18n.currency(toMoney(order.refundedTotal))}</strong></div>`:''}${Number(order.refundPendingTotal)>0?I18n.html`<div><span>Remboursement en cours</span><strong>${I18n.currency(toMoney(order.refundPendingTotal))}</strong></div>`:''}<div class="total"><span>Total</span><strong>${I18n.currency(toMoney(order.total))}</strong></div></div></section></main><aside><section class="admin-order-detail-card admin-order-management"><div class="admin-order-detail-title"><div>${profileIcon('truck')}<h3>Statut et suivi</h3></div></div><div class="form-group"><label>Statut de la commande</label><select id="detailStatus-${domId}" onchange="toggleAdminOrderCancelNote('${safeAttr(domId)}')">${adminOrderStatusOptions(order.status)}</select></div><div class="form-group" id="detailCancelNoteWrap-${domId}" style="${order.status==='annulée'?'':'display:none'}"><label>${I18n.language?.()==='en'?'Additional cancellation note (optional)':'Note d’annulation complémentaire (facultative)'}</label><textarea id="detailCancelNote-${domId}" rows="2" maxlength="500" placeholder="${I18n.language?.()==='en'?'For example, customer requested cancellation':'Ex. : annulation demandée par le client'}">${safeText(order.cancellation?.note||'')}</textarea></div><div class="form-group"><label>Transporteur</label><input id="detailCarrier-${domId}" value="${safeAttr(tracking.carrier||'')}" placeholder="Ex: Postes Canada"></div><div class="form-group"><label>Numéro de suivi</label><input id="detailNumber-${domId}" value="${safeAttr(tracking.number||'')}" placeholder="Numéro de suivi"></div><div class="form-group"><label>Livraison estimée</label><input id="detailDate-${domId}" type="date" value="${safeAttr(tracking.estimatedDelivery||'')}"></div><div class="form-group"><label>Lien de suivi</label><input id="detailUrl-${domId}" value="${safeAttr(tracking.url||'')}" placeholder="https://..."></div><button class="btn btn-teal" type="button" id="detailSave-${domId}" onclick="saveAdminOrderDetail('${safeAttr(order.id)}','${safeAttr(domId)}')">Enregistrer les changements</button></section><section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Paiement</h3></div></div><div class="admin-payment-details"><div><span>Statut</span><strong>${safeText(payment.label)}</strong></div><div><span>Mode</span><strong>${safeText(paymentProviderLabel)}</strong></div><div><span>Environnement</span><strong>${safeText(order.isTest?I18n.t('Test / Sandbox'):I18n.t('Réel'))}</strong></div>${order.paymentReference?I18n.html`<div><span>Référence</span><strong>${safeText(order.paymentReference)}</strong></div>`:''}</div><div class="admin-test-order-control"><strong>${order.isTest?I18n.t('Commande de test'):I18n.t('Vente réelle')}</strong><p>${order.isTest?I18n.t('Cette commande est conservée pour référence, mais elle ne compte pas dans les statistiques.'):I18n.t('Cette commande compte dans le chiffre d’affaires et les statistiques du tableau de bord.')}</p><button type="button" class="btn btn-ghost btn-sm" onclick="setAdminOrderTestFlag('${safeAttr(order.id)}',${order.isTest?'false':'true'})">${order.isTest?I18n.t('Compter comme vente réelle'):I18n.t('Marquer comme commande TEST')}</button></div>${(hasSavedRefundAction('order',order.id)||(remaining>0&&!order.isTest&&order.paymentProvider==='stripe'&&!!order.paymentReference&&['paid','refund_needed'].includes(order.paymentStatus)&&Number(order.refundPendingTotal||0)<=0))?I18n.html`<button class="admin-refund-button" type="button" onclick="closeAdminOrderDetail();createRefund('${safeAttr(order.id)}')">${refundActionLabel('order',order.id)}</button>`:''}${order.paymentStatus==='pending'&&!order.paymentResolution?.required?I18n.html`<p class="admin-muted" style="margin-top:12px">Aucun paiement n’a encore été encaissé. Cette commande ne peut pas être remboursée. Annulez-la si le client a abandonné le paiement.</p>`:''}</section>${adminCancellationDetailHtml(order)}${history?I18n.html`<section class="admin-order-detail-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Historique</h3></div></div><div class="admin-order-history">${history}</div></section>`:''}</aside></div>`;
   modal.hidden=false;document.body.style.overflow='hidden';setTimeout(()=>modal.querySelector('.admin-order-detail-close')?.focus(),40);
 }
 function closeAdminOrderDetail(){const modal=document.getElementById('adminOrderDetailModal');if(modal)modal.hidden=true;document.body.style.overflow=''}
@@ -3200,7 +3322,7 @@ function eventRefundSummaryHTML(request){
   if(!request.quotePaidAt)return'';
   const refunded=Number(request.quoteRefundedTotal||0),pending=Number(request.quoteRefundPendingTotal||0),paid=Number(request.paymentAmountReceived||request.quoteAmount||0),net=Math.max(0,Number(request.quoteNetPaid??(paid-refunded))),remaining=Math.max(0,paid-refunded-pending);
   const history=(request.quoteRefunds||[]).filter(refund=>refund.providerStatus!=='failed'||refund.stripeRefundId).slice().reverse().map(refund=>{const status=String(refund.providerStatus||refund.status||''),label=status==='succeeded'?I18n.t('Effectué'):status==='pending'||status==='requires_action'?I18n.t('En traitement'):I18n.t('Échec');return `<div class="admin-event-refund-row"><span><strong>${I18n.currency(toMoney(refund.amount))}</strong><small>${safeText(refund.reason||I18n.t('Remboursement'))} · ${profileDate(refund.completedAt||refund.createdAt,true)}</small></span><b class="admin-status ${status==='succeeded'?'ok':status==='failed'?'out':'pending'}">${safeText(label)}</b></div>`}).join('');
-  return I18n.html`<section class="admin-order-detail-card admin-event-refund-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Remboursements</h3></div><span>Stripe</span></div><div class="admin-payment-details"><div><span>Montant payé</span><strong>${I18n.currency(toMoney(paid))}</strong></div>${refunded>0?`<div><span>Déjà remboursé</span><strong>− ${I18n.currency(toMoney(refunded))}</strong></div>`:''}${pending>0?`<div><span>En traitement</span><strong>${I18n.currency(toMoney(pending))}</strong></div>`:''}<div><span>Montant net</span><strong>${I18n.currency(toMoney(net))}</strong></div></div>${history?`<div class="admin-event-refund-history">${history}</div>`:''}${remaining>0&&pending<=0?`<button class="admin-refund-button" type="button" onclick="refundPrivateEvent('${safeAttr(request.id)}')">${I18n.t('Effectuer un remboursement')}</button>`:pending>0?`<p class="admin-quote-action-note">${I18n.t('Un remboursement Stripe est en cours. Attendez sa confirmation avant d’en créer un autre.')}</p>`:`<p class="admin-quote-action-note">${I18n.t('Ce paiement a été entièrement remboursé.')}</p>`}</section>`;
+  return I18n.html`<section class="admin-order-detail-card admin-event-refund-card"><div class="admin-order-detail-title"><div>${profileIcon('receipt')}<h3>Remboursements</h3></div><span>Stripe</span></div><div class="admin-payment-details"><div><span>Montant payé</span><strong>${I18n.currency(toMoney(paid))}</strong></div>${refunded>0?`<div><span>Déjà remboursé</span><strong>− ${I18n.currency(toMoney(refunded))}</strong></div>`:''}${pending>0?`<div><span>En traitement</span><strong>${I18n.currency(toMoney(pending))}</strong></div>`:''}<div><span>Montant net</span><strong>${I18n.currency(toMoney(net))}</strong></div></div>${history?`<div class="admin-event-refund-history">${history}</div>`:''}${(hasSavedRefundAction('event',request.id)||(remaining>0&&pending<=0))?`<button class="admin-refund-button" type="button" onclick="refundPrivateEvent('${safeAttr(request.id)}')">${refundActionLabel('event',request.id)}</button>`:pending>0?`<p class="admin-quote-action-note">${I18n.t('Un remboursement Stripe est en cours. Attendez sa confirmation avant d’en créer un autre.')}</p>`:`<p class="admin-quote-action-note">${I18n.t('Ce paiement a été entièrement remboursé.')}</p>`}</section>`;
 }
 function privateEventPaymentMeta(request){if(request.quoteRefundStatus==='refunded'||request.paymentStatus==='refunded')return{label:I18n.t('Remboursé'),className:'refunded'};if(request.quoteRefundStatus==='partial_refund')return{label:I18n.t('Partiellement remboursé'),className:'pending'};if(request.quoteRefundStatus==='refund_pending'||request.paymentStatus==='refund_pending')return{label:I18n.t('Remboursement en cours'),className:'pending'};if(request.paymentStatus==='paid')return{label:I18n.t('Paiement confirmé'),className:'paid'};return{label:I18n.status(request.status||'nouvelle'),className:'pending'}}
 function mountAdminEventQuoteWorkspace(panel){
@@ -3228,20 +3350,13 @@ async function saveAdminEventRequest(id,createPaymentLink){
   try{const pricing=await previewAdminEventQuote(id);if(createPaymentLink&&!pricing)return;let response=await artyFetch(`/api/admin/event-requests/${id}`,{method:'PATCH',headers:authH(),body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Mise à jour impossible'));if(createPaymentLink){if(!confirm(I18n.msg`Envoyer ce devis de ${I18n.currency(toMoney(pricing.quoteAmount))} au client?`))return;response=await artyFetch(`/api/admin/event-requests/${id}/payment-link`,{method:'POST',headers:authH(),body:JSON.stringify(payload)});data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Lien de paiement impossible'));showToast(data.emailStatus==='sent'?I18n.t('Lien créé et envoyé au client'):I18n.t('Lien créé; vérifiez la livraison du courriel'),'success')}else showToast(I18n.t('Demande mise à jour'),'success');await loadEventRequests();renderAdminEvents();openAdminEventRequest(id)}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}
 }
 async function refundPrivateEvent(id){
-  const request=(eventRequests||[]).find(item=>String(item.id)===String(id));if(!request)return;
-  const paid=Number(request.paymentAmountReceived||request.quoteAmount||0),refunded=Number(request.quoteRefundedTotal||0),pending=Number(request.quoteRefundPendingTotal||0),remaining=Math.max(0,paid-refunded-pending);
-  if(remaining<=0)return showToast(I18n.t('Aucun montant remboursable'),'error');
-  const raw=prompt(`Montant à rembourser (max ${I18n.currency(toMoney(remaining))})`,toMoney(remaining));if(raw===null)return;
-  const amount=Number(raw);if(!Number.isFinite(amount)||amount<=0||amount>remaining)return showToast(I18n.t('Montant de remboursement invalide'),'error');
-  const reason=prompt(I18n.t('Raison du remboursement'),I18n.t('Demande client'))||I18n.t('Demande client');
-  if(!confirm(I18n.msg`Confirmer le remboursement de ${I18n.currency(toMoney(amount))}? ARTY enverra le remboursement directement à Stripe et au mode de paiement original du client.`))return;
-  try{
-    const response=await artyFetch(`/api/admin/event-requests/${encodeURIComponent(id)}/refund`,{method:'POST',headers:authH(),body:JSON.stringify({amount,reason})}),data=await response.json().catch(()=>({}));
-    if(!response.ok)return showToast(data.error||I18n.t('Remboursement impossible'),'error');
-    const processing=['pending','requires_action'].includes(String(data.stripeStatus||''));
-    showToast(processing?I18n.t('Remboursement accepté par Stripe et en traitement'):I18n.t('Remboursement effectué dans Stripe'),'success');
-    await loadEventRequests();renderAdminEvents();openAdminEventRequest(id);
-  }catch{showToast(I18n.t('Erreur de connexion'),'error')}
+  const request=(eventRequests||[]).find(item=>String(item.id)===String(id));
+  if(!request)return;
+  return submitRefundAction('event',id,()=>{
+    const paid=Number(request.paymentAmountReceived||request.quoteAmount||0),pending=Number(request.quoteRefundPendingTotal||0);
+    if(pending>0){showToast(I18n.t('Un remboursement Stripe est déjà en cours.'),'error');return null;}
+    return promptRefundInputs(Math.max(0,paid-Number(request.quoteRefundedTotal||0)),false);
+  },async ()=>{await loadEventRequests();renderAdminEvents();openAdminEventRequest(id)});
 }
 function copyEventQuotePaymentLink(id){const request=(eventRequests||[]).find(item=>String(item.id)===String(id));if(!request?.paymentLinkUrl)return;navigator.clipboard?.writeText(request.paymentLinkUrl).then(()=>showToast(I18n.t('Lien copié'),'success')).catch(()=>showToast(I18n.t('Impossible de copier le lien'),'error'))}
 document.addEventListener('keydown',event=>{if(event.key==='Escape')closeAdminEventRequest()});
