@@ -31,8 +31,8 @@ function updateMobileHeaderOffset(){
 function syncMobileCart(){
   const button=document.getElementById('mobileCartButton'),count=document.getElementById('mobileCartCount');
   const quantity=cart.reduce((sum,item)=>sum+(parseInt(item.qty)||0),0);
-  if(button){button.hidden=!quantity;button.setAttribute('aria-label',I18n.msg`Panier, ${quantity} article${quantity===1?'':'s'}`);}
-  if(count)count.textContent=quantity;
+  if(button){button.hidden=false;button.setAttribute('aria-label',I18n.t('Panier'));}
+  if(count){count.textContent=quantity;count.hidden=quantity===0}
 }
 function syncMobileFilters(){
   const sidebar=document.getElementById('catalogSidebar'),open=Boolean(sidebar?.classList.contains('open')&&window.innerWidth<=980);

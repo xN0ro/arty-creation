@@ -3,7 +3,7 @@
   const PROVINCES=[
     ['AB','Alberta'],['BC','British Columbia'],['MB','Manitoba'],['NB','New Brunswick'],['NL','Newfoundland and Labrador'],['NS','Nova Scotia'],['NT','Northwest Territories'],['NU','Nunavut'],['ON','Ontario'],['PE','Prince Edward Island'],['QC','Québec'],['SK','Saskatchewan'],['YT','Yukon']
   ];
-  const FALLBACK={version:1,shipping:{enabled:true,defaultPrice:9.99,freeShippingEnabled:true,freeShippingThreshold:75,canadaOnly:true,productOverrides:[]},taxes:{enabled:true,defaultProvince:'QC',collectGSTHST:true,collectQST:true,collectBCPST:false,collectMBRST:false,collectSKPST:false}};
+  const FALLBACK={version:1,shipping:{enabled:true,defaultPrice:9.99,freeShippingEnabled:false,freeShippingThreshold:0,canadaOnly:true,productOverrides:[]},taxes:{enabled:true,defaultProvince:'QC',collectGSTHST:true,collectQST:true,collectBCPST:false,collectMBRST:false,collectSKPST:false}};
   let commerceConfig=JSON.parse(JSON.stringify(FALLBACK));
   let checkoutQuote=null,quoteTimer=null,quoteSequence=0;
 
@@ -90,21 +90,41 @@
     return `${discount>0?`<div class="checkout-commerce-row discount"><span>${safeText(I18n.t('Rabais'))}</span><strong>− ${currency(discount)}</strong></div>`:''}<div class="checkout-commerce-row"><span>${safeText(I18n.t('Livraison'))}</span><strong>${quote.needsShipping?(quote.freeShippingApplied?I18n.t('Gratuite'):currency(shipping)):I18n.t('Aucune')}</strong></div>${taxLines.map(line=>`<div class="checkout-commerce-row"><span>${safeText(line.label)} (${Number(line.rate)||0}%)</span><strong>${currency(line.amount)}</strong></div>`).join('')}${!taxLines.length?`<div class="checkout-commerce-row"><span>${safeText(I18n.t('Taxes'))}</span><strong>${currency(quote.taxTotal||0)}</strong></div>`:''}<div class="checkout-commerce-row checkout-commerce-total"><span>${safeText(I18n.t('Total'))}</span><strong>${currency(quote.total)}</strong></div>`;
   }
   function freeShippingMessage(quote){
-    if(!quote?.needsShipping||!commerceConfig.shipping.freeShippingEnabled||!commerceConfig.shipping.freeShippingThreshold)return'';
-    if(quote.freeShippingApplied)return `<div class="checkout-free-shipping achieved">${safeText(I18n.t('Livraison gratuite appliquée'))}</div>`;
-    const remaining=Math.max(0,Number(commerceConfig.shipping.freeShippingThreshold)-Number(quote.shippingQualifyingSubtotal||0));
-    return remaining>0?`<div class="checkout-free-shipping">${safeText(I18n.t('Ajoutez'))} <strong>${currency(remaining)}</strong> ${safeText(I18n.t('de produits physiques pour obtenir la livraison gratuite.'))}</div>`:'';
+    const progress=ArtyProducts.shippingProgress(quote,I18n.t,currency);
+    return progress?'<div class="checkout-free-shipping'+(progress.achieved?' achieved':'')+'">'+safeText(progress.message)+'</div>':'';
+  }
+  function quoteError(response,data){
+    return response.ok?null:new Error(data.error||I18n.t('Impossible de calculer le total. Réessayez.'));
+  }
+  let cartQuoteSequence=0,cartQuoteTimer;
+  function updateCartShipping(){
+    const footer=document.getElementById('cartFooter');if(!footer)return;
+    const sequence=++cartQuoteSequence;clearTimeout(cartQuoteTimer);
+    let host=document.getElementById('cartShippingMessage');
+    if(!host){host=document.createElement('div');host.id='cartShippingMessage';host.setAttribute('role','status');footer.firstElementChild?.after(host);}
+    host.textContent='';
+    if(!cart.some(item=>item.type!=='event-ticket'))return;
+    cartQuoteTimer=setTimeout(async()=>{
+      if(!document.getElementById('cartSidebar')?.classList.contains('open'))return;
+      host.textContent=I18n.t('Calcul des frais de livraison…');
+      try{
+        const response=await artyFetch('/api/checkout-quote',{method:'POST',headers:authH(),body:JSON.stringify({items:cart})});
+        const data=await response.json();const error=quoteError(response,data);if(error)throw error;
+        if(sequence===cartQuoteSequence)host.innerHTML=freeShippingMessage(data);
+      }catch{if(sequence===cartQuoteSequence)host.textContent=I18n.t('Impossible d’estimer la livraison. Le montant sera calculé au paiement.');}
+    },150);
   }
   function renderCheckoutCommerce(){const host=document.getElementById('checkoutCommerceTotals');if(!host)return;host.innerHTML=commerceRowsHTML(checkoutQuote)+freeShippingMessage(checkoutQuote);try{window.ARTYDiscountCheckout?.renderQuote?.(checkoutQuote)}catch{}}
   async function requestCheckoutQuote(){
     if((location.hash||'')!=='#/checkout'||!Array.isArray(cart)||!cart.length)return;
     const seq=++quoteSequence;const host=document.getElementById('checkoutCommerceTotals');if(host&&!checkoutQuote)renderCheckoutCommerce();
-    try{const response=await artyFetch('/api/checkout-quote',{method:'POST',headers:authH(),body:JSON.stringify({items:cart,address:checkoutAddress()})}),data=await response.json().catch(()=>({}));if(seq!==quoteSequence)return;if(!response.ok)throw new Error(data.error||I18n.t('Impossible de calculer le total'));checkoutQuote=data;renderCheckoutCommerce()}catch(error){if(seq!==quoteSequence)return;checkoutQuote=null;if(host)host.innerHTML=`<div class="checkout-commerce-error">${safeText(error.message||I18n.t('Impossible de calculer le total'))}</div>`}
+    try{const response=await artyFetch('/api/checkout-quote',{method:'POST',headers:authH(),body:JSON.stringify({items:cart,address:checkoutAddress()})}),data=await response.json().catch(()=>({}));if(seq!==quoteSequence)return;const error=quoteError(response,data);if(error)throw error;checkoutQuote=data;renderCheckoutCommerce()}catch(error){if(seq!==quoteSequence)return;checkoutQuote=null;if(host)host.innerHTML=`<div class="checkout-commerce-error">${safeText(error instanceof TypeError?I18n.t('Impossible de calculer le total. Réessayez.'):error.message||I18n.t('Impossible de calculer le total. Réessayez.'))}</div>`}
   }
   function scheduleCheckoutQuote(){clearTimeout(quoteTimer);quoteTimer=setTimeout(requestCheckoutQuote,180)}
   window.refreshArtyCheckoutQuote=function(){checkoutQuote=null;renderCheckoutCommerce();scheduleCheckoutQuote()};
   function mountCheckoutCommerce(){
     const summary=document.querySelector('.checkout-summary-card');if(!summary||!cart?.length)return;
+    if(storefrontCommerce)commerceConfig=normalizeConfig(storefrontCommerce);
     enhanceProvinceCountryFields();
     let host=document.getElementById('checkoutCommerceTotals');
     if(!host){host=document.createElement('div');host.id='checkoutCommerceTotals';host.className='checkout-commerce-totals';const subtotal=summary.querySelector('.checkout-total-row');subtotal?.insertAdjacentElement('afterend',host)||summary.append(host)}
@@ -142,6 +162,8 @@
   };
   const originalLoadAdminData=window.loadAdminData;
   if(typeof originalLoadAdminData==='function')window.loadAdminData=async function(...args){const result=await originalLoadAdminData.apply(this,args);ensureCommerceAdminScaffold();if(canManageCommerceAdmin())await loadCommerceConfig(true);return result};
+  const originalRenderCart=window.renderCartItems;
+  if(typeof originalRenderCart==='function')window.renderCartItems=function(...args){const result=originalRenderCart.apply(this,args);updateCartShipping();return result};
   const originalRenderCheckout=window.renderCheckoutPage;
   if(typeof originalRenderCheckout==='function')window.renderCheckoutPage=function(...args){const result=originalRenderCheckout.apply(this,args);setTimeout(mountCheckoutCommerce,0);return result};
   const originalProfileOrder=window.viewProfileOrder;
@@ -149,5 +171,7 @@
   const originalAdminOrder=window.openAdminOrderDetail;
   if(typeof originalAdminOrder==='function')window.openAdminOrderDetail=function(orderId,...args){const result=originalAdminOrder.call(this,orderId,...args),order=(adminOrders||[]).find(item=>String(item.id)===String(orderId));if(order)setTimeout(()=>addOrderCommerceRows(order,'.admin-order-detail-totals'),0);return result};
 
-  injectCommerceStyles();ensureCommerceAdminScaffold();loadCommerceConfig(false).then(()=>{if((location.hash||'')==='#/checkout')mountCheckoutCommerce()});
+  injectCommerceStyles();ensureCommerceAdminScaffold();
+  if((location.hash||'')==='#/checkout')loadCommerceConfig(false).then(mountCheckoutCommerce);
+  if(document.getElementById('cartSidebar')?.classList.contains('open'))updateCartShipping();
 })();

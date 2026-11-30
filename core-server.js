@@ -25,7 +25,8 @@ const salesReporting = require('./sales-reporting');
 const adminAlerts = require('./admin-alerts-core');
 const orderCancellation = require('./order-cancellation');
 const marketingCore = require('./marketing-core');
-const { installStorefrontPages, eventPlace } = require('./storefront-pages');
+const { installStorefrontPages, eventPlace, withProductTutorials } = require('./storefront-pages');
+const productStorefront = require('./public/product-storefront');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
@@ -631,6 +632,14 @@ function verifyGoogleToken(idToken) {
 }
 
 // ========== PUBLIC ==========
+function publicSiteAnnouncement(db) {
+  const configured=db.announcement || DEFAULT_DB.announcement;
+  if (!/^Livraison gratuite (?:pour toute commande de \d+(?:[,.]\d{1,2})? \$ et plus|dès \d+(?:[,.]\d{1,2})? \$)[.!]?$/i.test(configured.message)) return configured;
+  const threshold=productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig));
+  if (!configured.enabled || !threshold) return {enabled:false,message:''};
+  const messageFor=language=>withLocale(language,()=>productStorefront.formatShippingOffer(threshold,I18n.t,I18n.currency));
+  return {enabled:true,message:messageFor('fr'),translations:{en:{message:messageFor('en')}}};
+}
 app.get('/api/config', (req, res) => {
   const db = readDB();
   const googleClientId = getConfiguredGoogleClientId(db);
@@ -645,13 +654,14 @@ app.get('/api/config', (req, res) => {
     emailConfigured: transactionalEmailIsConfigured(),
     ticketEmailConfigured: ticketEmailIsConfigured(),
     marketingSignup: marketingSignupDisclosure(),
-    announcement: db.announcement || DEFAULT_DB.announcement
+    announcement: publicSiteAnnouncement(db),
+    commerce: commerceCore.normalizeCommerceConfig(db.commerceConfig)
   });
 });
-app.get('/api/announcement', (req, res) => res.json(readDB().announcement || DEFAULT_DB.announcement));
+app.get('/api/announcement', (req, res) => res.json(publicSiteAnnouncement(readDB())));
 app.get('/api/storage-health', (req, res) => res.json({ ...getStorageHealth(), collectionCounts: getCollectionCountsSafe() }));
 app.get('/api/kits', (req, res) => res.json(getPublicKits(readDB())));
-app.get('/api/kits/:id', (req, res) => { const db = readDB(); const k = getPublicKits(db).find(k => k.id === parseInt(req.params.id)); k ? res.json(k) : res.status(404).json({ error: I18n.t('Non trouvé') }); });
+app.get('/api/kits/:id', (req, res) => { const db = readDB(); const k = getPublicKits(db).find(k => k.id === parseInt(req.params.id)); k ? res.json(withProductTutorials(k,getTutorialIndex())) : res.status(404).json({ error: I18n.t('Non trouvé') }); });
 app.get('/api/categories', (req, res) => res.json(readDB().categories || []));
 function publicEventView(event, config) {
   const max=Math.max(0,parseInt(event.maxSpots)||0),booked=Math.max(0,parseInt(event.bookedSpots)||0),remaining=Math.max(0,max-booked);
@@ -1090,7 +1100,7 @@ app.post('/api/checkout-quote', optionalAuth, (req, res) => {
   const pricing = priceOrder(db, built.items, promoCode, address);
   const pricingError = checkoutPaymentAmountError(pricing.total);
   if (pricingError) return res.status(400).json({error:pricingError});
-  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
+  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, freeShippingThreshold:productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig)), needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
 });
 
 // ========== ORDERS & BOOKINGS ==========
@@ -3176,6 +3186,7 @@ function normalizeProductTemplatePayload(body, existing = {}) {
     translations: normalizeTranslations(body.translations,existing.translations),
     name: String(body.name ?? existing.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
     includes: normalizeProductIncludes(body.includes ?? existing.includes),
+    ...(body.includedItems===undefined?{}:{includedItems:validateIncludedItems(body.includedItems)}),
     sizeOptions: normalizeProductChoices(body.sizeOptions ?? existing.sizeOptions, 'size'),
     addOns: normalizeProductChoices(body.addOns ?? existing.addOns, 'addon')
   };
@@ -3186,7 +3197,9 @@ app.get('/api/admin/product-templates', adminOnly, (req, res) => {
 });
 app.post('/api/admin/product-templates', adminOnly, (req, res) => {
   const db = readDB();
-  const template = { id: Date.now(), ...normalizeProductTemplatePayload(req.body), createdAt: new Date().toISOString() };
+  let template;
+  try { template = { id: Date.now(), ...normalizeProductTemplatePayload(req.body), createdAt: new Date().toISOString() }; }
+  catch (error) { if (error.productValidation) return res.status(400).json({error:error.message}); throw error; }
   if (!template.name) return res.status(400).json({ error: I18n.t('Nom du modèle requis') });
   db.productTemplates = db.productTemplates || [];
   db.productTemplates.push(template);
@@ -3214,12 +3227,23 @@ function adminKitPayload(req,existing={}){
   }
   return normalizeKitPayload(body,existing);
 }
-app.post('/api/admin/kits', adminOnly, (req, res) => {
-  const db=readDB(); const {name,price}=req.body; if(!name||!price) return res.status(400).json({error:I18n.t('Nom et prix requis')});
-  const kit = { id:db.kits.length>0?Math.max(...db.kits.map(k=>k.id))+1:1, name, ...adminKitPayload(req), createdAt:new Date().toISOString() };
-  db.kits.push(kit); writeDB(db); res.json({success:true,kit});
-});
-app.put('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); const i=db.kits.findIndex(k=>k.id===parseInt(req.params.id)); if(i===-1) return res.status(404).json({error:I18n.t('Non trouvé')}); db.kits[i]={...db.kits[i],...adminKitPayload(req,db.kits[i]),name:req.body.name||db.kits[i].name,id:db.kits[i].id}; writeDB(db); res.json({success:true,kit:db.kits[i]}); });
+function saveAdminKit(req,res) {
+  const db=readDB(), editing=Boolean(req.params.id);
+  const index=editing ? db.kits.findIndex(kit=>kit.id===Number(req.params.id)) : -1;
+  if (editing && index<0) return res.status(404).json({error:I18n.t('Non trouvé')});
+  const previous=db.kits[index] || {};
+  if (!editing && (!String(req.body.name || '').trim() || req.body.price == null || req.body.price === '')) return res.status(400).json({error:I18n.t('Nom et prix requis')});
+  let payload;
+  try { payload=adminKitPayload(req,previous); }
+  catch (error) { if (error.productValidation) return res.status(400).json({error:error.message}); throw error; }
+  const id=previous.id ?? (Math.max(0,...db.kits.map(kit=>kit.id))+1);
+  const kit={...previous,...payload,id,createdAt:previous.createdAt || new Date().toISOString(),updatedAt:new Date().toISOString()};
+  if (editing) db.kits[index]=kit; else db.kits.push(kit);
+  writeDB(db);
+  res.json({success:true,kit});
+}
+app.post('/api/admin/kits', adminOnly, saveAdminKit);
+app.put('/api/admin/kits/:id', adminOnly, saveAdminKit);
 app.delete('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); db.kits=db.kits.filter(k=>k.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
 
 require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets});
@@ -3444,19 +3468,22 @@ function normalizeProductIncludes(raw) {
   const values = Array.isArray(raw) ? raw : String(raw || '').split(/\r?\n/);
   return values.map(value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).slice(0, 24);
 }
-function normalizeProductChoices(raw, prefix) {
+function normalizeProductChoices(raw, prefix, existing = []) {
   if (!Array.isArray(raw)) return [];
   const used = new Set();
   return raw.slice(0, 16).map((choice, index) => {
+    if (typeof choice === 'string') choice={label:choice};
     const label = String(choice?.label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!label) return null;
     let id = String(choice?.id || `${prefix}-${index + 1}`).replace(/[^a-z0-9_-]/gi, '-').slice(0, 64) || `${prefix}-${index + 1}`;
     while (used.has(id)) id = `${id}-${index + 1}`;
     used.add(id);
+    const previous = existing?.find(option=>String(option?.id)===id);
     return {
       id,
       label,
-      translations:normalizeTranslations(choice.translations),
+      ...(choice.active === false || (choice.active === undefined && previous?.active === false) ? {active:false} : {}),
+      translations:normalizeTranslations(choice.translations,previous?.translations),
       description: String(choice?.description || '').replace(/\s+/g, ' ').trim().slice(0, 180),
       priceDelta: money(Math.max(0, Math.min(10000, Number(choice?.priceDelta) || 0)))
     };
@@ -3469,23 +3496,95 @@ function isKitAvailable(kit) {
   const stock = getStockQty(kit);
   return kit.active !== false && kit.enabled !== false && !kit.deletedAt && !kit.archivedAt && kit.inStock !== false && (stock === null || stock > 0);
 }
+function invalidProduct(message) { throw Object.assign(new Error(message),{productValidation:true}); }
+
+function validateIncludedItems(rows) {
+  if (!Array.isArray(rows) || rows.length>40) invalidProduct(I18n.t('Utilisez au maximum 40 éléments inclus bilingues.'));
+  const seen=new Set();
+  return rows.map(row=>{
+    const {id,fr,en}=row || {};
+    if (typeof id!=='string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) || seen.has(id)) invalidProduct(I18n.t('Chaque élément inclus doit avoir un identifiant unique et valide.'));
+    seen.add(id);
+    if ([fr,en].some(label=>typeof label!=='string' || !label.trim() || label.trim().length>240)) invalidProduct(I18n.t('Remplissez les deux langues de chaque élément inclus, avec au plus 240 caractères par langue.'));
+    if ([fr,en].some(productStorefront.optionalEasel)) invalidProduct(I18n.t('Un chevalet en option doit être ajouté aux accessoires, pas au contenu du kit.'));
+    return {id,fr:fr.trim(),en:en.trim()};
+  });
+}
+
+function normalizeKitContents(body,existing,payload) {
+  const legacyError=()=>invalidProduct(I18n.t('Le contenu bilingue existant est protégé. Utilisez les éléments bilingues de l’éditeur pour le modifier.'));
+  const suppliedEnglish=body.translations?.en?.includes;
+  if (existing.id != null) {
+    if (body.includes !== undefined && JSON.stringify(body.includes)!==JSON.stringify(existing.includes)) legacyError();
+    if (suppliedEnglish !== undefined && JSON.stringify(suppliedEnglish)!==JSON.stringify(existing.translations?.en?.includes)) legacyError();
+  }
+  if (existing.includes !== undefined) payload.includes=existing.includes;
+  else if (body.includes !== undefined && existing.id == null) payload.includes=body.includes;
+  const english=existing.translations?.en?.includes ?? (existing.id==null?suppliedEnglish:undefined);
+  if (english !== undefined) (payload.translations.en ||= {}).includes=english;
+  delete payload.includedItems;
+  delete payload.confirmIncludedChanges;
+  if (body.includedItems === undefined) return;
+  const rows=validateIncludedItems(body.includedItems);
+  const reviewed=productStorefront.reviewIncludes(existing);
+  const prior=productStorefront.inclusions(existing);
+  const removed=prior.some(item=>!rows.some(row=>row.id===item.id));
+  if ((removed || (!Array.isArray(existing.includedItems) && reviewed.unresolved.length)) && body.confirmIncludedChanges!==true) {
+    invalidProduct(I18n.t('Vérifiez le contenu d’origine et confirmez les changements avant de remplacer ou retirer des éléments.'));
+  }
+  payload.includedItems=rows;
+}
+
+function normalizeProductFacts(input) {
+  if (!input || typeof input!=='object' || Array.isArray(input)) invalidProduct(I18n.t('Informations produit invalides.'));
+  const facts={};
+  if (input.type) {
+    if (!['trace','pretraced'].includes(input.type)) invalidProduct(I18n.t('Informations produit invalides.'));
+    facts.type=input.type;
+  }
+  if (input.difficulty) {
+    if (!['beginner','intermediate','advanced'].includes(input.difficulty)) invalidProduct(I18n.t('Informations produit invalides.'));
+    facts.difficulty=input.difficulty;
+  }
+  if (input.minutes) {
+    const minutes=Number(input.minutes);
+    if (!Number.isInteger(minutes) || minutes<1 || minutes>1440) invalidProduct(I18n.t('Entrez une durée valide en minutes.'));
+    facts.minutes=minutes;
+  }
+  if (input.tutorialLanguages?.length) {
+    if (!Array.isArray(input.tutorialLanguages) || input.tutorialLanguages.some(lang=>!['fr','en'].includes(lang))) invalidProduct(I18n.t('Informations produit invalides.'));
+    facts.tutorialLanguages=[...new Set(input.tutorialLanguages)];
+  }
+  if (input.supplies?.fr || input.supplies?.en) {
+    const {fr,en}=input.supplies;
+    if ([fr,en].some(label=>typeof label!=='string' || !label.trim() || label.trim().length>300)) invalidProduct(I18n.t('Indiquez le matériel à prévoir dans les deux langues.'));
+    facts.supplies={fr:fr.trim(),en:en.trim()};
+  }
+  return facts;
+}
 function normalizeKitPayload(body, existing = {}) {
   const payload = { ...body, translations:normalizeTranslations(body.translations,existing.translations) };
   delete payload.tags;
   delete payload.badges;
-  payload.price = parseFloat(body.price) || 0;
-  payload.compareAtPrice = parseFloat(body.compareAtPrice) || parseFloat(body.originalPrice) || 0;
+  payload.price = parseFloat(body.price ?? existing.price) || 0;
+  payload.compareAtPrice = parseFloat(body.compareAtPrice ?? body.originalPrice ?? existing.compareAtPrice) || 0;
   payload.categoryId = body.categoryId ? parseInt(body.categoryId) : (existing.categoryId || null);
   payload.featured = body.featured === undefined ? !!existing.featured : (body.featured === true || body.featured === 'true');
-  payload.shortDesc = body.shortDesc || '';
-  payload.description = body.description || '';
+  payload.shortDesc = body.shortDesc ?? existing.shortDesc ?? '';
+  payload.description = body.description ?? existing.description ?? '';
   payload.images = normalizeProductImages(body.images ?? existing.images, body.image || existing.image || '');
   payload.image = payload.images[0] || '';
-  payload.includes = normalizeProductIncludes(body.includes ?? existing.includes);
-  payload.sizeOptions = normalizeProductChoices(body.sizeOptions ?? existing.sizeOptions, 'size');
-  payload.addOns = normalizeProductChoices(body.addOns ?? existing.addOns, 'addon');
-  delete payload.difficulty;
-  payload.stockQty = isFiniteNumber(body.stockQty) ? Math.max(0, parseInt(body.stockQty)) : (isFiniteNumber(existing.stockQty) ? Math.max(0, parseInt(existing.stockQty)) : null);
+  normalizeKitContents(body,existing,payload);
+  payload.sizeOptions = body.sizeOptions === undefined ? existing.sizeOptions || [] : normalizeProductChoices(body.sizeOptions, 'size',existing.sizeOptions);
+  payload.addOns = body.addOns === undefined ? existing.addOns || [] : normalizeProductChoices(body.addOns, 'addon',existing.addOns);
+  const defaultSizeId = String(body.defaultSizeId ?? existing.defaultSizeId ?? '');
+  if (defaultSizeId && !productStorefront.variants(payload).some(option=>option.id===defaultSizeId) && body.defaultSizeId !== undefined) {
+    invalidProduct(I18n.t('Choisissez un format par défaut disponible.'));
+  }
+  payload.defaultSizeId = productStorefront.variants(payload).some(option=>option.id===defaultSizeId) ? defaultSizeId : '';
+  if (body.productFacts !== undefined) payload.productFacts=normalizeProductFacts(body.productFacts);
+  const stockValue = body.stockQty === undefined ? existing.stockQty : body.stockQty;
+  payload.stockQty = stockValue == null || stockValue === '' || !isFiniteNumber(stockValue) ? null : Math.max(0,parseInt(stockValue));
   payload.lowStockThreshold = isFiniteNumber(body.lowStockThreshold) ? Math.max(0, parseInt(body.lowStockThreshold)) : (isFiniteNumber(existing.lowStockThreshold) ? Math.max(0, parseInt(existing.lowStockThreshold)) : 3);
   payload.trackInventory = body.trackInventory === undefined ? (existing.trackInventory !== false) : (body.trackInventory === true || body.trackInventory === 'true');
   const manualStock = body.inStock === undefined ? (existing.inStock !== false) : (body.inStock === true || body.inStock === 'true');
@@ -3601,6 +3700,7 @@ function getPublicKits(db) {
   return (db.kits || []).map(k => {
     const enriched = enrichPublicKit(k, db);
     const { stockQty, lowStockThreshold, trackInventory, ...publicKit } = enriched;
+    publicKit.includedItems=productStorefront.inclusions(k);
     const publicPath = marketingCore.pathFor('product', marketingCore.entitySlug(config, 'product', k));
     return { ...suppressLegacyPlayback(withCatalogCopy(publicKit), db), publicPath };
   });

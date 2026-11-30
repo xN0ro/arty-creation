@@ -161,6 +161,13 @@ test('the public storefront serves localized content, links, and accurate struct
   assert.equal(schema(product).url, 'https://creationarty.com/en/products/tournesol-a-la-fenetre-1');
   assert.match((await get('/en/products/pivoine-blanche-2')).html, /Our own description\./);
   assert.match((await get('/en/collections/fleurs-1')).html, /href="\/en\/products\/tournesol-a-la-fenetre-1"/);
+  const { html:filteredCatalog } = await get('/en/products?q=sunflower&cat=1&stock=in&sort=price-desc');
+  assert.match(filteredCatalog, /id="catalogResultText" role="status">1 kit<\/span>/);
+  assert.match(filteredCatalog, /id="kitSearchInput" value="sunflower"/);
+  assert.match(filteredCatalog, /data-category="1" aria-pressed="true"/);
+  assert.match(filteredCatalog, /id="stockOnlyInput" checked/);
+  assert.match(filteredCatalog, /<option value="price-desc" selected>/);
+  assert.deepEqual([...filteredCatalog.matchAll(/data-catalog-product="([^"]+)"/g)].map(match=>match[1]), ['1']);
 
   const { html:events } = await get('/en/events');
   assert.match(events, /class="page active" id="page-party"/);

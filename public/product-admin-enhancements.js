@@ -73,78 +73,11 @@
     syncCategorySelect(currentSelection);
   }
 
-  function removeLegacyEnglishIncludesField() {
-    const legacy = document.getElementById('english-kits-includes');
-    legacy?.closest('.form-group')?.remove();
-  }
-
-  function ensureIncludeLanguageHint() {
-    const section = document.getElementById('aKitIncludesList')?.closest('.admin-product-section');
-    if (!section || section.querySelector('.admin-bilingual-includes-help')) return;
-    const hint = document.createElement('p');
-    hint.className = 'admin-bilingual-includes-help';
-    hint.textContent = I18n.t('Chaque élément doit être rempli en français et en anglais. Les deux listes restent synchronisées.');
-    const list = document.getElementById('aKitIncludesList');
-    list?.insertAdjacentElement('beforebegin', hint);
-  }
-
-  function decorateIncludeRows(record = null) {
-    removeLegacyEnglishIncludesField();
-    ensureIncludeLanguageHint();
-    const rows = Array.from(document.querySelectorAll('#aKitIncludesList .admin-repeat-row[data-kind="includes"]'));
-    const translated = Array.isArray(record?.translations?.en?.includes) ? record.translations.en.includes : null;
-
-    rows.forEach((row, index) => {
-      const french = row.querySelector('.aKitIncludeItem');
-      if (!french) return;
-      french.lang = 'fr';
-      french.placeholder = I18n.t('Ex: Toile pré-tracée 11 × 14');
-
-      let englishWrap = row.querySelector('.admin-include-english');
-      let english = englishWrap?.querySelector('[data-include-english]');
-      if (!englishWrap) {
-        englishWrap = document.createElement('label');
-        englishWrap.className = 'admin-include-english';
-        englishWrap.innerHTML = `<span>English</span><input type="text" lang="en" data-include-english placeholder="E.g. Pre-traced 11 × 14 canvas">`;
-        row.querySelector('button')?.insertAdjacentElement('beforebegin', englishWrap);
-        english = englishWrap.querySelector('[data-include-english]');
-      }
-      if (english) {
-        english.id = `aKitIncludeEnglish-${index}`;
-        if (translated) {
-          const fallback = french.value.trim() ? I18n.t(french.value.trim(), [], 'en') : '';
-          english.value = translated[index] ?? fallback;
-        }
-      }
-    });
-  }
-
-  function pairedEnglishIncludes() {
-    return Array.from(document.querySelectorAll('#aKitIncludesList .admin-repeat-row[data-kind="includes"]'))
-      .filter(row => row.querySelector('.aKitIncludeItem')?.value.trim())
-      .map(row => row.querySelector('[data-include-english]')?.value.trim() || '');
-  }
-
   function validateProductEditor() {
     const categories = selectedAdminCategoryIds();
     if (!categories.length) {
       showToast(I18n.t('Sélectionnez au moins une catégorie'), 'error');
       return false;
-    }
-    const rows = Array.from(document.querySelectorAll('#aKitIncludesList .admin-repeat-row[data-kind="includes"]'));
-    for (let index = 0; index < rows.length; index += 1) {
-      const french = rows[index].querySelector('.aKitIncludeItem')?.value.trim() || '';
-      const english = rows[index].querySelector('[data-include-english]')?.value.trim() || '';
-      if (french && !english) {
-        showToast(I18n.msg`Ajoutez la version anglaise de l’élément ${index + 1}`, 'error');
-        rows[index].querySelector('[data-include-english]')?.focus();
-        return false;
-      }
-      if (!french && english) {
-        showToast(I18n.msg`Ajoutez la version française de l’élément ${index + 1}`, 'error');
-        rows[index].querySelector('.aKitIncludeItem')?.focus();
-        return false;
-      }
     }
     return true;
   }
@@ -220,7 +153,7 @@
     if (featured) featured.checked = !!kit.featured;
 
     setAdminProductRows('images', []);
-    setAdminProductRows('includes', Array.isArray(kit.includes) ? kit.includes : []);
+    setAdminProductRows('includes', ArtyProducts.inclusions(kit));
     setAdminProductRows('sizes', Array.isArray(kit.sizeOptions) ? kit.sizeOptions.map(option => ({...option})) : []);
     setAdminProductRows('addons', Array.isArray(kit.addOns) ? kit.addOns.map(option => ({...option})) : []);
     ensureCategoryEditor(productCategoryIds(kit));
@@ -228,7 +161,7 @@
     setEnglishProductField('name', '');
     setEnglishProductField('description', englishProductValue(kit, 'description'));
     setEnglishProductField('shortDesc', englishProductValue(kit, 'shortDesc'));
-    decorateIncludeRows(kit);
+    setAdminProductContent(kit);
 
     const formTitle = document.getElementById('kitFormTitle');
     const cancel = document.getElementById('cancelKit');
@@ -249,7 +182,7 @@
         const editId = document.getElementById('editKitId')?.value;
         const record = (allKits || []).find(item => String(item.id) === String(editId));
         ensureCategoryEditor(record ? productCategoryIds(record) : []);
-        decorateIncludeRows(record || null);
+
         refreshAdminCategoryTable();
         return result;
       };
@@ -262,7 +195,7 @@
         const kit = (allKits || []).find(item => String(item.id) === String(id));
         if (kit) {
           ensureCategoryEditor(productCategoryIds(kit));
-          decorateIncludeRows(kit);
+          setAdminProductContent(kit);
         }
         return result;
       };
@@ -273,41 +206,8 @@
       window.resetKitForm = function(...args) {
         const result = originalResetKitForm.apply(this, args);
         ensureCategoryEditor([]);
-        decorateIncludeRows(null);
+
         setEnglishProductField('name', '');
-        return result;
-      };
-    }
-
-    const originalSetAdminProductRows = window.setAdminProductRows;
-    if (typeof originalSetAdminProductRows === 'function') {
-      window.setAdminProductRows = function(kind, items = []) {
-        const result = originalSetAdminProductRows.call(this, kind, items);
-        if (kind === 'includes') decorateIncludeRows(null);
-        return result;
-      };
-    }
-
-    const originalAddAdminProductRow = window.addAdminProductRow;
-    if (typeof originalAddAdminProductRow === 'function') {
-      window.addAdminProductRow = function(kind, item = {}) {
-        const result = originalAddAdminProductRow.call(this, kind, item);
-        if (kind === 'includes') decorateIncludeRows(null);
-        return result;
-      };
-    }
-
-    const originalCollectEnglishTranslation = window.collectEnglishTranslation;
-    if (typeof originalCollectEnglishTranslation === 'function') {
-      window.collectEnglishTranslation = function(path) {
-        const result = originalCollectEnglishTranslation.call(this, path);
-        if (/^\/api\/admin\/(kits|product-templates)(?:\/[^/]+)?$/.test(path)) {
-          const output = result || {translations:{en:{}}};
-          output.translations = output.translations || {};
-          output.translations.en = output.translations.en || {};
-          output.translations.en.includes = pairedEnglishIncludes();
-          return output;
-        }
         return result;
       };
     }
@@ -342,20 +242,6 @@
       };
     }
 
-    if (typeof window.getFilteredKits === 'function') {
-      const originalGetFilteredKits = window.getFilteredKits;
-      window.getFilteredKits = function(...args) {
-        const requestedCategory = String(catalogFilters?.category ?? 'all');
-        if (requestedCategory === 'all') return originalGetFilteredKits.apply(this, args);
-        const previous = catalogFilters.category;
-        catalogFilters.category = 'all';
-        let kits;
-        try { kits = originalGetFilteredKits.apply(this, args); }
-        finally { catalogFilters.category = previous; }
-        return kits.filter(kit => productCategoryIds(kit).map(String).includes(requestedCategory));
-      };
-    }
-
     // mobile-gestures.js intentionally turns the old template selector into a product copier.
     // Replace its copy action after that script's load handler has run so bilingual fields are preserved too.
     window.applyProductTemplate = applyCompleteProductCopy;
@@ -364,7 +250,7 @@
     const record = (allKits || []).find(item => String(item.id) === String(editId));
     if (document.getElementById('adminKitsPanel')) {
       ensureCategoryEditor(record ? productCategoryIds(record) : []);
-      decorateIncludeRows(record || null);
+
       refreshAdminCategoryTable();
     }
   }

@@ -5,15 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Kits de peinture et ateliers à Ottawa–Gatineau | Arty!</title>
   <meta name="description" content="Peignez chez vous avec les kits de peinture étape par étape d’Arty ou réservez un atelier guidé à Ottawa ou à Gatineau.">
-  <script src="i18n-en.js?v=20261130-phase-one-followup"></script>
+  <script src="i18n-en.js?v=20261130-catalog"></script>
   <script src="i18n-core.js?v=20261118-storefront-1"></script>
-  <script src="i18n-client.js?v=20261129-post-event"></script>
+  <script src="i18n-client.js?v=20261130-catalog"></script>
   <link rel="stylesheet" href="styles.css?v=20261129-marketing-opt-in">
-  <link rel="stylesheet" href="mobile.css?v=20261118-storefront-1">
+  <link rel="stylesheet" href="mobile.css?v=20261130-catalog">
   <noscript><style>.fade-up,.stagger-children>*{opacity:1;transform:none}</style></noscript>
   <link rel="stylesheet" href="contact-center.css?v=20260921-contact-1">
   <link rel="stylesheet" href="learning-centre.css?v=20261128-bunny">
-  <link rel="stylesheet" href="mobile-commerce.css?v=20260921-mobile-6" media="screen and (max-width:820px)">
+  <link rel="stylesheet" href="mobile-commerce.css?v=20261130-catalog" media="screen and (max-width:820px)">
+  <link rel="stylesheet" href="product-storefront.css?v=20261130-catalog">
   <link rel="icon" href="logoarty.png">
   <link rel="stylesheet" href="/post-event-admin.css?v=2">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -215,75 +216,39 @@
 
 <!-- ===================== ALL PAINTINGS ===================== -->
 <div class="page" id="page-paintings">
-  <div class="catalog-page section-pad">
-    <div class="container">
-      <section class="catalog-visual-hero catalog-kit-hero fade-up" aria-label="Kit de peinture Arty complet">
-          <img src="painting-kits-page.png" width="1448" height="1086" alt="Kit de peinture Arty avec une fenêtre bleue et un tournesol, croquis, pinceaux et peintures">
-        <div class="catalog-visual-copy">
-          <h1><span>Un kit complet</span> <span>pour tracer,</span> <span>peindre et créer</span> <span>avec plaisir.</span></h1>
-          <span class="catalog-visual-stroke" aria-hidden="true"></span>
-        </div>
-      </section>
-
-      <div class="catalog-promise fade-up">
-        <strong>Tracez votre dessin sur la toile en seulement 5 à 10 minutes, puis peignez.</strong>
-        <strong class="catalog-mini-note">Nos mini-kits sont prêts à peindre : les contours sont déjà tracés sur la toile.</strong>
-        <span><span class="catalog-video-icon" aria-hidden="true">▶</span> Accès gratuit aux vidéos tutoriels pour apprendre à tracer votre dessin et à le peindre.</span>
-      </div>
-
-      <div class="catalog-layout fade-up">
-        <aside class="catalog-sidebar" id="catalogSidebar">
-          <div class="catalog-sidebar-head">
-            <div><span class="section-tag mini-tag">Filtres</span><h3>Affiner les produits</h3></div>
-            <button type="button" class="catalog-close" onclick="toggleCatalogFilters()" aria-label="Fermer les filtres">×</button>
-          </div>
-
-          <div class="catalog-filter-group">
-            <label class="catalog-label">Recherche</label>
-            <input class="catalog-search" type="search" id="kitSearchInput" placeholder="Nom, thème, occasion..." oninput="updateCatalogFromInput('search',this)">
-          </div>
-
-          <div class="catalog-filter-group">
-            <label class="catalog-label">Catégories</label>
-            <div class="catalog-pill-list" id="categoryFilterList"></div>
-          </div>
-
-          <div class="catalog-filter-group">
-            <label class="catalog-label">Prix</label>
-            <div class="catalog-price-row">
-              <input type="number" id="priceMinInput" placeholder="Min" oninput="updateCatalogFromInput('priceMin',this)">
-              <input type="number" id="priceMaxInput" placeholder="Max" oninput="updateCatalogFromInput('priceMax',this)">
-            </div>
-          </div>
-
-          <div class="catalog-filter-group">
-            <label class="catalog-check"><input type="checkbox" id="stockOnlyInput" onchange="updateCatalogFromInput('stock',this)"> En stock seulement</label>
-          </div>
-
-          <button class="btn btn-ghost btn-sm" onclick="resetCatalogFilters()" style="width:100%;justify-content:center">Réinitialiser</button>
+  <main class="shop-catalog shop-page">
+    <div class="shop-width">
+      <header class="catalog-intro">
+        <div><h1>Boutique de kits de peinture</h1><p>Choisissez une œuvre à peindre chez vous. Consultez le contenu et les formats de chaque kit.</p></div>
+        <a href="/tutorials" data-public-path="/tutorials">Explorer les tutoriels de peinture <span aria-hidden="true">↗</span></a>
+      </header>
+      <div class="catalog-layout">
+        <aside class="catalog-sidebar" id="catalogSidebar" aria-label="Filtres">
+          <div class="catalog-sidebar-head"><h2>Filtres</h2><button type="button" class="catalog-close" onclick="toggleCatalogFilters()" aria-label="Fermer les filtres">×</button></div>
+          <div class="catalog-filter-group"><h3>Catégories</h3><div class="catalog-pill-list" id="categoryFilterList"></div></div>
+          <fieldset class="catalog-filter-group catalog-price-group"><legend>Prix</legend><div class="catalog-price-row">
+            <label for="priceMinInput">Minimum<input type="number" id="priceMinInput" min="0" step="0.01" oninput="updateCatalogFromInput('priceMin',this)"></label>
+            <label for="priceMaxInput">Maximum<input type="number" id="priceMaxInput" min="0" step="0.01" oninput="updateCatalogFromInput('priceMax',this)"></label>
+          </div></fieldset>
+          <label class="catalog-check"><input type="checkbox" id="stockOnlyInput" onchange="updateCatalogFromInput('stock',this)"> En stock seulement</label>
+          <button class="catalog-reset" type="button" onclick="resetCatalogFilters()">Réinitialiser les filtres</button>
         </aside>
-
-        <section class="catalog-results" id="catalogResultsTop">
+        <section class="catalog-results" id="catalogResultsTop" aria-label="Résultats du catalogue">
           <div class="catalog-toolbar">
-            <div><h3>Tous les kits</h3><p id="catalogResultText">0 produit trouvé</p></div>
+            <div class="catalog-search-wrap"><label for="kitSearchInput">Rechercher un kit</label><input class="catalog-search" type="search" id="kitSearchInput" maxlength="160" placeholder="Nom, thème, occasion..." oninput="updateCatalogFromInput('search',this)"></div>
             <div class="catalog-toolbar-actions">
-              <button class="btn btn-orange btn-sm catalog-builder-cta" onclick="navigate('#/bundle-builder')">Créer mon forfait</button>
-              <button class="catalog-filter-toggle" onclick="toggleCatalogFilters()">Filtres</button>
-              <select id="kitSortSelect" onchange="updateCatalogFromInput('sort',this)">
-                <option value="featured">Populaires d'abord</option>
-                <option value="newest">Nouveautés</option>
-                <option value="price-asc">Prix: bas à élevé</option>
-                <option value="price-desc">Prix: élevé à bas</option>
-                <option value="name">Nom A-Z</option>
-              </select>
+              <button type="button" class="catalog-filter-toggle" aria-controls="catalogSidebar" aria-expanded="false" onclick="toggleCatalogFilters()">Filtres</button>
+              <label for="kitSortSelect">Trier par<select id="kitSortSelect" onchange="updateCatalogFromInput('sort',this)">
+                <option value="featured">Populaires d’abord</option><option value="newest">Nouveautés</option><option value="price-asc">Prix croissant</option><option value="price-desc">Prix décroissant</option><option value="name">Nom A–Z</option>
+              </select></label>
             </div>
           </div>
-          <div class="active-filter-row" id="activeFilters"></div>
-          <div class="kits-grid stagger-children" id="kitsGrid"></div>
+          <div class="catalog-result-bar"><span id="catalogResultText" role="status">Chargement…</span><div class="active-filter-row" id="activeFilters"></div></div>
+          <div class="kits-grid" id="kitsGrid"></div>
         </section>
       </div>
     </div>
-  </div>
+  </main>
 </div>
 
 <!-- ===================== PAINTING PARTY ===================== -->
@@ -394,7 +359,7 @@
 </div>
 
 <!-- ===================== PRODUCT ===================== -->
-<div class="page" id="page-product"><div class="product-page"><div class="container" id="productPageContent"></div></div></div>
+<div class="page" id="page-product"><main class="shop-product shop-page"><div class="shop-width" id="productPageContent"></div></main></div>
 
 <!-- ===================== EVENT DETAIL ===================== -->
 <div class="page" id="page-event"><div class="product-page"><div class="container" id="eventPageContent"></div></div></div>
@@ -604,16 +569,17 @@
 <div class="toast" id="toast"></div>
 <button type="button" class="mobile-backdrop" id="mobileMenuBackdrop" onclick="closeMobileNavigation(true)" aria-label="Fermer le menu" tabindex="-1" hidden></button>
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
-<script src="mobile-gestures.js"></script>
-<script src="mobile.js"></script>
-<script src="app.js?v=20261130-phase-one-followup"></script>
+<script src="mobile-gestures.js?v=20261130-catalog"></script>
+<script src="mobile.js?v=20261130-catalog"></script>
+<script src="product-storefront.js?v=20261130-catalog"></script>
+<script src="app.js?v=20261130-catalog"></script>
 <script src="learning-centre.js?v=20261128-bunny"></script>
 <script src="bunny-tus.js?v=20261128-bunny"></script>
 <script src="tutorial-bunny-admin.js?v=20261128-bunny-playback"></script>
 <script src="tutorial-admin.js?v=20261128-bunny"></script>
 <script src="contact-center.js?v=20260921-contact-1"></script>
 <script src="event-options.js"></script>
-<script src="i18n-admin.js?v=20261128-learning"></script>
+<script src="i18n-admin.js?v=20261130-catalog"></script>
 <script src="marketing-purchase-core.js?v=20261102-conversions-2"></script>
  <script src="marketing-client.js?v=20261118-storefront-1"></script>
  <script src="marketing-admin-fix.js?v=20261102-conversions-2"></script>
@@ -623,7 +589,7 @@
 <link rel="stylesheet" href="crm-admin.css?v=20260922-workspace-1">
 <script src="crm-admin.js?v=20261112-sales-only-crm"></script>
 <script src="support-admin.js?v=20260921-contact-1"></script>
-<script src="mobile-commerce.js?v=20261118-storefront-2"></script>
+<script src="mobile-commerce.js?v=20261130-catalog"></script>
 <script src="arty-insights.js?v=20261110-interac-sales-summary"></script>
 <script src="admin-notifications.js?v=20261112-1"></script>
 <script src="/post-event-admin-email.js?v=2"></script>

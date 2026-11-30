@@ -68,38 +68,16 @@ function enhanceHome(){
   }
 }
 function enhanceCatalog(){
-  var toolbar=document.querySelector('#page-paintings .catalog-toolbar');
-  var input=document.getElementById('kitSearchInput');
-  if(toolbar&&input){
-    var group=input.closest('.catalog-filter-group');
-    if(group){
-      group.classList.add('arty-mobile-search');
-      var label=group.querySelector('label');
-      if(label&&!label.hasAttribute('data-mobile-label')){label.dataset.mobileLabel=label.getAttribute('for')||'';label.htmlFor=input.id}
-      moveNode(group,toolbar,toolbar.querySelector('.catalog-toolbar-actions'));
-    }
-  }
-  var promise=document.querySelector('#page-paintings .catalog-promise');
-  if(promise&&!promise.closest('.arty-mobile-kit-info')){
-    var details=owned('details','arty-mobile-kit-info');
-    details.appendChild(document.createElement('summary'));
-    promise.before(details);moveNode(promise,details);
-  }
-  setText(document.querySelector('.arty-mobile-kit-info>summary'),copy('Comment fonctionne votre kit','How your kit works'));
-  document.querySelectorAll('#homePopularKits .kit-card,#kitsGrid .kit-card').forEach(function(card){
+  document.querySelectorAll('#homePopularKits .kit-card').forEach(function(card){
     var body=card.querySelector('.kit-card-body');
     if(!body)return;
     var label=body.querySelector('.arty-mobile-card-link');
-    if(!label){
-      label=owned('span','arty-mobile-card-link');
-      label.setAttribute('aria-hidden','true');
-      body.appendChild(label);
-    }
+    if(!label){label=owned('span','arty-mobile-card-link');label.setAttribute('aria-hidden','true');body.appendChild(label)}
     setText(label,copy('Voir le kit','View kit'));
   });
 }
 function hiddenByOverlay(){
-  return document.body.classList.contains('mobile-menu-open')||document.body.classList.contains('mobile-filters-open')||
+  return document.body.classList.contains('product-lightbox-open')||document.body.classList.contains('mobile-menu-open')||document.body.classList.contains('mobile-filters-open')||
     !!document.querySelector('.cart-sidebar.open,.modal-overlay.open,.arty-consent-banner.show,.arty-consent-modal.show');
 }
 function actionInView(button){
@@ -110,10 +88,16 @@ function actionInView(button){
   var top=announcement&&!announcement.hidden?announcement.getBoundingClientRect().bottom:header?header.getBoundingClientRect().bottom:64;
   return rect.top>=Math.max(0,top)&&rect.bottom<=window.innerHeight-16;
 }
+function productDockVisible(action){
+  const header=document.getElementById('navbar')?.getBoundingClientRect().bottom||0;
+  const announcement=document.getElementById('siteAnnouncement');
+  const top=announcement&&!announcement.hidden?announcement.getBoundingClientRect().bottom:header;
+  return !!action && !action.disabled && action.getBoundingClientRect().bottom<top && !hiddenByOverlay();
+}
 function ensureProductDock(){
   var page=document.getElementById('page-product');
-  var original=page&&page.querySelector('.product-buy-now');
-  var price=document.getElementById('productConfiguredPrice');
+  var original=page&&page.querySelector('.product-add-button');
+  var price=document.getElementById('productConfiguredPrice'),subtotal=document.getElementById('productSubtotal'),multiple=!document.getElementById('productSubtotalRow')?.hidden;
   if(!page?.classList.contains('active')||!original||!price){
     removeNode('.arty-mobile-product-dock');setBodyClass('arty-mobile-product-ready',false);return;
   }
@@ -123,16 +107,16 @@ function ensureProductDock(){
     dock.innerHTML='<div class="dock-price"><small></small><strong></strong></div><button type="button" class="btn btn-orange"></button>';
     document.body.appendChild(dock);
     dock.querySelector('button').addEventListener('click',function(){
-      var target=document.querySelector('#page-product .product-buy-now');if(target&&!target.disabled)target.click();
+      var target=document.querySelector('#page-product .product-add-button');if(target&&!target.disabled)target.click();
     });
   }
-  setText(dock.querySelector('small'),copy('Prix par kit','Price per kit'));
-  setText(dock.querySelector('strong'),price.textContent||'');
+  setText(dock.querySelector('small'),multiple?copy('Sous-total','Subtotal'):copy('Prix par kit','Price per kit'));
+  setText(dock.querySelector('strong'),(multiple?subtotal:price)?.textContent||'');
   var button=dock.querySelector('button');
-  setText(button,original.disabled?copy('Épuisé','Sold out'):copy('Acheter maintenant','Buy now'));
+  setText(button,original.disabled?copy('Épuisé','Sold out'):copy('Ajouter au panier','Add to cart'));
   button.disabled=!!original.disabled;
   setBodyClass('arty-mobile-product-ready',true);
-  dock.hidden=hiddenByOverlay()||actionInView(original);
+  dock.hidden=!productDockVisible(original);
 }
 function enhanceCart(){
   var footer=document.getElementById('cartFooter'),sidebar=document.getElementById('cartSidebar');
@@ -300,7 +284,7 @@ window.addEventListener('scroll',function(){
   if(!isMobile())return;
   // Scrolling only changes dock visibility. It does not rebuild the storefront.
   var product=document.querySelector('.arty-mobile-product-dock');
-  if(product)product.hidden=hiddenByOverlay()||actionInView(document.querySelector('#page-product .product-buy-now'));
+  if(product)product.hidden=!productDockVisible(document.querySelector('#page-product .product-add-button'));
   var checkout=document.querySelector('.arty-mobile-checkout-dock');
   if(checkout)checkout.hidden=hiddenByOverlay()||actionInView(document.getElementById(stripeStageActive()?'stripePayBtn':'placeOrderBtn'));
 },{passive:true});
