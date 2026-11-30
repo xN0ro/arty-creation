@@ -98,7 +98,7 @@ test('physical expiry releases stock at the configured deadline and ticket expir
 });
 
 test('interrupted legacy order without a provider reference is safely released after process restart',async () => {
-  h.seed({kits:[h.kit(1,4)],events:[h.event(2)],orders:[{
+  h.seed({kits:[h.kit(1,4)],events:[h.event(2)],inventoryMovements:[{orderId:'legacy-interrupted',kitId:1,type:'sale',quantity:-1,before:5,after:4}],orders:[{
     id:'legacy-interrupted',items:[{type:'kit',kitId:1,qty:1},{type:'event-ticket',eventId:7,qty:2}],
     status:'en attente de paiement',paymentProvider:'stripe',paymentStatus:'pending',paymentReference:'',
     createdAt:new Date(Date.now()-3600000).toISOString(),eventHoldExpiresAt:expired,eventSeatsReserved:true,inventoryReserved:true
@@ -112,7 +112,7 @@ test('interrupted legacy order without a provider reference is safely released a
   assert.equal(db.kits[0].stockQty,5);
   assert.equal(db.events[0].bookedSpots,0);
   assert.equal(db.orders[0].paymentStatus,'cancelled');
-  assert.equal(db.inventoryMovements.length,1);
+  assert.deepEqual(db.inventoryMovements.map(move=>move.type),['sale','restock']);
 });
 
 test('a payment racing expiry remains recorded when Stripe refuses cancellation',async () => {
@@ -198,4 +198,29 @@ test('a lost checkout-setup response keeps stock held until the same provider at
   assert.deepEqual(setupRequests[0].fields,setupRequests[1].fields);
   assert.equal(db.orders[0].paymentStatus,'cancelled');
   assert.equal(db.kits[0].stockQty,1);
+});
+
+test('legacy orders return only stock proven by their historical debits',async () => {
+  const old = {
+    status:'en attente de paiement',paymentStatus:'pending',paymentProvider:'not_connected',
+    inventoryReserved:true,createdAt:new Date(Date.now()-3600000).toISOString()
+  };
+  h.seed({
+    kits:[h.kit(1,7),h.kit(2,7)],
+    orders:[
+      {...old,id:'never-debited',items:[{type:'kit',kitId:1,qty:2}]},
+      {...old,id:'partly-restocked',items:[{type:'kit',kitId:1,qty:2},{type:'kit',kitId:2,qty:2}]}
+    ],
+    inventoryMovements:[
+      {kitId:2,orderId:'partly-restocked',type:'sale',quantity:-2,before:8,after:6},
+      {kitId:2,orderId:'partly-restocked',type:'restock',quantity:1,before:6,after:7}
+    ]
+  });
+  await sweep();
+  await sweep();
+  const db=stored();
+  assert.deepEqual(db.kits.map(kit=>kit.stockQty),[7,8]);
+  assert.equal(db.orders[0].status,'en attente de paiement');
+  assert.equal(db.orders[1].status,'annulée');
+  assert.equal(db.inventoryMovements.length,3);
 });

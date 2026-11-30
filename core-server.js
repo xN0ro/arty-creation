@@ -3697,17 +3697,39 @@ function reserveInventoryForItems(db, items, orderId) {
   return result;
 }
 
-function releaseInventoryForItems(db, items, orderId, reason, tracked) {
-  const quantities = tracked ?? [...inventoryNeeds(items)].map(([kitId, qty]) => ({ kitId, qty }));
-  for (const { kitId, qty } of quantities) {
-    const kit = findKit(db, kitId);
-    if (kit && qty > 0) updateKitStock(kit, qty, db, orderId, reason);
+function legacyInventoryDebits(db) {
+  const byOrder = new Map();
+  for (const move of db.inventoryMovements || []) {
+    if (move.orderId == null || !['sale','restock'].includes(move.type)) continue;
+    const quantity = Number(move.before) - Number(move.after);
+    if (!Number.isSafeInteger(quantity) || (move.type === 'sale' ? quantity <= 0 : quantity >= 0)) continue;
+    const orderId = String(move.orderId), kitId = Number(move.kitId);
+    if (!byOrder.has(orderId)) byOrder.set(orderId,new Map());
+    const byKit = byOrder.get(orderId);
+    byKit.set(kitId,(byKit.get(kitId) || 0) + quantity);
   }
+  return byOrder;
+}
+
+function reservedOrderInventory(db, order, legacyDebits) {
+  if (Array.isArray(order.inventoryReservation?.tracked)) return order.inventoryReservation.tracked;
+  // The legacy flag was set even for orders whose kits did not track stock.
+  const debits = (legacyDebits ?? legacyInventoryDebits(db)).get(String(order.id));
+  if (!debits) return [];
+  return [...inventoryNeeds(order.items || [])].flatMap(([kitId, ordered]) => {
+    const qty = Math.min(ordered,debits.get(kitId) || 0);
+    return qty > 0 ? [{kitId,qty}] : [];
+  });
 }
 
 function releaseOrderInventory(db, order, reason) {
   if (!order.inventoryReserved || order.inventoryRestocked) return false;
-  releaseInventoryForItems(db, order.items || [], order.id, reason, order.inventoryReservation?.tracked);
+  const quantities = reservedOrderInventory(db,order);
+  if (!quantities.length) return false;
+  for (const {kitId,qty} of quantities) {
+    const kit = findKit(db,kitId);
+    if (kit) updateKitStock(kit,qty,db,order.id,reason);
+  }
   order.inventoryRestocked = true;
   if (order.inventoryReservation) order.inventoryReservation.releasedAt = new Date().toISOString();
   return true;
@@ -3787,12 +3809,12 @@ async function retrieveStripePaymentIntent(paymentIntentId) {
   return stripeRequest('GET', `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`);
 }
 
-function isExpiredCheckoutHold(order, now = Date.now()) {
+function isExpiredCheckoutHold(db, order, now = Date.now(), legacyDebits) {
   if (!order || stripeState.confirmedPayment(order)) return false;
   if (order.status === 'annulée' && order.paymentProvider === 'stripe' && order.stripe?.status !== 'canceled' && (order.paymentReference || order.paymentSetup)) return true;
   if (seatHolds.isExpiredEventSeatHold(order, now)) return true;
   if (!order.inventoryReserved || order.inventoryRestocked) return false;
-  if (!(order.inventoryReservation?.tracked || [...inventoryNeeds(order.items || [])]).length) return false;
+  if (!reservedOrderInventory(db,order,legacyDebits).length) return false;
   const expires = order.inventoryReservation ? Date.parse(order.inventoryReservation.expiresAt) : Date.parse(order.createdAt) + inventoryHoldDuration;
   return Number.isFinite(expires) && now >= expires;
 }
@@ -3805,7 +3827,8 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
   if (!force && Date.now() - lastEventHoldSweepAt < 15000) return;
   lastEventHoldSweepAt = Date.now();
   eventHoldSweepPromise = (async () => {
-    const outstanding = (readDB().orders || []).filter(order => isExpiredCheckoutHold(order));
+    const snapshot = readDB(), now = Date.now(), legacyDebits = legacyInventoryDebits(snapshot);
+    const outstanding = (snapshot.orders || []).filter(order => isExpiredCheckoutHold(snapshot,order,now,legacyDebits));
     const start = outstanding.length ? eventHoldSweepOffset % outstanding.length : 0;
     const expired = outstanding.slice(start).concat(outstanding.slice(0, start)).slice(0, 30);
     eventHoldSweepOffset = outstanding.length ? (start + expired.length) % outstanding.length : 0;
@@ -3814,7 +3837,7 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
         if (!candidate.paymentReference && !candidate.paymentSetup) {
           mutateDB(db => {
             const order = db.orders.find(item => item.id === candidate.id);
-            if (!isExpiredCheckoutHold(order) || order.paymentReference || order.paymentSetup) return false;
+            if (!isExpiredCheckoutHold(db,order) || order.paymentReference || order.paymentSetup) return false;
             setCheckoutCancelled(db,order,'reservation_expired','system:checkout-hold');
           });
           continue;
@@ -3826,7 +3849,7 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
         else {
           mutateDB(db => {
             const order = db.orders.find(item => item.id === candidate.id);
-            if (!isExpiredCheckoutHold(order) || order.paymentReference || order.paymentResolution?.required) return false;
+            if (!isExpiredCheckoutHold(db,order) || order.paymentReference || order.paymentResolution?.required) return false;
             order.paymentResolution = {required:true,reason:'payment_setup_uncertain',at:new Date().toISOString()};
           });
           continue;
@@ -3837,7 +3860,7 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
         }
         const order = mutateDB(db => {
           const current = db.orders.find(item => item.id === candidate.id);
-          if (!current || !orderMatchesIntent(current,intent) || (intent.status !== 'succeeded' && !isExpiredCheckoutHold(current))) return false;
+          if (!current || !orderMatchesIntent(current,intent) || (intent.status !== 'succeeded' && !isExpiredCheckoutHold(db,current))) return false;
           return syncOrderFromStripePaymentIntent(db,intent,'ticket-hold-expiry');
         });
         if (stripeState.canFulfill(order)) await deliverPaidOrderCommunications(order.id,'checkout-hold-recovery');
