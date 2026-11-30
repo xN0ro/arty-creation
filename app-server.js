@@ -1,10 +1,6 @@
 'use strict';
 
-const fs=require('fs');
-const path=require('path');
 const crypto=require('crypto');
-const Module=require('module');
-const realExpress=require('express');
 const commerceCore=require('./commerce-core');
 const marketingCore=require('./marketing-core');
 const marketingInsights=require('./marketing-insights');
@@ -13,25 +9,13 @@ const googleCalendar=require('./google-calendar');
 const crmWorkflow=require('./crm-workflow');
 const crmCalendar=require('./crm-calendar-sync');
 const { isFullAdmin } = require('./admin-identity');
-const { replaceDataFile } = require('./database-write');
+const { staffGrantFor } = require('./account-ownership');
+function readDb() { return require('./core-server').readDB(); }
+function writeDb(db) { return require('./core-server').writeDB(db); }
 
-const DEFAULT_STUDIO_CONFIG={
-  version:1,
-  products:[
-    {id:'canvas',type:'canvas',active:true,nameFr:'Toile rectangulaire',nameEn:'Rectangular canvas',descriptionFr:'Un canevas personnalisé à tracer et à peindre.',descriptionEn:'A custom canvas to trace and paint.',templateImage:'',basePrice:69.99,extraImagePrice:0,sizes:[{id:'petit',labelFr:'11 x 14',labelEn:'11 x 14',price:49.99},{id:'moyen',labelFr:'16 x 20',labelEn:'16 x 20',price:69.99},{id:'grand',labelFr:'18 x 24',labelEn:'18 x 24',price:89.99}],options:[],printArea:{x:3,y:3,w:94,h:94}},
-    {id:'bag',type:'bag',active:true,nameFr:'Sac en toile',nameEn:'Canvas tote bag',descriptionFr:'Un sac réutilisable avec votre création à peindre.',descriptionEn:'A reusable tote bag with your custom design to paint.',templateImage:'',basePrice:34.99,extraImagePrice:6,sizes:[{id:'standard',labelFr:'Format standard',labelEn:'Standard size',price:34.99}],options:[],printArea:{x:10,y:13,w:80,h:81}}
-  ]
-};
+const { DEFAULT_STUDIO_CONFIG } = require('./studio-config');
 
-function resolveDbPath(){
-  if(process.env.ARTY_DB_PATH)return path.resolve(process.env.ARTY_DB_PATH);
-  const dataDir=process.env.ARTY_DATA_DIR||process.env.DATA_DIR||process.env.RENDER_DISK_PATH||(process.env.RENDER&&fs.existsSync('/var/data')?'/var/data':path.join(__dirname,'data'));
-  return path.resolve(dataDir,'db.json');
-}
-function readDb(){const file=resolveDbPath();if(!fs.existsSync(file))return {};return JSON.parse(fs.readFileSync(file,'utf8'))}
-function writeDb(db){const file=resolveDbPath(),dir=path.dirname(file);if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive:true});const tmp=`${file}.${process.pid}.${Date.now()}.ext.tmp`;if(fs.existsSync(file))fs.copyFileSync(file,file+'.bak');fs.writeFileSync(tmp,JSON.stringify(db,null,2));replaceDataFile(tmp,file)}
 function hashToken(token){return crypto.createHash('sha256').update(String(token||'')).digest('hex')}
-function extensionGrant(db,email){const normalized=String(email||'').trim().toLowerCase();return(db.adminAccessGrants||[]).find(grant=>grant.active!==false&&String(grant.email||'').trim().toLowerCase()===normalized&&(grant.emailVerifiedAt||grant.acceptedAt))||null}
 function extensionPermission(req){
   const route=String(req.originalUrl||req.url||'').split('?')[0];
   if(route.includes('/admin/crm/customers')||route.includes('/admin/crm/export/customers'))return'customers';
@@ -47,10 +31,12 @@ function adminOnly(req,res,next){
   if(!token)return res.status(401).json({error:'Non authentifié'});
   const db=readDb(),hash=hashToken(token),session=(db.sessions||[]).find(item=>item.tokenHash===hash&&(!item.expiresAt||new Date(item.expiresAt).getTime()>Date.now()));
   if(!session)return res.status(401).json({error:'Non authentifié'});
-  const user=(db.users||[]).find(item=>item.id===session.userId)||{},email=String(user.email||session.email||'').trim().toLowerCase();
+  const user=(db.users||[]).find(item=>item.id===session.userId);
+  if(!user||user.accountDisabledAt)return res.status(401).json({error:'Non authentifié'});
+  const email=String(user.email||'').trim().toLowerCase();
   const fullAdmin=isFullAdmin(db,{...user,email});
   if(fullAdmin){req.extensionSession={...session,role:'admin',email};return next()}
-  const grant=extensionGrant(db,email),permission=extensionPermission(req);
+  const grant=staffGrantFor(db,user),permission=extensionPermission(req);
   if(!grant||!permission||!(grant.permissions||[]).includes(permission))return res.status(403).json({error:'Permission insuffisante'});
   req.extensionSession={...session,role:'staff',email,permissions:grant.permissions||[]};next();
 }
@@ -107,7 +93,7 @@ function normalizeSizes(raw,basePrice){const list=Array.isArray(raw)?raw:[];cons
 function normalizeOptions(raw){return(Array.isArray(raw)?raw:[]).slice(0,30).map((option,index)=>({id:slug(option.id||option.labelFr||option.labelEn,`option-${index+1}`),labelFr:text(option.labelFr||option.label||`Option ${index+1}`,100),labelEn:text(option.labelEn||option.labelFr||option.label||`Option ${index+1}`,100),priceDelta:num(option.priceDelta,0,0,100000),active:option.active!==false})).filter(option=>option.labelFr||option.labelEn)}
 function normalizePrintArea(raw={}){const x=num(raw.x,20,0,95),y=num(raw.y,20,0,95),w=num(raw.w,60,5,100-x),h=num(raw.h,60,5,100-y);return{x,y,w,h}}
 function normalizeStudioProduct(raw={},index=0){const type=['canvas','bag','template'].includes(raw.type)?raw.type:'template',id=slug(raw.id||raw.nameFr||raw.nameEn,`product-${index+1}`),basePrice=num(raw.basePrice,type==='bag'?34.99:49.99,0,100000);return{id,type,active:raw.active!==false,nameFr:text(raw.nameFr||raw.name||id,100),nameEn:text(raw.nameEn||raw.nameFr||raw.name||id,100),descriptionFr:text(raw.descriptionFr||raw.description||'',260),descriptionEn:text(raw.descriptionEn||raw.descriptionFr||raw.description||'',260),templateImage:text(raw.templateImage||'',500),basePrice,extraImagePrice:num(raw.extraImagePrice,0,0,10000),sizes:normalizeSizes(raw.sizes,basePrice),options:normalizeOptions(raw.options),printArea:normalizePrintArea(raw.printArea)}}
-function normalizeStudioConfig(raw){const source=raw&&typeof raw==='object'?raw:DEFAULT_STUDIO_CONFIG;let products=(Array.isArray(source.products)?source.products:[]).slice(0,40).map(normalizeStudioProduct);if(!products.length)products=DEFAULT_STUDIO_CONFIG.products.map(normalizeStudioProduct);const ids=new Set();products=products.map((product,index)=>{let id=product.id;if(ids.has(id))id=`${id}-${index+1}`;ids.add(id);return{...product,id}});return{version:1,products}}
+function normalizeStudioConfig(raw){const source=raw&&typeof raw==='object'?raw:DEFAULT_STUDIO_CONFIG;let products=(Array.isArray(source.products)?source.products:DEFAULT_STUDIO_CONFIG.products).slice(0,40).map(normalizeStudioProduct);const ids=new Set();products=products.map((product,index)=>{let id=product.id;if(ids.has(id))id=`${id}-${index+1}`;ids.add(id);return{...product,id}});return{version:1,products}}
 function getStudioConfig(){const db=readDb();return normalizeStudioConfig(db.studioConfig||DEFAULT_STUDIO_CONFIG)}
 function getCommerceConfig(){const db=readDb();return commerceCore.normalizeCommerceConfig(db.commerceConfig||commerceCore.DEFAULT_COMMERCE_CONFIG)}
 function getMarketingConfig(){const db=readDb();return marketingCore.normalizeMarketingConfig(db.marketingConfig||marketingCore.DEFAULT_MARKETING_CONFIG)}
@@ -136,20 +122,26 @@ function installExtensionRoutes(app){
     if(!googleCalendar.oauthReady())return res.status(503).json({error:crmError(req,'Google Calendar OAuth doit être configuré dans Render','Google Calendar OAuth must be configured in Render')});
     const db=readDb(),rawState=crypto.randomBytes(32).toString('hex'),stateHash=hashToken(rawState),now=Date.now();
     db.googleCalendarOAuthStates=(db.googleCalendarOAuthStates||[]).filter(item=>Number(item.expiresAt||0)>now);
-    db.googleCalendarOAuthStates.push({stateHash,email:crmSessionEmail(req),createdAt:now,expiresAt:now+10*60*1000});
+    db.googleCalendarOAuthStates.push({stateHash,email:crmSessionEmail(req),createdAt:now,expiresAt:now+10*60*1000,userId:req.extensionSession.userId,sessionHash:req.extensionSession.tokenHash});
     writeDb(db);
     res.json({url:googleCalendar.authorizationUrl(rawState)});
   });
   app.post('/api/admin/crm/google-calendar/disconnect',adminOnly,(req,res)=>{
     if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
-    const db=readDb();db.crmIntegrations=db.crmIntegrations||{};delete db.crmIntegrations.googleCalendar;writeDb(db);res.json({success:true});
+    const db=readDb();db.crmIntegrations=db.crmIntegrations||{};delete db.crmIntegrations.googleCalendar;db.googleCalendarOAuthStates=[];writeDb(db);res.json({success:true});
   });
   app.get('/api/google-calendar/oauth/callback',async(req,res)=>{
     try{
-      const state=String(req.query?.state||''),code=String(req.query?.code||''),db=readDb(),now=Date.now(),stateHash=hashToken(state);
-      const found=(db.googleCalendarOAuthStates||[]).find(item=>item.stateHash===stateHash&&Number(item.expiresAt||0)>now);
+      const state=String(req.query?.state||''),code=String(req.query?.code||''),initial=readDb(),now=Date.now(),stateHash=hashToken(state);
+      const found=(initial.googleCalendarOAuthStates||[]).find(item=>item.stateHash===stateHash&&Number(item.expiresAt||0)>now&&!item.exchanging);
       if(!found||!code)throw new Error('Google Calendar authorization could not be verified.');
+      found.exchanging=true;
+      writeDb(initial);
       const integration=await googleCalendar.exchangeCode(code);
+      const db=readDb(),current=(db.googleCalendarOAuthStates||[]).find(item=>item.stateHash===stateHash&&item.exchanging&&item.expiresAt>Date.now());
+      const user=db.users.find(item=>item.id===current?.userId);
+      const session=db.sessions.find(item=>item.userId===current?.userId&&item.tokenHash===current?.sessionHash&&(!item.expiresAt||Date.parse(item.expiresAt)>Date.now()));
+      if(!user||!session||user.accountDisabledAt||!isFullAdmin(db,user))throw new Error('Google Calendar authorization expired or was revoked.');
       db.crmIntegrations=db.crmIntegrations||{};db.crmIntegrations.googleCalendar={...integration,connectedBy:found.email||'',updatedAt:new Date().toISOString()};
       db.googleCalendarOAuthStates=(db.googleCalendarOAuthStates||[]).filter(item=>item.stateHash!==stateHash&&Number(item.expiresAt||0)>now);
       writeDb(db);
@@ -341,51 +333,4 @@ function installExtensionRoutes(app){
   });
 }
 
-function wrappedExpress(...args){
-  const app=realExpress(...args),originalUse=app.use.bind(app);
-  let extensionsInstalled=false;
-  app.use=function(...useArgs){
-    const mount=typeof useArgs[0]==='string'?useArgs[0]:'';
-    const middleware=useArgs.find(value=>typeof value==='function');
-
-    const result=originalUse(...useArgs);
-
-    // Do not depend on a fragile middleware count. Install extension APIs
-    // specifically after ARTY's locale middleware has been registered.
-    if(!extensionsInstalled&&mount==='/api'&&middleware?.name==='middleware'){
-      installExtensionRoutes(app);
-      extensionsInstalled=true;
-    }
-    return result;
-  };
-  return app;
-}
-Object.assign(wrappedExpress,{static:realExpress.static,Router:realExpress.Router,json:realExpress.json,urlencoded:realExpress.urlencoded,query:realExpress.query,raw:realExpress.raw,text:realExpress.text});
-require.cache[require.resolve('express')].exports=wrappedExpress;
-
-function replaceRequired(source,needle,replacement,label){
-  if(!source.includes(needle))throw new Error(`ARTY commerce patch failed: ${label}`);
-  return source.replace(needle,replacement);
-}
-function patchServerSource(source){
-  source=replaceRequired(source,"const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');","const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');\nconst commerceCore = require('./commerce-core');",'commerce import');
-  source=replaceRequired(source,"function priceOrder(db, items = [], promoCode = '') {","function priceOrder(db, items = [], promoCode = '', address = {}) {",'priceOrder signature');
-  source=replaceRequired(source,'return {\n    items:pricedItems,\n    subtotal,\n    discountTotal,\n    discountsApplied,\n    promoCode:context.code,\n    promoCodeValid:context.promoCodeValid,\n    promoCodeQualified,\n    promoCodeApplied,\n    promoDiscountTotal,\n    total:money(subtotal - discountTotal)\n  };',"const commerce = commerceCore.calculateCommerceTotals(db.commerceConfig, pricedItems, subtotal, discountTotal, address);\n  return { items:pricedItems, subtotal, discountTotal, discountsApplied, promoCode:context.code, promoCodeValid:context.promoCodeValid, promoCodeQualified, promoCodeApplied, promoDiscountTotal, ...commerce, total:commerce.total };",'priceOrder commerce totals');
-  source=replaceRequired(source,"  if (needsShipping && (!address || !String(address.line1 || '').trim())) return res.status(400).json({ error: I18n.t('Adresse de livraison requise') });","  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);\n  if (shippingAddressError) return res.status(400).json({ error: I18n.t(shippingAddressError) });",'shipping address validation');
-  source=replaceRequired(source,"  const pricing = priceOrder(db, built.items, req.body?.promoCode || '');","  const pricing = priceOrder(db, built.items, req.body?.promoCode || '', address);",'order pricing address');
-  source=replaceRequired(source,"    subtotal: pricing.subtotal,\n    discountTotal: pricing.discountTotal,\n    discountsApplied: pricing.discountsApplied,\n    promoCode: pricing.promoCode || '',\n    promoCodeApplied: !!pricing.promoCodeApplied,\n    total: pricing.total,","    subtotal: pricing.subtotal,\n    discountTotal: pricing.discountTotal,\n    discountsApplied: pricing.discountsApplied,\n    promoCode: pricing.promoCode || '',\n    promoCodeApplied: !!pricing.promoCodeApplied,\n    merchandiseTotal: pricing.merchandiseTotal,\n    shippingTotal: pricing.shippingTotal,\n    shippingBasePrice: pricing.shippingBasePrice,\n    shippingQualifyingSubtotal: pricing.shippingQualifyingSubtotal,\n    freeShippingApplied: pricing.freeShippingApplied,\n    taxTotal: pricing.taxTotal,\n    taxLines: pricing.taxLines,\n    taxProvince: pricing.taxProvince,\n    taxRate: pricing.taxRate,\n    marketingAttribution: marketingCore.normalizeAttribution(req.body?.marketingAttribution),\n    total: pricing.total,",'order commerce and marketing fields');
-  source=replaceRequired(source,'// Events CRUD',"require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets});\n// Events CRUD",'manual tickets route');
-  const marker='// ========== ORDERS & BOOKINGS ==========';
-  const quoteRoute=`// Server-authoritative checkout quote: discounts, promo codes, shipping and Canadian destination taxes.\napp.post('/api/checkout-quote', optionalAuth, (req, res) => {\n  const db = readDB();\n  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];\n  const address = req.body?.address && typeof req.body.address === 'object' ? req.body.address : {};\n  const promoCode = String(req.body?.promoCode || '').trim().toUpperCase();\n  if (!rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });\n  const built = buildOrderItems(db, rawItems);\n  if (built.error) return res.status(400).json({ error: built.error });\n  const needsShipping = built.items.some(item => item.type !== 'event-ticket');\n  if (needsShipping && String(address.country || 'Canada').trim() && !commerceCore.isCanada(address.country) && commerceCore.normalizeCommerceConfig(db.commerceConfig).shipping.canadaOnly) return res.status(400).json({ error: I18n.t('La livraison est actuellement disponible au Canada seulement') });\n  const pricing = priceOrder(db, built.items, promoCode, address);\n  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });\n});\n\n${marker}`
-  source=replaceRequired(source,marker,quoteRoute,'checkout quote route');
-  return source;
-}
-
-const serverPath=require.resolve('./server');
-const source=patchServerSource(fs.readFileSync(serverPath,'utf8'));
-const compiled=new Module(serverPath,module);
-compiled.filename=serverPath;
-compiled.paths=Module._nodeModulePaths(path.dirname(serverPath));
-require.cache[serverPath]=compiled;
-compiled._compile(source,serverPath);
-module.exports=compiled.exports;
+module.exports = { installExtensionRoutes };

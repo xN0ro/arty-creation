@@ -1,60 +1,47 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const source=fs.readFileSync(path.join(__dirname,'..','core-server.js'),'utf8');
-const cancellation=require('../order-cancellation');
-function adminHarness(initial){
-  const db={orders:[{id:'O1',statusHistory:[],...initial}]};
-  const start=source.indexOf("app.put('/api/admin/orders/:id/status'"),end=source.indexOf("app.get('/api/admin/analytics'",start);
-  assert.ok(start>=0&&end>start);
-  let handler;
-  new Function('app','adminOnly','readDB','writeDB','I18n','eventTicketItems','orderCancellation','releaseInventoryForItems','releaseEventSeatsForOrder','cancelOrderTicketBookings','ensurePaidOrderBookings','deliverPaidOrderCommunications','deliverOrderStatusEmail',source.slice(start,end))(
-    {put:(route,middleware,cb)=>{handler=cb}},()=>{},()=>db,()=>{},
-    {t:x=>x},()=>[],cancellation,()=>{},()=>{},()=>{},()=>{},
-    async()=>({status:'not_sent',tickets:[]}),async()=>({status:'not_sent'})
-  );
-  async function change(status,note){
-    const res={code:200,status(code){this.code=code;return this},json(value){this.body=value;return this}};
-    await handler({params:{id:'O1'},body:{status,...(note!==undefined?{cancelNote:note}:{})},session:{email:'owner@example.test'}},res);
-    return res;
-  }
-  return {db,change};
-}
-function stripeSync(){
-  const start=source.indexOf('function markOrderPaid('),end=source.indexOf('function verifyStripeSignature',start);
-  assert.ok(start>=0&&end>start);
-  return new Function('orderCancellation','releaseInventoryForItems','I18n',source.slice(start,end)+'\nreturn syncOrderFromStripePaymentIntent')(
-    cancellation,()=>{},{t:x=>x});
-}
-test('admin cancelling an already paid order records actor and requires a refund',async()=>{
- const h=adminHarness({status:'payée',paymentStatus:'paid',total:125});
- const res=await h.change('annulée','Buyer asked to cancel');
- assert.equal(res.code,200);
- const o=h.db.orders[0];
- assert.equal(o.status,'annulée');
- assert.equal(o.paymentStatus,'refund_needed');
- assert.equal(o.cancellation.reason,'admin_cancelled');
- assert.equal(o.cancellation.note,'Buyer asked to cancel');
- assert.equal(o.cancellation.by,'owner@example.test');
- assert.equal(o.statusHistory.at(-1).cancellationReason,'admin_cancelled');
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { harness } = require('./helpers/phase-one');
+const h = harness();
+
+test('admin cancellation saves its actor, note and first audit timestamp',async () => {
+  h.seed({orders:[{id:'order-cancel',status:'payée',paymentStatus:'paid',total:125}]});
+  const cancel = note => h.api('/admin/orders/order-cancel/status',{method:'PUT',token:h.ownerToken,body:{status:'annulée',cancelNote:note}});
+  assert.equal((await cancel('Customer requested cancellation')).status,200);
+  const first=h.server.readDB().orders[0];
+  assert.equal(first.paymentStatus,'refund_needed');
+  assert.equal(first.cancellation.reason,'admin_cancelled');
+  assert.equal(first.cancellation.by,'owner@example.test');
+  assert.equal(first.statusHistory[0].from,'payée');
+  assert.equal(first.statusHistory[0].cancellationReason,'admin_cancelled');
+  assert.equal((await cancel('Additional note')).status,200);
+  const updated=h.server.readDB().orders[0];
+  assert.equal(updated.cancellation.at,first.cancellation.at);
+  assert.equal(updated.cancellation.note,'Additional note');
+  assert.equal(updated.statusHistory.length,1);
 });
-test('a subsequent refund status change preserves original cancellation audit',async()=>{
- const h=adminHarness({status:'payée',paymentStatus:'paid',total:125});
- await h.change('annulée','Requested by customer');
- await h.change('remboursée');
- assert.equal(h.db.orders[0].cancellation.reason,'admin_cancelled');
- assert.equal(h.db.orders[0].cancellation.note,'Requested by customer');
- assert.equal(h.db.orders[0].refundStatus,'refunded');
+
+test('an administrative status update cannot fabricate a provider refund',async () => {
+  h.seed({orders:[{id:'existing-order',status:'payée',paymentStatus:'paid',total:125}]});
+  assert.equal((await h.changeStatus('existing-order','remboursée')).status,409);
+  const db=h.server.readDB();
+  assert.equal(db.orders[0].status,'payée');
+  assert.equal(db.refunds.length,0);
 });
-test('Stripe cancellation is idempotent and successful recovery clears an obsolete reason',()=>{
- const sync=stripeSync();
- const db={orders:[{id:'O1',status:'en attente de paiement',paymentStatus:'pending'}]};
- const intent={id:'pi_test',status:'canceled',metadata:{orderId:'O1'}};
- sync(db,intent,'webhook:payment_intent.canceled');
- assert.equal(db.orders[0].cancellation.reason,'stripe_cancelled');
- sync(db,intent,'webhook:payment_intent.canceled');
- assert.equal(db.orders[0].statusHistory.length,1);
- sync(db,{...intent,status:'succeeded',amount_received:3000},'test-success');
- assert.equal(db.orders[0].status,'payée');
- assert.equal(db.orders[0].paymentStatus,'paid');
- assert.equal(db.orders[0].cancellation,undefined);
+
+test('Stripe cancellation releases stock exactly once and leaves its original audit evidence',async () => {
+  h.seed({kits:[h.kit()]});
+  const placed=await h.checkout([{id:1}]);
+  assert.equal(placed.status,200);
+  const intent=h.provider.intents.get(placed.data.payment.paymentIntentId);
+  const cancelled={...intent,status:'canceled'};
+  await h.webhook(cancelled,'payment_intent.canceled','evt_cancellation1');
+  await h.webhook(cancelled,'payment_intent.canceled','evt_cancellation2');
+  const db=h.server.readDB();
+  assert.equal(db.kits[0].stockQty,10);
+  assert.equal(db.inventoryMovements.length,2);
+  assert.equal(db.orders[0].status,'annulée');
+  assert.equal(db.orders[0].cancellation.reason,'stripe_cancelled');
+  assert.equal(db.orders[0].statusHistory.length,2);
 });

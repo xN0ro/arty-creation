@@ -14,7 +14,7 @@ test('public events API excludes completed events without deleting admin records
 });
 test('old carts and both paid and free ticket checkout paths reject finished events',()=>{
   const creation=server.slice(server.indexOf('function buildEventTicketItem('),server.indexOf('function studioOrderProductConfig('));
-  const reserve=server.slice(server.indexOf('function reserveEventSeatsForItems('),server.indexOf('function releaseEventSeatsForOrder('));
+  const reserve=server.slice(server.indexOf('function validateEventSeats('),server.indexOf('function releaseEventSeatsForOrder('));
   const free=server.slice(server.indexOf("app.post('/api/bookings'"),server.indexOf("app.get('/api/bookings/mine'"));
   for(const source of [creation,reserve,free])assert.match(source,/eventLifecycle\.eventCanAcceptBookings/);
 });

@@ -1,15 +1,8 @@
 'use strict';
 
-// Render is configured to start `node server.js`.
-// Keep the original application untouched in core-server.js while loading
-// the Studio + commerce + marketing extensions around it.
-const Module = require('module');
-const path = require('path');
+// Render starts this entry point with node server.js.
 const commerceCore = require('./commerce-core');
 const marketingCore = require('./marketing-core');
-const originalResolveFilename = Module._resolveFilename;
-const corePath = path.join(__dirname, 'core-server.js');
-
 // Fail a deployment early if the commerce core ever stops producing the
 // expected destination-tax and free-shipping results.
 (() => {
@@ -34,24 +27,13 @@ const corePath = path.join(__dirname, 'core-server.js');
   if (marketingCore.publicUrl(cfg,'product',product) !== 'https://creationarty.com/products/ete-mediterraneen-42') throw new Error('ARTY marketing URL sanity check failed');
 })();
 
-Module._resolveFilename = function(request, parent, isMain, options) {
-  if (request === './server' && parent && path.basename(parent.filename || '') === 'app-server.js') {
-    return corePath;
-  }
-  return originalResolveFilename.call(this, request, parent, isMain, options);
-};
-
-let server;
-try {
-  server = require('./app-server');
-} finally {
-  Module._resolveFilename = originalResolveFilename;
-}
+const server = require('./core-server');
 
 if (require.main === module) {
   const port = process.env.PORT || 3000;
   server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
   server.startPostEventReviews();
+  server.startCheckoutReconciliation();
 }
 
 module.exports = server;

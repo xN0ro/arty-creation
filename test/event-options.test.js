@@ -16,7 +16,8 @@ const token = role => 'test-event-option-'+role;
 beforeEach(() => server.writeDB({
   teamActivities:[{id:99,title:'Legacy activity'}],
   events:[{id:81,title:'Unrelated public event',status:'published'}],
-  sessions:['admin','user'].map(role => ({role,tokenHash:crypto.createHash('sha256').update(token(role)).digest('hex'),expiresAt:new Date(Date.now()+60000).toISOString()}))
+  users:[{id:1,role:'admin',email:'owner@example.test'},{id:2,role:'user',email:'user@example.test'}],
+  sessions:['admin','user'].map((role,index) => ({role,userId:index+1,tokenHash:crypto.createHash('sha256').update(token(role)).digest('hex'),expiresAt:new Date(Date.now()+60000).toISOString()}))
 }));
 after(async() => {await new Promise(resolve => listener.close(resolve));fs.rmSync(temp,{recursive:true,force:true});});
 async function api(route,method='GET',body,role='admin',lang='fr') {
