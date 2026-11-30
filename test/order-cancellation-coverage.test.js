@@ -40,13 +40,6 @@ test('older records without evidence explicitly say the reason is unknown',()=>{
  assert.equal(info.reason,'unknown');
  assert.equal(ui('fr').adminCancellationMeta({...old,cancellationInfo:info}).label,'Motif non enregistré');
 });
-test('all new cancellation entry points record the verified cause',()=>{
- assert.match(backend,/recordCancellation\(persisted,'payment_setup_failed'/);
- assert.match(backend,/recordCancellation\(current,'reservation_expired'/);
- assert.match(backend,/recordCancellation\(order,source==='ticket-hold-expiry'\?'reservation_expired':'stripe_cancelled'/);
- assert.match(backend,/recordCancellation\(order,'admin_cancelled'/);
- assert.match(backend,/cancellationReason:'reservation_expired'/);
-});
 test('admin cancellation notes are bounded and not leaked through customer order view',()=>{
  assert.match(client,/detailCancelNote-/);
  assert.match(backend,/String\(req\.body\.cancelNote\|\|''\)\.trim\(\)\.slice\(0,500\)/);

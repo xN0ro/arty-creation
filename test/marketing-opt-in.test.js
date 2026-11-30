@@ -40,16 +40,17 @@ test('optional account and checkout opt-ins reach campaigns through the regular 
       } else {
         assert.equal(config.hostname, 'api.stripe.com');
         if (config.method === 'POST') {
-          const orderId = new URLSearchParams(body).get('metadata[orderId]');
+          const payload = new URLSearchParams(body);
+          const orderId = payload.get('metadata[orderId]');
           const id = 'pi_test_' + (attempts.size + 1);
-          attempts.set(id, orderId);
-          result = { id, status: 'requires_payment_method', client_secret: 'fake' };
+          result = { id, status:'requires_payment_method',client_secret:'fake',metadata:{orderId},amount:Number(payload.get('amount')),currency:payload.get('currency'),livemode:process.env.STRIPE_SECRET_KEY.startsWith('sk_live_') };
+          attempts.set(id,result);
         } else {
           const id = config.path.split('/').at(-1);
           assert.ok(attempts.has(id));
           duringStripeRead?.();
           duringStripeRead = undefined;
-          result = { id, metadata: { orderId: attempts.get(id) }, status: 'succeeded', livemode: !id.endsWith('_5') };
+          result = { ...attempts.get(id), status:'succeeded', amount_received:attempts.get(id).amount };
         }
       }
       cb(response);
@@ -64,7 +65,7 @@ test('optional account and checkout opt-ins reach campaigns through the regular 
       const response = new EventEmitter();
       cb(response);
       response.emit('data', JSON.stringify({ aud: process.env.GOOGLE_CLIENT_ID, email_verified: 'true',
-        email: 'google@example.test', name: 'Google Example' }));
+        email:'google@example.test',name:'Google Example',sub:'marketing-google-user',iss:'accounts.google.com',exp:Math.floor(Date.now()/1000)+300 }));
       response.emit('end');
     });
     return new EventEmitter();
@@ -152,6 +153,8 @@ test('optional account and checkout opt-ins reach campaigns through the regular 
   };
   await confirm(stale);
   assert.equal(saved('stale@example.test').marketingConsent, false);
+  process.env.STRIPE_SECRET_KEY = 'sk_test_intercepted';
+  process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_intercepted';
   const testOrder = await checkout('test-order@example.test', optIn);
   await confirm(testOrder);
   assert.equal(saved('test-order@example.test'), undefined);

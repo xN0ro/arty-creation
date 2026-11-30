@@ -32,6 +32,12 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     return item ? res.json(item) : res.status(404).json({ error: I18n.t('Tutoriel introuvable.') });
   });
 
+  function currentAdmin(req,res) {
+    let allowed = false;
+    fullAdminOnly(req,res,() => { allowed = true; });
+    return allowed;
+  }
+
   function admin(method, path, action, middleware = []) {
     app[method](ADMIN + path, (_req, res, next) => {
       res.set('Cache-Control', 'private, no-store');
@@ -120,6 +126,7 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
 
   admin('post', '', async (req, res) => {
     const input = await syncBunnyParts(req.body, bunny, { verify: req.body?.status === 'published' });
+    if (!currentAdmin(req,res)) return;
     const db = ensureState(readDB());
     const item = readTutorial(input, db);
     db.tutorials.push(item);
@@ -143,6 +150,7 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new TutorialError(400, 'Configuration vidéo invalide.');
     const payload = Object.hasOwn(req.body, 'partTwo') ? req.body : { ...req.body, partTwo: original.partTwo || null };
     const input = await syncBunnyParts(payload, bunny, { verify: payload.status === 'published' });
+    if (!currentAdmin(req,res)) return;
     const db = ensureState(readDB());
     const old = makeIndex(db).get(req.params.id);
     if (!old) return missing();

@@ -42,7 +42,7 @@ async function google(claims){
   };
   try{return await api('/users/google',{credential:'mock-google-token'});}finally{https.get=get;}
 }
-const verified={aud:'arty-test-client',email_verified:'true',email:'info@creationarty.com',name:'ARTY'};
+const verified={aud:'arty-test-client',email_verified:'true',email:'info@creationarty.com',name:'ARTY',hd:'creationarty.com',sub:'arty-workspace-owner',iss:'https://accounts.google.com',exp:Math.floor(Date.now()/1000)+300};
 test('persistent admin additions preserve existing admins and do not grant customers access',async()=>{
   let db=server.readDB();
   assert.deepEqual(db.adminEmails,['legacy@example.test','info@creationarty.com']);
@@ -70,7 +70,7 @@ test('new Google accounts receive admin only for the exact verified address and 
     assert.equal((await google(claims)).status,401);
     assert.equal(server.readDB().users.some(user=>user.email===verified.email),false);
   }
-  const other=await google({...verified,email:'info@creationarty.com.example.test'});
+  const other=await google({...verified,email:'info@creationarty.com.example.test',sub:'other-google-user',hd:undefined});
   assert.equal(other.data.user.role,'user');
   assert.equal((await api('/admin/categories',undefined,other.data.token)).status,403);
   const result=await google(verified);

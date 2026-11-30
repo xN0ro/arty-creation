@@ -9,11 +9,17 @@ const compression = require('compression');
 const { createRateLimiter, createSecurityHeaders, createRequestSizeGuard, createUploadBandwidthGuard } = require('./traffic-protection');
 const { optimizeImageBuffer, createOptimizedUploadMiddleware } = require('./image-optimizer');
 const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');
+const commerceCore = require('./commerce-core');
 const crmCore = require('./crm-core');
 const contactCore = require('./contact-core');
 const googleCalendar = require('./google-calendar');
 const ticketPricing = require('./public/ticket-pricing-core');
 const seatHolds = require('./ticket-seat-holds');
+const stripeState = require('./stripe-reconciliation');
+const { createPaymentDelivery } = require('./payment-email');
+const { DEFAULT_STUDIO_CONFIG } = require('./studio-config');
+const configuredInventoryHoldMinutes = Number(process.env.ARTY_INVENTORY_HOLD_MINUTES);
+const inventoryHoldDuration = (Number.isFinite(configuredInventoryHoldMinutes) && configuredInventoryHoldMinutes > 0 && configuredInventoryHoldMinutes <= 1440 ? configuredInventoryHoldMinutes : 30) * 60000;
 const eventLifecycle = require('./event-lifecycle');
 const salesReporting = require('./sales-reporting');
 const adminAlerts = require('./admin-alerts-core');
@@ -22,7 +28,8 @@ const marketingCore = require('./marketing-core');
 const { installStorefrontPages, eventPlace } = require('./storefront-pages');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
-const { replaceDataFile } = require('./database-write');
+const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
+const { createDatabase } = require('./database-write');
 const marketingOptIn = require('./marketing-opt-in');
 const { ensureState: ensureTutorialState, makeIndex: makeTutorialIndex, suppressLegacyPlayback } = require('./tutorial-catalog');
 const { installTutorialRoutes } = require('./tutorial-routes');
@@ -104,6 +111,7 @@ app.use(express.static(PUBLIC_DIR, {
   }
 }));
 app.use('/api', localeMiddleware);
+require('./app-server').installExtensionRoutes(app);
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
@@ -361,29 +369,23 @@ function getTutorialIndex() {
   return tutorialSnapshot.index;
 }
 
-function writeDB(data) {
-  ensureDBDir();
-  const normalized = normalizeDB(data);
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
 
-  // Keep a last-known-good backup before replacing the database.
-  try {
-    if (fs.existsSync(DB_PATH)) fs.copyFileSync(DB_PATH, DB_BACKUP_PATH);
-  } catch (err) {
-    console.warn('Could not create DB backup:', err.message);
-  }
-
-  fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2));
-  replaceDataFile(tmpPath, DB_PATH);
-  tutorialSnapshot = undefined;
-}
+const database = createDatabase({
+  file: DB_PATH,
+  backup: DB_BACKUP_PATH,
+  normalize: normalizeDB,
+  onWrite: () => { tutorialSnapshot = undefined; }
+});
+function readDB() { return database.read(); }
+function writeDB(data) { return database.write(data); }
+function mutateDB(update) { return database.mutate(update); }
 
 function initializeDB() {
   ensureDBDir();
 
   if (fs.existsSync(DB_PATH)) {
     try {
-      const db = normalizeDB(safeReadJSON(DB_PATH));
+      const db = readDB();
       ensureEventIdentityState(db);
       writeDB(db);
       return;
@@ -392,10 +394,19 @@ function initializeDB() {
       if (fs.existsSync(DB_BACKUP_PATH)) {
         const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
         ensureEventIdentityState(backup);
-        writeDB(backup);
+        database.replace(backup, { preserveBackup: true });
         return;
       }
+      throw err;
     }
+  }
+
+  if (fs.existsSync(DB_BACKUP_PATH)) {
+    const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
+    ensureEventIdentityState(backup);
+    console.warn('Primary database is missing. Recovering the existing backup.');
+    database.replace(backup,{preserveBackup:true});
+    return;
   }
 
   // First deploy on a new persistent disk: seed from the app's bundled data/db.json if it exists.
@@ -404,34 +415,19 @@ function initializeDB() {
     try {
       const seeded = normalizeDB(safeReadJSON(bundledSeedPath));
       ensureEventIdentityState(seeded);
-      writeDB(seeded);
+      database.replace(seeded);
       console.log(`Arty DB seeded from ${bundledSeedPath}`);
       return;
     } catch (err) {
-      console.warn('Could not seed DB from bundled data:', err.message);
+      throw new Error('Could not seed DB from bundled data', { cause: err });
     }
   }
 
-  writeDB({ ...DEFAULT_DB });
-}
-
-function readDB() {
-  try {
-    return normalizeDB(safeReadJSON(DB_PATH));
-  } catch (err) {
-    console.error('Could not read DB. Trying backup...', err.message);
-    if (fs.existsSync(DB_BACKUP_PATH)) {
-      const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
-      writeDB(backup);
-      return backup;
-    }
-    const empty = { ...DEFAULT_DB };
-    writeDB(empty);
-    return empty;
-  }
+  database.replace({ ...DEFAULT_DB });
 }
 
 initializeDB();
+const deliverPaymentEmail = createPaymentDelivery(mutateDB);
 const storageHealth = getStorageHealth();
 console.log(`Arty DB path: ${DB_PATH}`);
 console.log(`Arty storage status: ${storageHealth.ok ? 'persistent/safe' : 'ephemeral/not safe'}`);
@@ -457,26 +453,17 @@ function normalizeStaffPermissions(value) {
   const allowed = new Set(ADMIN_PERMISSION_KEYS);
   return [...new Set((Array.isArray(value) ? value : []).map(item => String(item || '').trim()).filter(item => allowed.has(item)))];
 }
-function getStaffGrant(db, email) {
-  const normalized = String(email || '').trim().toLowerCase();
-  return (db.adminAccessGrants || []).find(grant => grant.active !== false && String(grant.email || '').trim().toLowerCase() === normalized) || null;
-}
-function staffEmailVerified(user, grant) {
-  return Boolean(grant?.emailVerifiedAt || user?.emailVerifiedAt || user?.googleLinkedAt || user?.provider === 'google');
-}
 function effectiveAccountRole(db, user) {
   if (!user) return 'user';
-  const email = String(user.email || '').trim().toLowerCase();
   if (isFullAdmin(db, user)) return 'admin';
-  const grant = getStaffGrant(db, email);
-  if (grant && staffEmailVerified(user, grant)) return 'staff';
+  if (staffGrantFor(db, user)) return 'staff';
   return 'user';
 }
 function effectiveAccountPermissions(db, user) {
   const role = effectiveAccountRole(db, user);
   if (role === 'admin') return [...ADMIN_PERMISSION_KEYS];
   if (role !== 'staff') return [];
-  return normalizeStaffPermissions(getStaffGrant(db, user.email)?.permissions);
+  return normalizeStaffPermissions(staffGrantFor(db, user)?.permissions);
 }
 function syncUserAccessRole(db, user) {
   if (!user) return 'user';
@@ -561,9 +548,8 @@ function publicStaffGrant(db, grant) {
   };
 }
 
-function createToken(user) {
+function createToken(db, user) {
   const token = crypto.randomBytes(32).toString('hex');
-  const db = readDB();
   cleanExpiredSessions(db);
   db.sessions.push({
     tokenHash: hashToken(token),
@@ -573,7 +559,6 @@ function createToken(user) {
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString()
   });
-  writeDB(db);
   return token;
 }
 
@@ -589,8 +574,8 @@ function getSession(req) {
     writeDB(db);
     return null;
   }
-  const user = (db.users || []).find(item => item.id === session.userId) || (db.users || []).find(item => String(item.email || '').trim().toLowerCase() === String(session.email || '').trim().toLowerCase());
-  if (!user) return session;
+  const user = (db.users || []).find(item => item.id === session.userId);
+  if (!user) return null;
   if (user.accountDisabledAt) {
     db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
     writeDB(db);
@@ -636,8 +621,9 @@ function verifyGoogleToken(idToken) {
           if (i.aud !== expectedClientId) return reject(new Error(I18n.t('Client ID Google invalide pour ce site')));
           if (String(i.email_verified) !== 'true') return reject(new Error(I18n.t('Courriel Google non vérifié')));
           const email = String(i.email || '').trim().toLowerCase();
-          if (!email) return reject(new Error(I18n.t('Courriel Google manquant')));
-          resolve({ email, name:i.name||email.split('@')[0], picture:i.picture||'' });
+          if (!validEmail(email) || !i.sub) return reject(new Error(I18n.t('Identité Google invalide')));
+          if (!['accounts.google.com','https://accounts.google.com'].includes(i.iss) || !(Number(i.exp) > Date.now() / 1000)) return reject(new Error(I18n.t('Identité Google invalide')));
+          resolve({ email, sub:String(i.sub), authoritative:email.endsWith('@gmail.com') || Boolean(i.hd), clientId:expectedClientId, name:i.name||email.split('@')[0], picture:i.picture||'' });
         } catch(e){ reject(e); }
       });
     }).on('error', reject);
@@ -718,6 +704,7 @@ function publicUserAccount(user, db = null) {
     permissions: effectiveAccountPermissions(sourceDb, user),
     picture: user.picture || '',
     provider: user.provider || 'local',
+    emailVerified: ownsMailbox(user),
     linkedProviders: Array.isArray(user.linkedProviders) ? user.linkedProviders : [user.provider || 'local'],
     phone: String(user.phone || ''),
     defaultAddress: normalizeAccountAddress(user.defaultAddress),
@@ -729,6 +716,10 @@ function cleanExpiredPasswordResets(db) {
   const now = Date.now();
   db.passwordResetTokens = (db.passwordResetTokens || []).filter(item => !item.usedAt && new Date(item.expiresAt || 0).getTime() > now);
 }
+function nextUserId(db) {
+  return Math.max(Date.now(), ...db.users.map(user => Number(user.id) || 0)) + 1;
+}
+
 app.post('/api/users/register', async (req, res) => {
   try {
     let db = readDB();
@@ -745,74 +736,77 @@ app.post('/api/users/register', async (req, res) => {
     const hashed = await bcrypt.hash(password, 10);
     db = readDB();
     if (db.users.some(user => String(user.email || '').toLowerCase() === email)) return res.status(400).json({ error: I18n.t('Courriel déjà utilisé') });
-    const isAdmin = canPromoteAdmin(db, { email, provider: 'local' });
-    const user = { locale:req.locale, id: Date.now(), name, email, password: hashed, role: isAdmin ? 'admin' : 'user', provider: 'local', linkedProviders:['local'], picture: '', phone: '', defaultAddress: normalizeAccountAddress(), createdAt: new Date().toISOString() };
+    const user = { locale:req.locale, id: nextUserId(db), name, email, password: hashed, role: 'user', provider: 'local', linkedProviders:['local'], picture: '', phone: '', defaultAddress: normalizeAccountAddress(), createdAt: new Date().toISOString() };
     syncUserAccessRole(db, user);
     db.users.push(user);
     const subscribed = marketingOptIn.record(db, email, marketingOptIn.capture(req.body, marketingSignupDisclosure(), 'registration', req.locale, name, user.id));
+    const token = createToken(db, user);
     writeDB(db);
-    const token = createToken(user);
     const emailResult = await sendAccountWelcomeEmail(user, '', subscribed);
     res.json({ success: true, token, user: publicUserAccount(user), emailStatus:emailResult.status });
   } catch (err) { console.error(err); res.status(500).json({ error: I18n.t('Erreur serveur') }); }
 });
 
+
 app.post('/api/users/login', async (req, res) => {
+  const invalid = () => res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
   try {
-    const db = readDB();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
-    const user = (db.users || []).find(u => String(u.email || '').toLowerCase() === email && u.provider === 'local');
-    if (!user) return res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
-    if (!(await bcrypt.compare(password, user.password))) return res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
+    const checked = readDB().users.find(user => String(user.email || '').toLowerCase() === email);
+    if (!checked?.password || !(await bcrypt.compare(password, checked.password))) return invalid();
+    const db = readDB();
+    const user = db.users.find(item => item.id === checked.id && item.email === checked.email);
+    if (!user || user.password !== checked.password) return invalid();
     if (user.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
+    if (ownsMailbox(user)) verifyMailbox(db, user);
     if (canPromoteAdmin(db, user)) user.role = 'admin';
     else syncUserAccessRole(db, user);
-    user.locale = req.locale; user.lastLoginAt = new Date().toISOString(); writeDB(db);
-    const token = createToken(user);
+    user.locale = req.locale;
+    user.lastLoginAt = new Date().toISOString();
+    const token = createToken(db, user);
+    writeDB(db);
     const emailResult = await sendLoginAlertEmail(user);
-    res.json({ success: true, token, user: publicUserAccount(user), emailStatus:emailResult.status });
+    res.json({ success: true, token, user: publicUserAccount(user, db), emailStatus:emailResult.status });
   } catch (err) { console.error(err); res.status(500).json({ error: I18n.t('Erreur serveur') }); }
 });
 
 app.post('/api/users/google', async (req, res) => {
   try {
-    const { credential } = req.body; if (!credential) return res.status(400).json({ error: I18n.t('Pas de credential') });
-    const g = await verifyGoogleToken(credential); const db = readDB();
-    db.users = db.users || [];
-    const staffGrant = getStaffGrant(db, g.email);
-    if (staffGrant && !staffGrant.emailVerifiedAt) staffGrant.emailVerifiedAt = new Date().toISOString();
-    let user = db.users.find(u => String(u.email || '').toLowerCase() === g.email);
-    const isAdmin = (db.adminEmails||[]).map(e=>String(e).toLowerCase()).includes(g.email);
+    const { credential } = req.body;
+    if (!credential) return res.status(400).json({ error: I18n.t('Pas de credential') });
+    const g = await verifyGoogleToken(credential);
+    const session = getSession(req), db = readDB();
+    if (getConfiguredGoogleClientId(db) !== g.clientId) return res.sendStatus(401);
+    let user = db.users.find(item => item.googleSubject === g.sub);
+    if (user && user.email !== g.email) return res.status(409).json({ error:I18n.t('Contactez ARTY pour modifier le courriel de votre compte Google.') });
+    user ||= db.users.find(item => String(item.email || '').toLowerCase() === g.email);
+    if (user?.googleSubject && user.googleSubject !== g.sub) return res.status(409).json({ error:I18n.t('Ce compte est déjà lié à une autre identité Google.') });
+    if (user?.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
+    if (user && !user.googleSubject && !g.authoritative && !(session?.userId === user.id && ownsMailbox(user))) {
+      return res.status(409).json({ error:I18n.t('Vérifiez votre courriel avec « Mot de passe oublié », puis connectez-vous avec votre mot de passe.') });
+    }
     const isNewAccount = !user;
     if (!user) {
-      user = { id: Date.now(), name:g.name, email:g.email, password:'', role:isAdmin?'admin':'user', provider:'google', linkedProviders:['google'], picture:g.picture||'', phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString(), googleLinkedAt:new Date().toISOString() };
+      user = { id:nextUserId(db), name:g.name, email:g.email, password:'', role:'user', provider:'google', picture:g.picture, phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString() };
       db.users.push(user);
-    } else {
-      if (isAdmin && VERIFIED_ADMIN_EMAILS.includes(g.email) && user.role !== 'admin' && user.provider === 'local' && !user.emailVerifiedAt && !user.googleLinkedAt) {
-        // An unverified signup may belong to someone else. The mailbox owner can set
-        // their own local password through the emailed reset link after Google sign-in.
-        user.password = '';
-        db.sessions = (db.sessions || []).filter(session => session.userId !== user.id);
-      }
-      user.role = isAdmin ? 'admin' : (user.role || 'user');
-      user.name = user.name || g.name;
-      user.picture = user.picture || g.picture || '';
-      user.linkedProviders = Array.from(new Set([...(user.linkedProviders || [user.provider || 'local']), 'google']));
-      user.googleLinkedAt = user.googleLinkedAt || new Date().toISOString();
     }
-    if (user.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
-    user.emailVerifiedAt = user.emailVerifiedAt || new Date().toISOString();
+    if (g.authoritative) verifyMailbox(db, user);
+    user.name ||= g.name;
+    user.picture ||= g.picture;
+    user.googleSubject = g.sub;
+    user.linkedProviders = [...new Set([...(user.linkedProviders || []), ...(user.password ? ['local'] : []), 'google'])];
+    user.googleLinkedAt ||= new Date().toISOString();
     user.lastLoginAt = new Date().toISOString();
-    syncUserAccessRole(db, user);
-    if (staffGrant && !staffGrant.acceptedAt) staffGrant.acceptedAt = new Date().toISOString();
+    if (canPromoteAdmin(db, user)) user.role = 'admin';
+    else syncUserAccessRole(db, user);
     user.locale = req.locale;
     const subscribed = isNewAccount && marketingOptIn.record(db, user.email,
       marketingOptIn.capture(req.body, marketingSignupDisclosure(), 'google-registration', req.locale, user.name, user.id));
+    const token = createToken(db, user);
     writeDB(db);
-    const token = createToken(user);
     const emailResult = isNewAccount ? await sendAccountWelcomeEmail(user, '', subscribed) : await sendLoginAlertEmail(user);
-    res.json({ success: true, token, user: publicUserAccount(user), emailStatus:emailResult.status });
+    res.json({ success:true, token, user:publicUserAccount(user, db), emailStatus:emailResult.status });
   } catch (err) { res.status(401).json({ error: I18n.t('Échec Google: ') + err.message }); }
 });
 
@@ -833,7 +827,7 @@ app.post('/api/users/forgot-password', async (req, res) => {
     if (!validEmail(email)) return res.json(genericResponse);
     const db = readDB();
     cleanExpiredPasswordResets(db);
-    const user = (db.users || []).find(item => String(item.email || '').toLowerCase() === email && item.provider === 'local');
+    const user = (db.users || []).find(item => String(item.email || '').toLowerCase() === email && !item.accountDisabledAt);
     if (!user) { writeDB(db); return res.json(genericResponse); }
     const recent = (db.passwordResetTokens || []).find(item => item.userId === user.id && Date.now() - new Date(item.createdAt || 0).getTime() < 60000);
     if (recent) { writeDB(db); return res.json(genericResponse); }
@@ -862,16 +856,22 @@ app.post('/api/users/reset-password', async (req, res) => {
     if (!token) return res.status(400).json({ error:I18n.t('Lien de réinitialisation invalide') });
     if (password.length < 6) return res.status(400).json({ error:I18n.t('Le mot de passe doit contenir au moins 6 caractères') });
     if (password !== confirmPassword) return res.status(400).json({ error:I18n.t('Les mots de passe ne correspondent pas') });
+    const tokenHash = hashToken(token);
+    const initial = readDB();
+    if (!initial.passwordResetTokens.some(item => item.tokenHash === tokenHash && !item.usedAt && Date.parse(item.expiresAt) > Date.now())) {
+      return res.status(400).json({error:I18n.t('Ce lien est invalide ou expiré. Demandez un nouveau lien.')});
+    }
+    const hashed = await bcrypt.hash(password,10);
     const db = readDB();
     cleanExpiredPasswordResets(db);
-    const tokenHash = hashToken(token);
     const reset = (db.passwordResetTokens || []).find(item => item.tokenHash === tokenHash && !item.usedAt);
     if (!reset) return res.status(400).json({ error:I18n.t('Ce lien est invalide ou expiré. Demandez un nouveau lien.') });
-    const user = (db.users || []).find(item => item.id === reset.userId && item.provider === 'local');
+    const user = (db.users || []).find(item => item.id === reset.userId && !item.accountDisabledAt);
     if (!user) return res.status(400).json({ error:I18n.t('Compte introuvable') });
-    user.password = await bcrypt.hash(password, 10);
     reset.usedAt = new Date().toISOString();
-    user.emailVerifiedAt = user.emailVerifiedAt || reset.usedAt;
+    verifyMailbox(db, user, reset.usedAt);
+    user.password = hashed;
+    user.linkedProviders = [...new Set([...(user.linkedProviders || [user.provider || 'local']), 'local'])];
     if (canPromoteAdmin(db, user)) user.role = 'admin';
     else syncUserAccessRole(db, user);
     db.passwordResetTokens = (db.passwordResetTokens || []).filter(item => item.userId !== user.id || item.tokenHash === tokenHash);
@@ -891,17 +891,27 @@ app.get('/api/staff-invite/accept', (req,res) => {
   if (!token) return res.status(400).send('Invalid invitation');
   const db = readDB(), tokenHash = hashToken(token), now = Date.now();
   const grant = (db.adminAccessGrants || []).find(item => item.active !== false && item.inviteTokenHash === tokenHash);
-  if (!grant || (grant.inviteExpiresAt && new Date(grant.inviteExpiresAt).getTime() < now)) return res.status(400).send('This invitation is invalid or expired.');
+  if (!grant || !(Date.parse(grant.inviteExpiresAt) > now)) return res.status(400).send('This invitation is invalid or expired.');
   const acceptedAt = new Date().toISOString();
   grant.emailVerifiedAt = grant.emailVerifiedAt || acceptedAt;
   grant.acceptedAt = acceptedAt;
   grant.inviteTokenHash = '';
   grant.inviteExpiresAt = '';
-  const user = (db.users || []).find(item => String(item.email || '').trim().toLowerCase() === String(grant.email || '').trim().toLowerCase());
-  if (user && user.role !== 'admin') { user.emailVerifiedAt = user.emailVerifiedAt || acceptedAt; syncUserAccessRole(db,user); }
+  let user = db.users.find(item => String(item.email || '').trim().toLowerCase() === grant.email);
+  if (user?.accountDisabledAt) return res.status(403).send('This account is disabled.');
+  if (!user) {
+    user = { id:nextUserId(db), email:grant.email, name:grant.name || grant.email.split('@')[0], role:'user', provider:'local', password:'', createdAt:acceptedAt };
+    db.users.push(user);
+  }
+  verifyMailbox(db, user, acceptedAt);
+  revokeAccountAccess(db, user);
+  grant.verifiedUserId = user.id;
+  syncUserAccessRole(db, user);
   writeDB(db);
-  const site = normalizePublicUrl() || '/';
-  res.redirect(site === '/' ? '/?staff=accepted' : site + '/?staff=accepted');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Cache-Control', 'no-store');
+  const site = normalizePublicUrl();
+  res.redirect(`${site}/?staff=accepted#/forgot-password`);
 });
 
 app.get('/api/admin/access-grants', fullAdminOnly, (req,res) => {
@@ -915,9 +925,7 @@ app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   if ((db.adminAccessGrants||[]).some(grant=>String(grant.email||'').toLowerCase()===email)) return res.status(400).json({error:I18n.t('Un accès existe déjà pour ce courriel')});
   const permissions=normalizeStaffPermissions(req.body.permissions);
   if (!permissions.length) return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
-  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,active:true,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
-  const existingUser=(db.users||[]).find(user=>String(user.email||'').trim().toLowerCase()===email);
-  if(existingUser&&staffEmailVerified(existingUser,grant)){grant.emailVerifiedAt=now;grant.acceptedAt=now;syncUserAccessRole(db,existingUser)}
+  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,active:true,verifiedUserId:null,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
   const rawToken=createStaffInviteToken(grant);
   db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);writeDB(db);
   const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
@@ -967,7 +975,7 @@ app.post('/api/admin/crm/customers/:email/password-reset', adminOnly, async (req
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
   if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
   if(!user)return res.status(404).json({error:I18n.t('Compte introuvable')});
-  if(user.provider!=='local'&&!String(user.linkedProviders||[]).includes('local'))return res.status(400).json({error:I18n.t('Ce compte utilise Google pour la connexion')});
+  if(user.accountDisabledAt)return res.status(409).json({error:I18n.t('Ce compte est temporairement désactivé.')});
   cleanExpiredPasswordResets(db);const rawToken=crypto.randomBytes(32).toString('hex'),now=new Date();
   db.passwordResetTokens=db.passwordResetTokens||[];db.passwordResetTokens.push({tokenHash:hashToken(rawToken),userId:user.id,createdAt:now.toISOString(),expiresAt:new Date(now.getTime()+30*60*1000).toISOString(),usedAt:''});
   writeDB(db);const result=await sendPasswordResetEmail(user,rawToken);res.json({success:true,emailStatus:result.status});
@@ -1003,61 +1011,62 @@ app.put('/api/users/marketing-preferences', auth, (req,res) => {
   db.crmCustomers[key]=next;writeDB(db);
   res.json({success:true,preferredLanguage:next.preferredLanguage||I18n.normalize(user.locale),marketingConsent:next.marketingConsent===true,marketingConsentAt:next.marketingConsentAt||'',emailEngagementConsent:next.emailEngagementConsent===true});
 });
-app.put('/api/users/me', auth, async (req, res) => {
-  const db = readDB(); const idx = db.users.findIndex(u=>u.id===req.session.userId); if(idx===-1) return res.status(404).json({error:I18n.t('Non trouvé')});
-  const {name,currentPassword,newPassword,phone,defaultAddress} = req.body;
-  const cleanName = String(name || '').replace(/\s+/g, ' ').trim();
-  if(cleanName.length < 2 || cleanName.length > 80) return res.status(400).json({error:I18n.t('Entrez un nom valide')});
-  db.users[idx].name = cleanName;
-  db.users[idx].phone = String(phone || '').replace(/\s+/g, ' ').trim().slice(0, 30);
-  db.users[idx].defaultAddress = normalizeAccountAddress(defaultAddress, db.users[idx].defaultAddress);
-  let passwordChanged = false;
-  if(newPassword && db.users[idx].provider==='local') {
-    if(!currentPassword) return res.status(400).json({error:I18n.t('Mot de passe actuel requis')});
-    if(!(await bcrypt.compare(currentPassword,db.users[idx].password))) return res.status(400).json({error:I18n.t('Mot de passe actuel incorrect')});
-    if(String(newPassword).length < 6) return res.status(400).json({error:I18n.t('Le nouveau mot de passe doit contenir au moins 6 caractères')});
-    db.users[idx].password = await bcrypt.hash(newPassword,10);
-    passwordChanged = true;
-  }
-  writeDB(db); const u=db.users[idx];
-  const emailResult = passwordChanged ? await sendPasswordChangedEmail(u) : { status:'not_needed' };
-  res.json({success:true,user:publicUserAccount(u),emailStatus:emailResult.status});
-});
 
+app.put('/api/users/me', auth, async (req, res) => {
+  const {name,currentPassword,newPassword,phone,defaultAddress} = req.body;
+  const cleanName = String(name || '').replace(/s+/g, ' ').trim();
+  if (cleanName.length < 2 || cleanName.length > 80) return res.status(400).json({error:I18n.t('Entrez un nom valide')});
+  const checked = readDB().users.find(item => item.id === req.session.userId);
+  if (!checked) return res.sendStatus(404);
+  let hashed;
+  if (newPassword) {
+    if (!checked.password || !currentPassword) return res.status(400).json({error:I18n.t('Mot de passe actuel requis')});
+    if (String(newPassword).length < 6) return res.status(400).json({error:I18n.t('Le nouveau mot de passe doit contenir au moins 6 caractères')});
+    if (!(await bcrypt.compare(String(currentPassword),checked.password))) return res.status(400).json({error:I18n.t('Mot de passe actuel incorrect')});
+    hashed = await bcrypt.hash(String(newPassword),10);
+  }
+  const session = getSession(req);
+  const db = readDB(), user = db.users.find(item => item.id === session?.userId);
+  if (!user || user.password !== checked.password) return res.status(401).json({error:I18n.t('Non authentifié')});
+  user.name = cleanName;
+  user.phone = String(phone || '').replace(/s+/g, ' ').trim().slice(0, 30);
+  user.defaultAddress = normalizeAccountAddress(defaultAddress, user.defaultAddress);
+  if (hashed) {
+    user.password = hashed;
+    db.sessions = db.sessions.filter(item => item.userId !== user.id || item.tokenHash === session.tokenHash);
+    db.passwordResetTokens = db.passwordResetTokens.filter(item => item.userId !== user.id);
+  }
+  writeDB(db);
+  const emailResult = hashed ? await sendPasswordChangedEmail(user) : {status:'not_needed'};
+  res.json({success:true,user:publicUserAccount(user, db),emailStatus:emailResult.status});
+});
 
 function validEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
 }
 
-function buildOrderItems(db, rawItems = []) {
-  const items = [];
-  for (const raw of rawItems) {
-    const rawId = String(raw.id || '').trim();
-    const qty = Math.max(1, parseInt(raw.qty) || 1);
-    if (!rawId) return { error: I18n.t('Article invalide') };
-
-    if (rawId.startsWith('bundle-')) {
-      const bundleId = parseInt(rawId.replace('bundle-', ''));
-      const bundle = (db.bundles || []).find(b => b.id === bundleId);
-      if (!bundle) return { error: I18n.msg`Ensemble non trouvé: ${rawId}` };
-      items.push({ id: rawId, type: 'bundle', name: bundle.name, translations:bundle.translations, price: parseFloat(bundle.price) || 0, image: bundle.image || '', qty });
-      continue;
-    }
-
-    const kitId = parseInt(rawId);
-    const kit = (db.kits || []).find(k => k.id === kitId);
-    if (!kit) return { error: I18n.msg`Kit non trouvé: ${rawId}` };
-    if (kit.inStock === false) return { error: I18n.msg`${kit.name} est épuisé` };
-    items.push({ id: String(kit.id), type: 'kit', name: kit.name,
-      translations:kit.translations, price: parseFloat(kit.price) || 0, image: kit.image || '', qty });
-  }
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
-  return { items, subtotal };
-}
+app.post('/api/checkout-quote', optionalAuth, (req, res) => {
+  const db = readDB();
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  const address = req.body?.address && typeof req.body.address === 'object' ? req.body.address : {};
+  const promoCode = String(req.body?.promoCode || '').trim().toUpperCase();
+  if (!rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });
+  const built = buildOrderItems(db, rawItems);
+  if (built.error) return res.status(400).json({ error: built.error });
+  const needsShipping = built.items.some(item => item.type !== 'event-ticket');
+  if (needsShipping && String(address.country || 'Canada').trim() && !commerceCore.isCanada(address.country) && commerceCore.normalizeCommerceConfig(db.commerceConfig).shipping.canadaOnly) return res.status(400).json({ error: I18n.t('La livraison est actuellement disponible au Canada seulement') });
+  const pricing = priceOrder(db, built.items, promoCode, address);
+  const pricingError = checkoutPaymentAmountError(pricing.total);
+  if (pricingError) return res.status(400).json({error:pricingError});
+  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
+});
 
 // ========== ORDERS & BOOKINGS ==========
 app.post('/api/orders', optionalAuth, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
+  const currentSession = getSession(req);
+  if (req.session && !currentSession) return res.sendStatus(401);
+  req.session = currentSession;
   const db = readDB();
   const { items: rawItems, customer = {}, address = {}, checkoutMode } = req.body;
   if (!Array.isArray(rawItems) || !rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });
@@ -1073,22 +1082,25 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   if (!customerName) return res.status(400).json({ error: I18n.t('Nom requis') });
   if (!validEmail(customerEmail)) return res.status(400).json({ error: I18n.t('Courriel valide requis') });
   const needsShipping = built.items.some(item => item.type !== 'event-ticket');
-  if (needsShipping && (!address || !String(address.line1 || '').trim())) return res.status(400).json({ error: I18n.t('Adresse de livraison requise') });
+  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);
+  if (shippingAddressError) return res.status(400).json({ error: I18n.t(shippingAddressError) });
 
-  const pricing = priceOrder(db, built.items, req.body?.promoCode || '');
+  const pricing = priceOrder(db, built.items, req.body?.promoCode || '', address);
+  const pricingError = checkoutPaymentAmountError(pricing.total);
+  if (pricingError) return res.status(400).json({error:pricingError});
   if (pricing.promoCode && !pricing.promoCodeValid) return res.status(400).json({ error:I18n.t('Code promo invalide ou expiré') });
   if (pricing.promoCode && pricing.promoCodeValid && !pricing.promoCodeQualified) return res.status(400).json({ error:I18n.t('Les conditions du code promo ne sont pas remplies') });
   const hasEventTickets = pricing.items.some(item => item.type === 'event-ticket');
-  if (hasEventTickets && !isTicketPaymentEnabled()) return res.status(503).json({ error: I18n.t('Le paiement sécurisé des billets doit être entièrement configuré avant la vente') });
-  const orderId = 'ARTY-' + Date.now().toString(36).toUpperCase();
-  const stripeEnabled = isStripeEnabled();
+  if (hasEventTickets && pricing.total > 0 && !isTicketPaymentEnabled()) return res.status(503).json({ error: I18n.t('Le paiement sécurisé des billets doit être entièrement configuré avant la vente') });
+  const orderId = 'ARTY-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+  const complimentary = pricing.total === 0;
+  const stripeEnabled = !complimentary && isStripeEnabled();
   const paymentEnvironment = stripeEnabled ? stripeEnvironment() : 'manual';
   const isTestOrder = stripeEnabled && paymentEnvironment === 'test';
   const inventoryResult = isTestOrder ? { success:true } : reserveInventoryForItems(db, pricing.items, orderId);
   if (inventoryResult.error) return res.status(400).json({ error: inventoryResult.error });
   const eventSeatResult = isTestOrder ? { success:true, reserved:0 } : reserveEventSeatsForItems(db, pricing.items);
   if (eventSeatResult.error) {
-    releaseInventoryForItems(db, pricing.items, orderId, I18n.t('Réservation de billets impossible'));
     return res.status(400).json({ error: eventSeatResult.error });
   }
 
@@ -1114,16 +1126,28 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
     discountsApplied: pricing.discountsApplied,
     promoCode: pricing.promoCode || '',
     promoCodeApplied: !!pricing.promoCodeApplied,
+    merchandiseTotal: pricing.merchandiseTotal,
+    shippingTotal: pricing.shippingTotal,
+    shippingBasePrice: pricing.shippingBasePrice,
+    shippingQualifyingSubtotal: pricing.shippingQualifyingSubtotal,
+    freeShippingApplied: pricing.freeShippingApplied,
+    taxTotal: pricing.taxTotal,
+    taxLines: pricing.taxLines,
+    taxProvince: pricing.taxProvince,
+    taxRate: pricing.taxRate,
+    marketingAttribution: marketingCore.normalizeAttribution(req.body?.marketingAttribution),
     total: pricing.total,
     status: 'en attente de paiement',
     statusHistory: [{ from: '', to: 'en attente de paiement', at: createdAt, by: 'client' }],
     tracking: { carrier: '', number: '', url: '', estimatedDelivery: '', updatedAt: '' },
     paymentStatus: 'pending',
-    paymentProvider: process.env.PAYMENT_PROVIDER || 'not_connected',
+    paymentProvider: complimentary ? 'complimentary' : stripeEnabled ? 'stripe' : (process.env.PAYMENT_PROVIDER || 'not_connected'),
+    paymentSetup: stripeEnabled ? { createdAt, state:'creating' } : undefined,
     paymentEnvironment,
     isTest: isTestOrder,
     paymentReference: '',
-    inventoryReserved: !isTestOrder,
+    inventoryReserved: !isTestOrder && Boolean(inventoryResult.tracked?.length),
+    inventoryReservation: inventoryResult.tracked?.length ? { tracked:inventoryResult.tracked, expiresAt:new Date(Date.now() + inventoryHoldDuration).toISOString(), releasedAt:'' } : undefined,
     inventoryRestocked: false,
     eventSeatsReserved: !isTestOrder && eventSeatResult.reserved > 0,
     eventSeatsReleased: false,
@@ -1142,7 +1166,18 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   // concurrent checkouts can both read the same remaining capacity and oversell.
   if (!db.orders) db.orders = [];
   db.orders.push(order);
+  if (complimentary) {
+    order.status = 'payée';
+    order.paymentStatus = 'paid';
+    order.paidAt = createdAt;
+    order.statusHistory.push({from:'en attente de paiement',to:'payée',at:createdAt,by:'system:zero-total'});
+    ensurePaidOrderBookings(db,order);
+  }
   writeDB(db);
+  if (complimentary) {
+    const delivery = await deliverPaidOrderCommunications(order.id);
+    return res.json({success:true,order:{...order,marketingOptIn:undefined},payment:{provider:'complimentary',status:'paid',tickets:delivery.tickets}});
+  }
 
   let payment = {
     status: 'provider_not_connected',
@@ -1154,22 +1189,15 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   if (stripeEnabled) {
     try {
       const pi = await createStripePaymentIntentForOrder(order);
-      order.paymentProvider = 'stripe';
-      order.paymentReference = pi.id || '';
-      order.stripe = {
-        paymentIntentId: pi.id || '',
-        status: pi.status || '',
-        clientSecretCreatedAt: new Date().toISOString()
-      };
-      // Persist the Stripe reference onto the latest database, preserving any
-      // other orders that may have arrived while the API call was in flight.
-      const latestDB = readDB();
-      const persisted = (latestDB.orders || []).find(item => String(item.id) === String(order.id));
-      if (!persisted) throw new Error('Checkout reservation no longer exists');
-      persisted.paymentProvider = order.paymentProvider;
-      persisted.paymentReference = order.paymentReference;
-      persisted.stripe = order.stripe;
-      writeDB(latestDB);
+      const persisted = mutateDB(db => {
+        const saved = syncOrderFromStripePaymentIntent(db, pi, 'checkout-setup');
+        if (!saved || saved.id !== order.id) return false;
+        saved.paymentSetup = { ...saved.paymentSetup, state:'created' };
+        return saved;
+      });
+      if (req.session && !getSession(req)) return res.sendStatus(401);
+      if (!persisted || persisted.status === 'annulée') return res.status(409).json({error:I18n.t('La réservation de cette commande est terminée')});
+      Object.assign(order, persisted);
       payment = {
         status: 'requires_payment',
         provider: 'stripe',
@@ -1180,24 +1208,11 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
       };
     } catch (err) {
       console.error('Stripe PaymentIntent error:', err.message);
-      const latestDB = readDB();
-      const persisted = (latestDB.orders || []).find(item => String(item.id) === String(order.id));
-      if (persisted && persisted.paymentStatus !== 'paid') {
-        if (persisted.inventoryReserved && !persisted.inventoryRestocked) {
-          releaseInventoryForItems(latestDB, persisted.items || [], persisted.id, I18n.t('Paiement Stripe non créé'));
-          persisted.inventoryRestocked = true;
-        }
-        releaseEventSeatsForOrder(latestDB, persisted);
-        persisted.paymentStatus = 'cancelled';
-        orderCancellation.recordCancellation(persisted,'payment_setup_failed',{by:'system:stripe-setup'});
-        if(persisted.status!=='annulée'){
-          persisted.statusHistory=persisted.statusHistory||[];
-          persisted.statusHistory.push({from:persisted.status||'',to:'annulée',at:persisted.cancellation.at,by:'system:stripe-setup',cancellationReason:'payment_setup_failed'});
-        }
-        persisted.status = 'annulée';
-        persisted.updatedAt = new Date().toISOString();
-        writeDB(latestDB);
-      }
+      mutateDB(db => {
+        const persisted = (db.orders || []).find(item => item.id === order.id);
+        if (!persisted || persisted.paymentReference) return false;
+        persisted.paymentSetup.lastErrorAt = new Date().toISOString();
+      });
       return res.status(500).json({ error: I18n.t('Paiement Stripe non disponible: ') + err.message });
     }
   }
@@ -1360,15 +1375,15 @@ app.post('/api/stripe/confirm-order', optionalAuth, async (req, res) => {
     if (String(order.paymentReference || '') !== paymentIntentId) return res.status(400).json({ error: I18n.t('Paiement non associé à cette commande') });
 
     const pi = await retrieveStripePaymentIntent(paymentIntentId);
+    if (req.session && !getSession(req)) return res.sendStatus(401);
     db = readDB();
     if (!(db.orders || []).some(item => String(item.id) === orderId && String(item.paymentReference) === paymentIntentId)) {
       return res.status(409).json({ error: I18n.t('Paiement non associé à cette commande') });
     }
     const syncedOrder = syncOrderFromStripePaymentIntent(db, pi, 'client-confirm');
-    if (syncedOrder?.paymentStatus === 'paid') ensurePaidOrderBookings(db, syncedOrder);
-    if (syncedOrder?.paymentStatus === 'cancelled') { releaseEventSeatsForOrder(db, syncedOrder); cancelOrderTicketBookings(db, syncedOrder); }
+    if (!syncedOrder) return res.status(409).json({error:I18n.t('Paiement non associé à cette commande')});
     writeDB(db);
-    const delivery = syncedOrder?.paymentStatus === 'paid' ? await deliverPaidOrderCommunications(syncedOrder.id, 'stripe-confirmation') : { status:'not_paid', tickets:[] };
+    const delivery = stripeState.canFulfill(syncedOrder) ? await deliverPaidOrderCommunications(syncedOrder.id, 'stripe-confirmation') : { status:'not_paid', tickets:[] };
     const latestDB = readDB();
     const updated = (latestDB.orders || []).find(o => String(o.id) === orderId) || order;
     res.json({ success: true, order: { ...updated, marketingOptIn: undefined, marketingOptInProcessedAt: undefined, marketingOptInRecorded: undefined }, stripeStatus: pi.status, emailStatus:delivery.status, tickets:delivery.tickets });
@@ -1507,7 +1522,7 @@ function sendStaffAccessInviteEmail(grant, token) {
       title:'Join the ARTY team',
       intro:'You have been invited to help manage ARTY.',
       preheader:'Confirm your email to join the ARTY team.',
-      content:`<p>Hello ${escapeEmailHTML(grant.name || '')},</p><p>You have been invited to join the ARTY team.</p><p>Confirm this email address, then create or sign in to your ARTY account using <strong>${escapeEmailHTML(grant.email)}</strong>.</p>`,
+      content:`<p>Hello ${escapeEmailHTML(grant.name || '')},</p><p>You have been invited to join the ARTY team.</p><p>Confirm this email address and sign in using <strong>${escapeEmailHTML(grant.email)}</strong>. If you need a password, select Forgot password to set one using your mailbox.</p>`,
       ctaLabel:'Join ARTY',
       ctaUrl:inviteUrl,
       footer:'This invitation expires in 7 days. If you were not expecting it, you can ignore this email.'
@@ -1763,7 +1778,7 @@ function groupEventTicketItems(items) {
   }
   return [...grouped.values()];
 }
-function reserveEventSeatsForItems(db, items) {
+function validateEventSeats(db, items) {
   const groups = groupEventTicketItems(items);
   for (const group of groups) {
     const event = (db.events || []).find(item => Number(item.id) === group.eventId);
@@ -1772,6 +1787,11 @@ function reserveEventSeatsForItems(db, items) {
     if (group.qty > 10) return { error:'Maximum 10 tickets per event per order' };
     if (group.qty > available) return { error:I18n.msg`Il reste seulement ${available} billet${available > 1 ? 's' : ''} pour ${event.title}` };
   }
+  return {groups};
+}
+function reserveEventSeatsForItems(db, items) {
+  const { groups, error } = validateEventSeats(db, items);
+  if (error) return {error};
   for (const group of groups) {
     const event = (db.events || []).find(item => Number(item.id) === group.eventId);
     event.bookedSpots = (parseInt(event.bookedSpots) || 0) + group.qty;
@@ -1800,7 +1820,7 @@ function cancelOrderTicketBookings(db, order) {
   }
 }
 function ensurePaidOrderBookings(db, order) {
-  if (!order || order.paymentStatus !== 'paid') return [];
+  if (!stripeState.canFulfill(order)) return [];
   marketingOptIn.completeOrder(db, order);
   db.bookings = db.bookings || [];
   const bookingIds = new Set((order.ticketBookingIds || []).map(String));
@@ -1840,26 +1860,31 @@ function ensurePaidOrderBookings(db, order) {
   order.ticketBookingIds = [...bookingIds];
   return db.bookings.filter(item => bookingIds.has(String(item.id)));
 }
-async function deliverPaidOrderTickets(orderId, reason = 'payment') {
-  let db = readDB(), order = (db.orders || []).find(item => String(item.id) === String(orderId));
-  if (!order || order.paymentStatus !== 'paid') return { status:'not_paid', tickets:[] };
-  const issuedTickets = [];
-  for (const bookingId of (order.ticketBookingIds || [])) {
-    db = readDB();
-    const booking = (db.bookings || []).find(item => String(item.id) === String(bookingId));
-    const event = findEventForBooking(db, booking);
-    if (!booking || !event) continue;
-    issuedTickets.push(...(booking.tickets || []).map(ticket => ({ id:ticket.id, code:ticket.code, admissions:Math.max(1,parseInt(ticket.admissions)||1), holderName:ticket.holderName, bookingId:booking.id, eventId:booking.eventId })));
-    if (booking.emailDelivery?.status === 'sent') continue;
-    await deliverBookingTickets(booking, event, reason);
-    const latest = readDB(), saved = (latest.bookings || []).find(item => String(item.id) === String(booking.id));
-    if (saved) { saved.emailDelivery = booking.emailDelivery; writeDB(latest); }
-  }
-  const finalDB = readDB();
-  const statuses = (finalDB.bookings || []).filter(item => (order.ticketBookingIds || []).map(String).includes(String(item.id))).map(item => item.emailDelivery?.status || 'pending');
-  return { status:statuses.length && statuses.every(status => status === 'sent') ? 'sent' : (statuses[0] || 'not_sent'), tickets:issuedTickets };
-}
 
+async function deliverPaidOrderTickets(orderId) {
+  const initial = paymentTarget(readDB(),'order',orderId);
+  if (!stripeState.canFulfill(initial)) return {status:'not_paid',tickets:[]};
+  const tickets = [], statuses = [];
+  for (const bookingId of initial.ticketBookingIds || []) {
+    const result = await deliverPaymentEmail('ticket-order-' + bookingId, (db,reconciling) => {
+      const order = paymentTarget(db,'order',orderId);
+      const booking = (db.bookings || []).find(item => String(item.id) === String(bookingId));
+      const event = findEventForBooking(db,booking);
+      if (!booking || !event || (!reconciling && (!stripeState.canFulfill(order) || booking.status === 'annulée'))) return null;
+      return {state:booking.emailDelivery,context:{booking,event},save:state => { booking.emailDelivery = state; }};
+    }, ({booking,event},key) => withLocale(booking.locale, () => sendTransactionalEmail({
+      to:booking.email,subject:I18n.msg`Votre billet ARTY — ${localizeCatalog(event)?.title || I18n.t('Événement')}`,
+      html:buildTicketEmailHTML(booking,event),idempotencyKey:key,replyTo:'events'
+    })));
+    const booking = (readDB().bookings || []).find(item => String(item.id) === String(bookingId));
+    if (!booking || booking.status === 'annulée') continue;
+    statuses.push(booking.emailDelivery?.status || result.status);
+    tickets.push(...(booking.tickets || []).map(ticket => ({
+      id:ticket.id,code:ticket.code,admissions:Math.max(1,parseInt(ticket.admissions)||1),holderName:ticket.holderName,bookingId:booking.id,eventId:booking.eventId
+    })));
+  }
+  return {status:statuses.find(status => status !== 'sent') || (statuses.length ? 'sent' : 'not_needed'),tickets};
+}
 function orderEmailRecipient(order) {
   return String(order?.customer?.email || order?.guestEmail || '').trim().toLowerCase();
 }
@@ -1896,29 +1921,18 @@ function buildOrderConfirmationEmailHTML(order) {
 
   });
 }
-async function deliverOrderConfirmation(orderId, reason = 'payment') {
-  let db = readDB();
-  const order = (db.orders || []).find(item => String(item.id) === String(orderId));
-  if (!order || order.paymentStatus !== 'paid') return { status:'not_paid' };
-  if (!validEmail(orderEmailRecipient(order))) return { status:'invalid_email' };
-  const previous = order.emailDelivery?.confirmation || {};
-  if (previous.status === 'sent') return { status:'sent', id:previous.providerId || '' };
-  const attempt = Number(previous.attempts || 0) + 1;
-  const result = await withLocale(order.locale, () => sendTransactionalEmail({
-    to:orderEmailRecipient(order),
-    subject:I18n.msg`Commande ARTY ${order.id} confirmée`,
-    html:buildOrderConfirmationEmailHTML(order),
-    idempotencyKey:`order-confirmation-${order.id}`,
-    replyTo:orderEmailChannel(order)
-  }));
-  db = readDB();
-  const saved = (db.orders || []).find(item => String(item.id) === String(orderId));
-  if (saved) {
-    saved.emailDelivery = saved.emailDelivery && typeof saved.emailDelivery === 'object' ? saved.emailDelivery : {};
-    saved.emailDelivery.confirmation = { status:result.status, provider:'resend', providerId:result.id || '', error:result.error || '', attempts:attempt, reason, lastAttemptAt:new Date().toISOString(), sentAt:result.status === 'sent' ? new Date().toISOString() : (previous.sentAt || '') };
-    writeDB(db);
-  }
-  return result;
+
+function orderDeliveryTarget(db, orderId, field, reconciling) {
+  const order = paymentTarget(db,'order',orderId);
+  if (!order || (!reconciling && !stripeState.canFulfill(order))) return null;
+  return {state:order.emailDelivery?.[field],context:order,save:state => { (order.emailDelivery ||= {})[field] = state; }};
+}
+function deliverOrderConfirmation(orderId) {
+  return deliverPaymentEmail('order-confirmation-' + orderId, (db,reconciling) => orderDeliveryTarget(db,orderId,'confirmation',reconciling),
+    (order,key) => !validEmail(orderEmailRecipient(order)) ? {status:'invalid_email'} : withLocale(order.locale, () => sendTransactionalEmail({
+      to:orderEmailRecipient(order),subject:I18n.msg`Commande ARTY ${order.id} confirmée`,
+      html:buildOrderConfirmationEmailHTML(order),idempotencyKey:key,replyTo:orderEmailChannel(order)
+    })));
 }
 function orderStatusEmailCopy(status) {
   return {
@@ -1974,40 +1988,26 @@ function buildOrderAdminEmailHTML(order) {
 
   });
 }
-async function deliverOrderAdminNotification(orderId) {
-  let db = readDB();
-  const order = (db.orders || []).find(item => String(item.id) === String(orderId));
-  if (!order || order.paymentStatus !== 'paid') return { status:'not_paid' };
-  const previous = order.emailDelivery?.admin || {};
-  if (previous.status === 'sent') return previous;
-  const channel = orderEmailChannel(order);
-  const result = await withLocale(order.locale, () => sendTransactionalEmail({
-    to:businessEmailAddress(channel),
-    subject:I18n.msg`Nouvelle commande payée — ${order.id}`,
-    html:buildOrderAdminEmailHTML(order),
-    idempotencyKey:`order-admin-paid-${order.id}`,
-    replyTo:validEmail(orderEmailRecipient(order)) ? orderEmailRecipient(order) : channel
-  }));
-  db = readDB();
-  const saved = (db.orders || []).find(item => String(item.id) === String(orderId));
-  if (saved) {
-    saved.emailDelivery = saved.emailDelivery && typeof saved.emailDelivery === 'object' ? saved.emailDelivery : {};
-    saved.emailDelivery.admin = { status:result.status, recipient:businessEmailAddress(channel), providerId:result.id || '', error:result.error || '', sentAt:result.status === 'sent' ? new Date().toISOString() : '' };
-    writeDB(db);
-  }
-  return result;
+
+function deliverOrderAdminNotification(orderId) {
+  return deliverPaymentEmail('order-admin-paid-' + orderId, (db,reconciling) => orderDeliveryTarget(db,orderId,'admin',reconciling),
+    (order,key) => withLocale(order.locale, () => sendTransactionalEmail({
+      to:businessEmailAddress(orderEmailChannel(order)),subject:I18n.msg`Nouvelle commande payée — ${order.id}`,
+      html:buildOrderAdminEmailHTML(order),idempotencyKey:key,
+      replyTo:validEmail(orderEmailRecipient(order)) ? orderEmailRecipient(order) : orderEmailChannel(order)
+    })));
 }
-async function deliverPaidOrderCommunications(orderId, reason = 'payment') {
-  const confirmation = await deliverOrderConfirmation(orderId, reason);
-  const tickets = await deliverPaidOrderTickets(orderId, reason);
+async function deliverPaidOrderCommunications(orderId) {
+  const confirmation = await deliverOrderConfirmation(orderId);
+  const tickets = await deliverPaidOrderTickets(orderId);
   const admin = await deliverOrderAdminNotification(orderId);
-  return {
-    status:tickets.tickets.length ? tickets.status : confirmation.status,
-    confirmationStatus:confirmation.status,
-    ticketStatus:tickets.status,
-    adminStatus:admin.status,
-    tickets:tickets.tickets
-  };
+  if (![confirmation.status,tickets.status,admin.status].includes('failed')) mutateDB(db => {
+    const order = paymentTarget(db,'order',orderId);
+    if (!order?.paymentFollowUpPending) return false;
+    order.paymentFollowUpPending = false;
+  });
+  return {status:tickets.tickets.length ? tickets.status : confirmation.status,
+    confirmationStatus:confirmation.status,ticketStatus:tickets.status,adminStatus:admin.status,tickets:tickets.tickets};
 }
 function supportEmailChannel(request) {
   if (request?.source === 'contact' && ['contact','orders','support','events'].includes(request.channel)) return request.channel;
@@ -2319,42 +2319,57 @@ function eventQuoteTokenIsValid(request) {
   return new Date(request.paymentLinkExpiresAt).getTime() > Date.now();
 }
 function createStripePaymentIntentForEventQuote(request) {
-  return stripeRequest('POST', '/v1/payment_intents', {
+  return withLocale(request.locale, () => stripeRequest('POST', '/v1/payment_intents', {
     amount:stripeAmountCents(request.quoteAmount),
     currency:'cad',
     'automatic_payment_methods[enabled]':'true',
     description:I18n.msg`Devis événement ARTY ${request.reference}`,
     'metadata[eventRequestId]':String(request.id),
     'metadata[eventRequestReference]':request.reference || '',
+    'metadata[quoteSetupKey]':request.quotePaymentSetup.key,
     'metadata[source]':'arty-event-quote'
+  }, {'Idempotency-Key':'arty-event-quote-' + request.quotePaymentSetup.key}));
+}
+
+function eventMatchesIntent(request, intent) {
+  return stripeState.validIntent(intent,{
+    reference:request.paymentReference,amount:request.quoteAmount,ownerKey:'eventRequestId',ownerId:request.id,
+    allowUnlinked:Boolean(request.quotePaymentSetup && intent.metadata?.quoteSetupKey === request.quotePaymentSetup.key)
   });
 }
-function syncEventRequestFromStripePaymentIntent(db, paymentIntent, source = 'stripe') {
-  const requestId = paymentIntent?.metadata?.eventRequestId || '';
-  const request = (db.eventRequests || []).find(item => String(item.id) === String(requestId) || String(item.paymentReference || '') === String(paymentIntent?.id || ''));
-  if (!request) return null;
-  request.paymentReference = paymentIntent.id || request.paymentReference || '';
+
+function syncEventRequestFromStripePaymentIntent(db, intent, source = 'stripe', eventCreated = 0) {
+  if (!intent?.id) return null;
+  const request = (db.eventRequests || []).find(item => item.paymentReference === intent.id) ||
+    (db.eventRequests || []).find(item => !item.paymentReference && String(item.id) === String(intent.metadata?.eventRequestId));
+  if (!request || !eventMatchesIntent(request,intent)) return null;
+  request.paymentReference = intent.id;
+  if (request.quotePaidAt) return request;
   request.paymentLastSyncedAt = new Date().toISOString();
   request.paymentLastSource = source;
-  if (paymentIntent.status === 'succeeded') {
-    request.quotePaidAt = request.quotePaidAt || new Date().toISOString();
-    request.paymentAmountReceived = money((Number(paymentIntent.amount_received) || 0) / 100);
-    if(!request.quoteRefundStatus||request.quoteRefundStatus==='none'){
-      request.quotePaymentStatus='paid';
-      request.status='payée';
+  if (intent.status === 'succeeded') {
+    request.quotePaidAt = request.paymentLastSyncedAt;
+    request.paymentAmountReceived = intent.amount_received / 100;
+    const closed = request.status === 'fermée';
+    request.quotePaymentStatus = 'paid';
+    if (closed) request.paymentResolution = {required:true,reason:'event_closed',at:request.paymentLastSyncedAt};
+    else {
+      request.status = 'payée';
+      crmCore.syncEventWorkflow(db, request.id, 'payment_succeeded', 'system:' + source);
     }
-    crmCore.syncEventWorkflow(db, request.id, 'payment_succeeded', `system:${source}`);
-    recomputeEventQuoteRefundState(request,`system:${source}`);
-  } else {
-    request.quotePaymentStatus = paymentIntent.status === 'processing' ? 'processing' : paymentIntent.status === 'canceled' ? 'cancelled' : paymentIntent.last_payment_error ? 'failed' : 'pending';
-    if (['processing','requires_payment_method','requires_action','requires_confirmation'].includes(String(paymentIntent.status || ''))) {
-      crmCore.syncEventWorkflow(db, request.id, 'payment_pending', `system:${source}`);
+    recomputeEventQuoteRefundState(request,'system:' + source);
+  } else if ((!eventCreated || eventCreated >= (request.paymentLastEventCreated || 0)) &&
+    (request.quotePaymentStatus !== 'cancelled' || intent.status === 'canceled')) {
+    request.paymentLastEventCreated = eventCreated || request.paymentLastEventCreated || 0;
+    request.quotePaymentStatus = intent.status === 'processing' ? 'processing' : intent.status === 'canceled' ? 'cancelled' : intent.last_payment_error ? 'failed' : 'pending';
+    if (['processing','requires_payment_method','requires_action','requires_confirmation'].includes(intent.status) && request.status !== 'fermée') {
+      crmCore.syncEventWorkflow(db,request.id,'payment_pending','system:' + source);
     }
   }
   request.updatedAt = new Date().toISOString();
   return request;
 }
-async function syncEventRequestCalendar(db, requestId) {
+function syncEventRequestCalendar(requestId) {
   return require('./crm-calendar-sync').sync({kind:'event',id:requestId,read:readDB,write:writeDB});
 }
 
@@ -2404,19 +2419,13 @@ function sendEventQuotePaidEmail(request) {
 
   });
 }
-async function deliverEventQuotePaidEmail(requestId) {
-  let db = readDB();
-  const request = (db.eventRequests || []).find(item => String(item.id) === String(requestId));
-  if (!request || !['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||''))) return { status:'not_paid' };
-  if (request.paidEmailDelivery?.status === 'sent') return request.paidEmailDelivery;
-  const result = await sendEventQuotePaidEmail(request);
-  db = readDB();
-  const saved = (db.eventRequests || []).find(item => String(item.id) === String(requestId));
-  if (saved) {
-    saved.paidEmailDelivery = { status:result.status, providerId:result.id || '', error:result.error || '', sentAt:result.status === 'sent' ? new Date().toISOString() : '' };
-    writeDB(db);
-  }
-  return result;
+
+function deliverEventQuotePaidEmail(requestId) {
+  return deliverPaymentEmail('event-payment-' + requestId, (db,reconciling) => {
+    const event = paymentTarget(db,'event',requestId);
+    if (!event || (!reconciling && (event.quotePaymentStatus !== 'paid' || event.paymentResolution?.required))) return null;
+    return {state:event.paidEmailDelivery,context:event,save:state => {event.paidEmailDelivery = state;}};
+  }, sendEventQuotePaidEmail);
 }
 function sendEventQuoteRefundEmail(request,refund){
   return withLocale(request.locale,()=>sendTransactionalEmail({
@@ -2435,19 +2444,15 @@ function sendEventQuoteRefundEmail(request,refund){
     })
   }));
 }
-async function deliverEventQuoteRefundEmail(requestId,refundId){
-  let db=readDB(),request=(db.eventRequests||[]).find(item=>String(item.id)===String(requestId));
-  if(!request)return{status:'missing'};
-  const refund=(request.quoteRefunds||[]).find(item=>String(item.id)===String(refundId));
-  if(!refund||String(refund.providerStatus||refund.status)!=='succeeded')return{status:'not_succeeded'};
-  if(refund.emailDelivery?.status==='sent')return refund.emailDelivery;
-  const result=await sendEventQuoteRefundEmail(request,refund);
-  db=readDB();request=(db.eventRequests||[]).find(item=>String(item.id)===String(requestId));
-  const saved=(request?.quoteRefunds||[]).find(item=>String(item.id)===String(refundId));
-  if(saved){saved.emailDelivery={status:result.status,providerId:result.id||'',error:result.error||'',sentAt:result.status==='sent'?new Date().toISOString():''};writeDB(db)}
-  return result;
-}
 
+function deliverEventQuoteRefundEmail(requestId, refundId) {
+  return deliverPaymentEmail('event-refund-' + requestId + '-' + refundId, db => {
+    const request = paymentTarget(db,'event',requestId);
+    const refund = (request?.quoteRefunds || []).find(item => item.id === refundId);
+    if (!refund || refundStatus(refund) !== 'succeeded') return null;
+    return {state:refund.emailDelivery,context:{request,refund},save:state => {refund.emailDelivery = state;}};
+  }, ({request,refund}) => sendEventQuoteRefundEmail(request,refund));
+}
 app.post('/api/event-requests', optionalAuth, async (req, res) => {
   const db = readDB();
   const body = req.body || {};
@@ -2527,15 +2532,14 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
 });
 
 app.get('/api/event-requests/mine',auth,async(req,res)=>{
-  const db=readDB(),user=(db.users||[]).find(item=>item.id===req.session.userId),email=String(user?.email||req.session.email||'').trim().toLowerCase();
-  const mine=(db.eventRequests||[]).filter(item=>item.userId===req.session.userId||String(item.email||'').trim().toLowerCase()===email);
-  let changed=false;
-  for(const item of mine)if(await syncPendingEventRefunds(item))changed=true;
-  if(changed){
-    writeDB(db);
-    for(const item of mine)for(const refund of (item.quoteRefunds||[]))if(String(refund.providerStatus||refund.status)==='succeeded'&&refund.emailDelivery?.status!=='sent')await deliverEventQuoteRefundEmail(item.id,refund.id);
-  }
-  const rows=mine.sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt)).map(item=>({
+  const db=readDB(),user=db.users.find(item=>item.id===req.session.userId);
+  if (ownsMailbox(user) && (db.eventRequests||[]).some(item=>!item.userId && String(item.email||'').trim().toLowerCase()===String(user.email).toLowerCase())) { verifyMailbox(db,user); writeDB(db); }
+  const mine=(db.eventRequests||[]).filter(item=>item.userId===req.session.userId);
+  for (const item of mine) await syncPendingEventRefunds(item);
+  const session = getSession(req);
+  if (!session?.userId || session.userId !== user.id) return res.sendStatus(401);
+  const owned = (readDB().eventRequests || []).filter(item => item.userId === session.userId);
+  const rows=owned.sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt)).map(item=>({
     id:item.id,reference:item.reference||'',eventType:item.eventType||'',preferredDate:item.preferredDate||'',eventTime:item.eventTime||'',
     guests:Number(item.guests||0),location:item.location||'',address:eventQuoteAddress(item),servicePath:item.servicePath||'expert',
     servicePathLabel:eventRequestPathLabel(item.servicePath),inventoryItems:(item.inventoryItems||[]).map(x=>({name:x.name,quantity:x.quantity,image:x.image||''})),
@@ -2558,47 +2562,40 @@ app.get('/api/event-quotes/:token', (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   res.json(publicEventQuoteView(request));
 });
+
 app.post('/api/event-quotes/:token/payment', async (req, res) => {
   try {
-    if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Le paiement Stripe n’est pas disponible') });
-    let db = readDB();
-    let request = findEventRequestByPaymentToken(db, req.params.token);
-    if (!request || !eventQuoteTokenIsValid(request)) return res.status(404).json({ error:I18n.t('Ce lien de paiement est invalide ou expiré') });
-    if (request.quotePaymentStatus === 'paid') return res.json({ success:true, paid:true, quote:publicEventQuoteView(request) });
-    if (money(request.quoteAmount) < 0.5) return res.status(400).json({ error:I18n.t('Le montant du devis est invalide') });
-    let paymentIntent = null;
-    if (request.paymentReference) {
-      try {
-        const existing = await retrieveStripePaymentIntent(request.paymentReference);
-        db=readDB();request=findEventRequestByPaymentToken(db,req.params.token);
-        if(!request||!eventQuoteTokenIsValid(request))return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
-        if(['paid','refund_pending','refunded'].includes(request.quotePaymentStatus))return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
-        if(request.paymentReference!==existing.id)return res.status(409).json({error:I18n.t('Paiement non associé à ce devis')});
-        if (!['canceled','succeeded'].includes(existing.status) && Number(existing.amount) === stripeAmountCents(request.quoteAmount)) paymentIntent = existing;
-        if (existing.status === 'succeeded') {
-          syncEventRequestFromStripePaymentIntent(db, existing, 'payment-link-open');
-          writeDB(db);
-          await syncEventRequestCalendar(db, request.id);
-          await deliverEventQuotePaidEmail(request.id);
-          return res.json({ success:true, paid:true, quote:publicEventQuoteView(request) });
-        }
-      } catch {}
+    if (!isStripeEnabled()) return res.status(503).json({error:I18n.t('Le paiement Stripe n’est pas disponible')});
+    const initial = readDB();
+    const request = findEventRequestByPaymentToken(initial,req.params.token);
+    if (!request || !eventQuoteTokenIsValid(request) || request.status === 'fermée') return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
+    if (request.quotePaidAt) return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
+    if (money(request.quoteAmount) < 0.5) return res.status(400).json({error:I18n.t('Le montant du devis est invalide')});
+    if (!request.paymentReference && !request.quotePaymentSetup) {
+      request.quotePaymentSetup = { key:crypto.randomUUID(), createdAt:new Date().toISOString() };
+      writeDB(initial);
     }
-    const expectedReference=request.paymentReference||'';
-    if (!paymentIntent) paymentIntent = await createStripePaymentIntentForEventQuote(request);
-    db=readDB();request=findEventRequestByPaymentToken(db,req.params.token);
-    if(!request||!eventQuoteTokenIsValid(request))return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
-    if(['paid','refund_pending','refunded'].includes(request.quotePaymentStatus))return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
-    if((request.paymentReference||'')!==expectedReference||Number(paymentIntent.amount)!==stripeAmountCents(request.quoteAmount))return res.status(409).json({error:I18n.t('Paiement non associé à ce devis')});
-    request.paymentReference = paymentIntent.id || '';
-    request.quotePaymentStatus = paymentIntent.status === 'processing' ? 'processing' : 'pending';
-    crmCore.syncEventWorkflow(db, request.id, 'payment_pending', 'system:payment-started');
-    request.updatedAt = new Date().toISOString();
+    if (!request.paymentReference && !stripeState.canRetryOperation(request.quotePaymentSetup.createdAt)) {
+      return res.status(409).json({error:I18n.t('Le statut de ce paiement doit être vérifié par ARTY.')});
+    }
+    const intent = request.paymentReference ? await retrieveStripePaymentIntent(request.paymentReference) : await createStripePaymentIntentForEventQuote(request);
+    const db = readDB();
+    const saved = findEventRequestByPaymentToken(db,req.params.token);
+    if (!saved || !eventMatchesIntent(saved,intent)) return res.status(409).json({error:I18n.t('Paiement non associé à ce devis')});
+    const synced = syncEventRequestFromStripePaymentIntent(db,intent,'payment-link-open');
     writeDB(db);
-    res.json({ success:true, publishableKey:process.env.STRIPE_PUBLISHABLE_KEY || '', clientSecret:paymentIntent.client_secret || '', paymentIntentId:paymentIntent.id || '', quote:publicEventQuoteView(request) });
+    if (synced.quotePaidAt) {
+      if (!synced.paymentResolution?.required) {
+        await syncEventRequestCalendar(synced.id);
+        await deliverEventQuotePaidEmail(synced.id);
+      }
+      return res.json({success:true,paid:true,quote:publicEventQuoteView(synced)});
+    }
+    if (!eventQuoteTokenIsValid(synced) || synced.status === 'fermée' || intent.status === 'canceled') return res.status(409).json({error:I18n.t('Contactez ARTY pour obtenir un nouveau lien de paiement.')});
+    res.json({success:true,publishableKey:process.env.STRIPE_PUBLISHABLE_KEY || '',clientSecret:intent.client_secret || '',paymentIntentId:intent.id,quote:publicEventQuoteView(synced)});
   } catch (error) {
-    console.error('Event quote payment error:', error);
-    res.status(500).json({ error:I18n.t('Impossible de préparer le paiement: ') + error.message });
+    console.error('Event quote payment error:',error.message);
+    res.status(502).json({error:I18n.t('Impossible de préparer le paiement. Réessayez avec ce lien.')});
   }
 });
 app.post('/api/event-quotes/:token/confirm', async (req, res) => {
@@ -2612,9 +2609,12 @@ app.post('/api/event-quotes/:token/confirm', async (req, res) => {
     db=readDB();request=findEventRequestByPaymentToken(db,req.params.token);
     if(!request||request.paymentReference!==paymentIntentId)return res.status(409).json({error:I18n.t('Paiement non associé à ce devis')});
     const synced = syncEventRequestFromStripePaymentIntent(db, paymentIntent, 'client-confirm');
+    if (!synced) return res.status(409).json({error:I18n.t('Paiement non associé à ce devis')});
     writeDB(db);
-    if (synced) await syncEventRequestCalendar(db, synced.id);
-    if (synced?.quotePaymentStatus === 'paid') await deliverEventQuotePaidEmail(synced.id);
+    if (synced.quotePaymentStatus === 'paid' && !synced.paymentResolution?.required) {
+      await syncEventRequestCalendar(synced.id);
+      await deliverEventQuotePaidEmail(synced.id);
+    }
     res.json({ success:true, paid:synced?.quotePaymentStatus === 'paid', quote:publicEventQuoteView(synced || request) });
   } catch (error) {
     console.error('Event quote confirmation error:', error);
@@ -2907,6 +2907,10 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   if (!allowed.includes(status)) return res.status(400).json({ error: I18n.t('Statut invalide') });
 
   const order = db.orders[i];
+  if (status === 'remboursée' && order.refundStatus !== 'refunded') return res.status(409).json({error:I18n.t('Utilisez le remboursement Stripe pour confirmer le remboursement.')});
+  const fulfillment = ['payée','préparation','expédiée','livrée'].includes(status);
+  if (fulfillment && order.paymentProvider === 'stripe' && (!stripeState.confirmedPayment(order) || order.refundStatus === 'refunded')) return res.status(409).json({error:I18n.t('Paiement Stripe à vérifier')});
+  if (order.paymentResolution?.required && fulfillment && (status !== 'payée' || order.inventoryRestocked || order.eventSeatsReleased)) return res.status(409).json({error:I18n.t('La réservation doit être rétablie avant de traiter la commande.')});
   if (status === 'payée' && order.eventSeatsReleased && eventTicketItems(order).length) return res.status(409).json({ error:'Cette réservation de billets a expiré. Créez une nouvelle commande selon la capacité disponible.' });
   const oldStatus = order.status;
   order.status = status;
@@ -2925,6 +2929,7 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   const trackingChanged = previousTracking !== JSON.stringify([order.tracking.carrier, order.tracking.number, order.tracking.url, order.tracking.estimatedDelivery]);
   if (status === 'payée') {
     order.paymentStatus = 'paid';
+    if (order.paymentResolution?.required) order.paymentResolution = {...order.paymentResolution,required:false,resolvedAt:new Date().toISOString(),resolvedBy:req.session.email};
     order.paidAt = order.paidAt || new Date().toISOString();
     ensurePaidOrderBookings(db, order);
   }
@@ -2934,16 +2939,16 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
     });
     else if (Object.prototype.hasOwnProperty.call(req.body||{},'cancelNote') && order.cancellation?.reason==='admin_cancelled')
       order.cancellation.note=String(req.body.cancelNote||'').trim().slice(0,500);
-    order.paymentStatus = order.paymentStatus === 'paid' ? 'refund_needed' : 'cancelled';
-    if (order.inventoryReserved && !order.inventoryRestocked) {
-      releaseInventoryForItems(db, order.items || [], order.id, I18n.t('Commande annulée'));
-      order.inventoryRestocked = true;
+    const unsettled = order.paymentProvider === 'stripe' && !stripeState.confirmedPayment(order) &&
+      order.stripe?.status !== 'canceled' && (order.paymentReference || order.paymentSetup);
+    if (!unsettled) {
+      if (!['refund_pending','refunded'].includes(order.paymentStatus)) order.paymentStatus = stripeState.confirmedPayment(order) ? 'refund_needed' : 'cancelled';
+      if (!order.shippedAt && !order.deliveredAt) releaseOrderInventory(db,order,I18n.t('Commande annulée'));
+      releaseEventSeatsForOrder(db, order);
+      cancelOrderTicketBookings(db, order);
     }
-    releaseEventSeatsForOrder(db, order);
-    cancelOrderTicketBookings(db, order);
   }
   if (oldStatus === 'annulée' && ['en attente de paiement','payée','préparation','expédiée','livrée'].includes(status)) orderCancellation.clearCancellation(order);
-  if (status === 'remboursée') order.refundStatus = 'refunded';
   order.statusHistory = order.statusHistory || [];
   if (oldStatus !== status) order.statusHistory.push({ from: oldStatus || '', to: status, at: new Date().toISOString(), by: req.session.email || 'admin', ...(status==='annulée'?{cancellationReason:order.cancellation?.reason||'admin_cancelled'}:{}) });
   if (status === 'expédiée' && !order.shippedAt) order.shippedAt = new Date().toISOString();
@@ -3022,52 +3027,22 @@ app.delete('/api/admin/discounts/:id', adminOnly, (req, res) => {
   res.json({ success: true });
 });
 
+
 app.get('/api/admin/refunds', adminOnly, async (req, res) => {
-  const db=readDB();let changed=false;
-  for(const refund of (db.refunds||[])){
-    if(refund.paymentProvider!=='stripe'||!refund.stripeRefundId||!['pending','requires_action'].includes(String(refund.providerStatus||refund.status||'')))continue;
-    try{const remote=await retrieveStripeRefund(refund.stripeRefundId);updateRefundFromStripe(db,refund,remote);changed=true}catch(error){refund.lastSyncError=String(error.message||error).slice(0,500);refund.lastSyncedAt=new Date().toISOString();changed=true}
-  }
-  // Old ARTY "refund_requested" records from before Stripe refund integration never moved money.
-  for(const refund of (db.refunds||[])){
-    if(refund.paymentProvider==='stripe'&&refund.status==='refund_requested'&&!refund.stripeRefundId){refund.status='legacy_not_sent';refund.providerStatus='not_sent_to_stripe';changed=true}
-  }
-  if(changed){for(const order of (db.orders||[]))if(order.paymentProvider==='stripe')recomputeOrderRefundState(db,order);writeDB(db)}
-  res.json((db.refunds||[]).sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)));
+  try {
+    const pending = (readDB().refunds || []).filter(item => item.stripeRefundId && refundPending(item));
+    for (const refund of pending) {
+      try {
+        const remote = await retrieveStripeRefund(refund.stripeRefundId);
+        mutateDB(db => applyStripeRefund(db, remote) || false);
+      } catch (error) { console.warn('Stripe refund reconciliation failed:', error.message); }
+    }
+    const session = getSession(req);
+    if (!hasRefundPermission(session, 'order')) return res.sendStatus(session ? 403 : 401);
+    res.json((readDB().refunds || []).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)));
+  } catch (error) { res.status(500).json({error:I18n.t('Impossible de charger les remboursements')}); }
 });
-app.post('/api/admin/orders/:id/refund', adminOnly, async (req, res) => {
-  const db=readDB(),order=(db.orders||[]).find(item=>String(item.id)===String(req.params.id));
-  if(!order)return res.status(404).json({error:I18n.t('Commande non trouvée')});
-  if(order.paymentProvider!=='stripe'||!order.paymentReference)return res.status(409).json({error:I18n.t('Cette commande n’a pas de paiement Stripe remboursable. Aucun remboursement bancaire n’a été effectué.')});
-  if(!['paid','refund_pending'].includes(String(order.paymentStatus||'')))return res.status(409).json({error:I18n.t('Aucun paiement Stripe confirmé n’a été encaissé pour cette commande. Aucun remboursement n’est nécessaire.')});
-  if(!isStripeEnabled())return res.status(503).json({error:I18n.t('Stripe n’est pas configuré')});
-  let paymentIntent;
-  try{paymentIntent=await retrieveStripePaymentIntent(order.paymentReference)}
-  catch(error){return res.status(502).json({error:I18n.t('Impossible de vérifier le paiement Stripe avant remboursement: ')+error.message})}
-  if(String(paymentIntent.status||'')!=='succeeded'){
-    syncOrderFromStripePaymentIntent(db,paymentIntent,'admin-refund-check');writeDB(db);
-    return res.status(409).json({error:I18n.t('Stripe ne confirme aucun paiement réussi pour cette commande. Aucun remboursement n’a été envoyé.')});
-  }
-  const state=recomputeOrderRefundState(db,order);
-  if(state.pendingTotal>0)return res.status(409).json({error:I18n.t('Un remboursement Stripe est déjà en cours. Attendez sa confirmation avant d’en créer un autre.')});
-  const maxRefundable=money(Math.max(0,Number(order.total||0)-state.committedTotal));
-  let amount=Number(req.body.amount);if(!Number.isFinite(amount)||amount<=0)amount=maxRefundable;amount=money(Math.min(maxRefundable,amount));
-  if(amount<=0)return res.status(400).json({error:I18n.t('Aucun montant remboursable')});
-  const reason=String(req.body.reason||I18n.t('Demande client')).trim().slice(0,450),fullRefund=Math.abs(amount-maxRefundable)<0.01&&state.committedTotal+amount>=Number(order.total||0)-0.001;
-  const refund={id:'RF-'+Date.now().toString(36).toUpperCase(),orderId:order.id,amount,reason,status:'creating',providerStatus:'creating',paymentProvider:'stripe',restock:!!req.body.restock&&fullRefund,restockRequested:!!req.body.restock,createdAt:new Date().toISOString(),by:req.session.email||'admin'};
-  try{
-    const stripeRefund=await createStripeRefund(order.paymentReference,amount,refund.id,order.id,reason);
-    updateRefundFromStripe(db,refund,stripeRefund);
-    db.refunds=db.refunds||[];db.refunds.push(refund);
-    recomputeOrderRefundState(db,order);applySuccessfulRefundOperations(db,order,refund);recomputeOrderRefundState(db,order);
-    writeDB(db);
-    if(['failed','canceled'].includes(String(refund.providerStatus||'')))return res.status(502).json({error:I18n.t('Stripe n’a pas pu compléter le remboursement.'),refund,order,stripeStatus:refund.providerStatus});
-    res.json({success:true,refund,order,stripeStatus:refund.providerStatus,restockApplied:!!refund.operationsApplied&&!!refund.restock});
-  }catch(error){
-    console.error('Stripe refund failed:',error.message);
-    return res.status(502).json({error:I18n.t('Stripe n’a pas accepté le remboursement: ')+error.message});
-  }
-});
+app.post('/api/admin/orders/:id/refund', adminOnly, (req,res) => refundPayment('order',req,res));
 
 // Categories CRUD
 app.post('/api/admin/categories', adminOnly, (req, res) => {
@@ -3190,9 +3165,12 @@ app.post('/api/admin/kits', adminOnly, (req, res) => {
 app.put('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); const i=db.kits.findIndex(k=>k.id===parseInt(req.params.id)); if(i===-1) return res.status(404).json({error:I18n.t('Non trouvé')}); db.kits[i]={...db.kits[i],...adminKitPayload(req,db.kits[i]),name:req.body.name||db.kits[i].name,id:db.kits[i].id}; writeDB(db); res.json({success:true,kit:db.kits[i]}); });
 app.delete('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); db.kits=db.kits.filter(k=>k.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
 
+require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets});
 // Events CRUD
 app.get('/api/admin/events', adminOnly, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
+  const session = getSession(req);
+  if (!sessionHasAdminPermission(session,'events')) return res.sendStatus(session ? 403 : 401);
   const db = readDB();
   res.json((db.events || []).sort((a,b) => new Date((b.date || '') + 'T' + (b.time || '00:00')) - new Date((a.date || '') + 'T' + (a.time || '00:00'))));
 });
@@ -3271,12 +3249,10 @@ app.post('/api/admin/bookings/:id/resend-ticket', adminOnly, async (req, res) =>
   res.json({ success:true, emailStatus:result.status, booking });
 });
 app.get('/api/admin/event-requests', adminOnly, async (req, res) => {
-  const db=readDB();let changed=false;
-  for(const item of (db.eventRequests||[]))if(await syncPendingEventRefunds(item))changed=true;
-  if(changed){
-    writeDB(db);
-    for(const item of (db.eventRequests||[]))for(const refund of (item.quoteRefunds||[]))if(String(refund.providerStatus||refund.status)==='succeeded'&&refund.emailDelivery?.status!=='sent')await deliverEventQuoteRefundEmail(item.id,refund.id);
-  }
+  for (const item of readDB().eventRequests || []) await syncPendingEventRefunds(item);
+  const session = getSession(req);
+  if (!hasRefundPermission(session,'event')) return res.sendStatus(session ? 403 : 401);
+  const db = readDB();
   res.json((db.eventRequests||[]).map(item=>item.quoteRefundStatus==='refunded'?{...item,status:'remboursée',quotePaymentStatus:'refunded'}:item.quotePaymentStatus==='paid'?{...item,status:'payée'}:item).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)));
 });
 app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
@@ -3287,7 +3263,7 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
   const allowedStatuses = ['nouvelle','en étude','contactée','devis préparé','paiement prêt','payée','fermée'];
   const requestedStatus = allowedStatuses.includes(String(req.body.status || '')) ? String(req.body.status) : current.status;
   const nextStatus = current.quoteRefundStatus==='refunded'||current.quotePaymentStatus==='refunded' ? 'remboursée' : current.quotePaymentStatus==='paid'||current.quotePaymentStatus==='refund_pending' ? 'payée' : requestedStatus;
-  const financialLocked=Boolean(current.quotePaidAt)||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
+  const financialLocked=Boolean(current.quotePaidAt || current.quotePaymentSetup || (current.paymentReference && current.quotePaymentStatus !== 'cancelled'))||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
   const pricing=financialLocked?{
     quoteSubtotal:money(current.quoteSubtotal??current.quoteAmount??0),quoteShipping:money(current.quoteShipping||0),quoteTaxTotal:money(current.quoteTaxTotal||0),
     quoteTaxLines:Array.isArray(current.quoteTaxLines)?current.quoteTaxLines:[],quoteTaxProvince:current.quoteTaxProvince||'',quoteTaxRate:Number(current.quoteTaxRate||0),
@@ -3307,7 +3283,7 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
   else if (nextStatus === 'devis préparé' || pricing.quoteSubtotal > 0) crmCore.syncEventWorkflow(db, workflowRequest.id, 'quote_drafted', req.session.email || 'admin');
   else if (nextStatus === 'contactée') crmCore.syncEventWorkflow(db, workflowRequest.id, 'contacted', req.session.email || 'admin');
   writeDB(db);
-  if (nextStatus === 'payée') await syncEventRequestCalendar(db, workflowRequest.id);
+  if (nextStatus === 'payée') await syncEventRequestCalendar(workflowRequest.id);
   res.json({ success: true, request: db.eventRequests[i] });
 });
 app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
@@ -3315,6 +3291,7 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
   const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
   if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase())return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
+  if ((request.paymentReference || request.quotePaymentSetup) && request.quotePaymentStatus !== 'cancelled') return res.status(409).json({error:I18n.t('Ce devis a déjà une tentative de paiement. Le lien actuel doit être utilisé.')});
   const pricing=eventQuotePricing(db,request,req.body||{});
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
@@ -3342,6 +3319,7 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
   request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${I18n.language()}#/event-quote/${rawToken}`;
   request.paymentReference = '';
+  delete request.quotePaymentSetup;
   request.quotePaymentStatus = 'ready';
   request.status = 'paiement prêt';
   request.updatedAt = new Date().toISOString();
@@ -3349,53 +3327,21 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   const emailResult = await sendEventQuotePaymentLinkEmail(request);
   const latest = readDB();
   const saved = (latest.eventRequests || []).find(item => item.id === request.id);
-  if (saved) {
+  if (saved && saved.paymentTokenHash === request.paymentTokenHash) {
     saved.quoteEmailDelivery = { status:emailResult.status, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
     if (emailResult.status === 'sent') crmCore.syncEventWorkflow(latest, saved.id, 'quote_sent', req.session.email || 'admin', { reopen:true });
     writeDB(latest);
   }
   res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, emailStatus:emailResult.status });
 });
-app.post('/api/admin/event-requests/:id/refund',adminOnly,async(req,res)=>{
-  const db=readDB(),request=(db.eventRequests||[]).find(item=>String(item.id)===String(req.params.id));
-  if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
-  const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
-  if(!hasEventsPermission)return res.status(403).json({error:I18n.t('Accès remboursement événement requis')});
-  if(!isStripeEnabled())return res.status(503).json({error:I18n.t('Stripe n’est pas configuré')});
-  if(!request.paymentReference||!request.quotePaidAt)return res.status(409).json({error:I18n.t('Cet événement n’a pas de paiement Stripe remboursable')});
-  await syncPendingEventRefunds(request);
-  const state=recomputeEventQuoteRefundState(request,req.session.email||'admin');
-  if(state.pendingTotal>0)return res.status(409).json({error:I18n.t('Un remboursement Stripe est déjà en cours. Attendez sa confirmation avant d’en créer un autre.')});
-  const paidTotal=money(request.paymentAmountReceived||request.quoteAmount||0),maxRefundable=money(Math.max(0,paidTotal-state.refundedTotal));
-  let amount=Number(req.body.amount);if(!Number.isFinite(amount)||amount<=0)amount=maxRefundable;amount=money(Math.min(maxRefundable,amount));
-  if(amount<=0)return res.status(400).json({error:I18n.t('Aucun montant remboursable')});
-  const reason=String(req.body.reason||I18n.t('Demande client')).trim().slice(0,450);
-  const refund={id:'ERF-'+Date.now().toString(36).toUpperCase(),amount,reason,status:'creating',providerStatus:'creating',paymentProvider:'stripe',createdAt:new Date().toISOString(),by:req.session.email||'admin'};
-  request.quoteRefunds=Array.isArray(request.quoteRefunds)?request.quoteRefunds:[];
-  request.quoteRefunds.push(refund);
-  try{
-    const stripeRefund=await createStripeEventRefund(request,amount,refund.id,reason);
-    updateEventRefundFromStripe(request,refund,stripeRefund,req.session.email||'admin');
-    if(String(refund.providerStatus)==='succeeded')refund.completedAt=new Date().toISOString();
-    if(['failed','canceled'].includes(String(refund.providerStatus||''))){
-      refund.failureReason=refund.failureReason||I18n.t('Stripe n’a pas pu compléter le remboursement');
-      recomputeEventQuoteRefundState(request,req.session.email||'admin');
-      writeDB(db);
-      return res.status(502).json({error:I18n.t('Stripe n’a pas pu compléter le remboursement.'),refund,request});
-    }
-    writeDB(db);
-    let emailStatus='not_needed';
-    if(String(refund.providerStatus)==='succeeded')emailStatus=(await deliverEventQuoteRefundEmail(request.id,refund.id)).status;
-    const latest=readDB(),saved=(latest.eventRequests||[]).find(item=>String(item.id)===String(request.id))||request;
-    res.json({success:true,refund,savedRequest:saved,request:saved,stripeStatus:refund.providerStatus,emailStatus});
-  }catch(error){
-    refund.status='failed';refund.providerStatus='failed';refund.failureReason=String(error.message||error).slice(0,800);refund.lastSyncedAt=new Date().toISOString();
-    recomputeEventQuoteRefundState(request,req.session.email||'admin');writeDB(db);
-    console.error('Private event Stripe refund failed:',error.message);
-    res.status(502).json({error:I18n.t('Stripe n’a pas accepté le remboursement: ')+error.message,refund,request});
-  }
+app.post('/api/admin/event-requests/:id/refund',adminOnly,(req,res)=>refundPayment('event',req,res));
+app.delete('/api/admin/event-requests/:id', adminOnly, (req, res) => {
+  const db=readDB(), request=paymentTarget(db,'event',req.params.id);
+  if (request?.quotePaidAt || request?.quotePaymentSetup || request?.paymentReference) return res.status(409).json({error:I18n.t('Une demande avec un historique de paiement doit être conservée.')});
+  db.eventRequests=(db.eventRequests||[]).filter(item=>item !== request);
+  writeDB(db);
+  res.json({success:true});
 });
-app.delete('/api/admin/event-requests/:id', adminOnly, (req, res) => { const db=readDB(); db.eventRequests=(db.eventRequests||[]).filter(r=>r.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
 
 // Bundles CRUD
 app.post('/api/admin/bundles', adminOnly, (req, res) => {
@@ -3460,11 +3406,11 @@ function normalizeProductChoices(raw, prefix) {
   }).filter(Boolean);
 }
 function getStockQty(kit) {
-  return isFiniteNumber(kit.stockQty) ? Number(kit.stockQty) : null;
+  return kit.stockQty != null && kit.stockQty !== '' && isFiniteNumber(kit.stockQty) ? Number(kit.stockQty) : null;
 }
 function isKitAvailable(kit) {
   const stock = getStockQty(kit);
-  return kit.inStock !== false && (stock === null || stock > 0);
+  return kit.active !== false && kit.enabled !== false && !kit.deletedAt && !kit.archivedAt && kit.inStock !== false && (stock === null || stock > 0);
 }
 function normalizeKitPayload(body, existing = {}) {
   const payload = { ...body, translations:normalizeTranslations(body.translations,existing.translations) };
@@ -3602,51 +3548,6 @@ function getPublicKits(db) {
     return { ...suppressLegacyPlayback(withCatalogCopy(publicKit), db), publicPath };
   });
 }
-function buildOrderItems(db, rawItems = []) {
-  const items = [];
-  for (const raw of rawItems) {
-    const rawId = String(raw.id || '').trim();
-    const qty = Math.max(1, parseInt(raw.qty) || 1);
-    if (!rawId) return { error: I18n.t('Article invalide') };
-
-    if (rawId.startsWith('custom-photo-') || rawId.startsWith('custom-bag-') || String(raw.type || '').startsWith('custom-')) {
-      const type = String(raw.type || (rawId.startsWith('custom-bag-') ? 'custom-bag' : 'custom-photo'));
-      const name = String(raw.name || (type === 'custom-bag' ? I18n.t('Sac personnalisé') : I18n.t('Tableau personnalisé'))).trim();
-      const unitPrice = Math.max(0, Number(raw.price) || Number(raw.unitPrice) || 0);
-      if (!unitPrice) return { error: I18n.t('Prix invalide pour le produit personnalisé') };
-      items.push({
-        id: rawId,
-        type,
-        name,
-        unitPrice,
-        price: unitPrice,
-        image: String(raw.image || '').trim(),
-        qty,
-        customData: raw.customData && typeof raw.customData === 'object' ? raw.customData : {}
-      });
-      continue;
-    }
-
-    if (rawId.startsWith('bundle-')) {
-      const bundleId = parseInt(rawId.replace('bundle-', ''));
-      const bundle = (db.bundles || []).find(b => b.id === bundleId);
-      if (!bundle) return { error: I18n.msg`Ensemble non trouvé: ${rawId}` };
-      items.push({ id: rawId, bundleId, type: 'bundle', name: bundle.name, translations:bundle.translations, unitPrice: parseFloat(bundle.price) || 0, price: parseFloat(bundle.price) || 0, image: bundle.image || '', qty, kitIds: bundle.kitIds || [] });
-      continue;
-    }
-
-    const kitId = parseInt(rawId);
-    const kit = (db.kits || []).find(k => k.id === kitId);
-    if (!kit) return { error: I18n.msg`Kit non trouvé: ${rawId}` };
-    if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
-    const stock = getStockQty(kit);
-    if (stock !== null && qty > stock) return { error: I18n.msg`Il reste seulement ${stock} ${kit.name}` };
-    items.push({ id: String(kit.id), kitId: kit.id, type: 'kit', categoryId: kit.categoryId, tags: kit.tags || [], name: kit.name,
-      translations:kit.translations, unitPrice: parseFloat(kit.price) || 0, price: parseFloat(kit.price) || 0, image: kit.image || '', qty });
-  }
-  return { items };
-}
-
 function pricingDiscountContext(db, promoCode = '') {
   const code = String(promoCode || '').trim().toUpperCase();
   const active = getActiveDiscounts(db);
@@ -3693,7 +3594,7 @@ function buildPromotionCandidate(discount, db, items = []) {
   const total = money([...allocations.values()].reduce((sum, amount) => sum + Number(amount || 0), 0));
   return { discount, total, allocations, eligibleQty };
 }
-function priceOrder(db, items = [], promoCode = '') {
+function priceOrder(db, items = [], promoCode = '', address = {}) {
   const context = pricingDiscountContext(db, promoCode);
   const baseLines = items.map(item => {
     const lineSubtotal = money((Number(item.unitPrice) || Number(item.price) || 0) * (Number(item.qty) || 1));
@@ -3741,18 +3642,8 @@ function priceOrder(db, items = [], promoCode = '') {
   const codeCandidates = candidates.filter(candidate => context.codeDiscountIds.has(String(candidate.discount.id)));
   const promoCodeQualified = !context.code || codeCandidates.some(candidate => candidate.total > 0);
   const promoCodeApplied = !context.code || promoDiscountTotal > 0 || (promoCodeQualified && codeCandidates.some(candidate => candidate.total > 0));
-  return {
-    items:pricedItems,
-    subtotal,
-    discountTotal,
-    discountsApplied,
-    promoCode:context.code,
-    promoCodeValid:context.promoCodeValid,
-    promoCodeQualified,
-    promoCodeApplied,
-    promoDiscountTotal,
-    total:money(subtotal - discountTotal)
-  };
+  const commerce = commerceCore.calculateCommerceTotals(db.commerceConfig, pricedItems, subtotal, discountTotal, address);
+  return { items:pricedItems, subtotal, discountTotal, discountsApplied, promoCode:context.code, promoCodeValid:context.promoCodeValid, promoCodeQualified, promoCodeApplied, promoDiscountTotal, ...commerce, total:commerce.total };
 }
 function findKit(db, kitId) { return (db.kits || []).find(k => Number(k.id) === Number(kitId)); }
 function updateKitStock(kit, delta, db, orderId, reason) {
@@ -3767,37 +3658,65 @@ function updateKitStock(kit, delta, db, orderId, reason) {
   db.inventoryMovements.push({ id: Date.now() + Math.floor(Math.random()*1000), orderId, kitId: kit.id, kitName: kit.name, type: delta < 0 ? 'sale' : 'restock', quantity: delta, before, after, reason, createdAt: new Date().toISOString() });
   return { before, after };
 }
-function reserveInventoryForItems(db, items, orderId) {
+
+function inventoryNeeds(items) {
   const needs = new Map();
+  const add = (kitId, qty) => {
+    if (kitId) needs.set(Number(kitId), (needs.get(Number(kitId)) || 0) + qty);
+  };
   for (const item of items) {
-    const qty = Math.max(1, parseInt(item.qty) || 1);
-    if (item.type === 'kit') needs.set(item.kitId, (needs.get(item.kitId) || 0) + qty);
-    if (item.type === 'bundle') for (const kitId of (item.kitIds || [])) needs.set(kitId, (needs.get(kitId) || 0) + qty);
+    const qty = Number(item.qty) || 1;
+    if (item.type === 'kit') add(item.kitId || Number(item.id), qty);
+    if (item.type === 'bundle') for (const kitId of item.kitIds || []) add(kitId, qty);
+    if (['custom-bundle','custom-event-package'].includes(item.type)) {
+      for (const part of item.customData?.items || []) add(part.kitId, Number(part.qty) * qty);
+    }
   }
-  for (const [kitId, qty] of needs.entries()) {
-    const kit = findKit(db, kitId);
-    if (!kit) continue;
-    if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
-    const stock = getStockQty(kit);
-    if (stock !== null && qty > stock) return { error: I18n.msg`Inventaire insuffisant pour ${kit.name}. Reste: ${stock}` };
-  }
-  for (const [kitId, qty] of needs.entries()) {
-    const kit = findKit(db, kitId);
-    if (kit) updateKitStock(kit, -qty, db, orderId, I18n.t('Commande client'));
-  }
-  return { success: true };
+  return needs;
 }
-function releaseInventoryForItems(db, items, orderId, reason = I18n.t('Retour stock')) {
-  const needs = new Map();
-  for (const item of items) {
-    const qty = Math.max(1, parseInt(item.qty) || 1);
-    if (item.type === 'kit') needs.set(item.kitId || parseInt(item.id), (needs.get(item.kitId || parseInt(item.id)) || 0) + qty);
-    if (item.type === 'bundle') for (const kitId of (item.kitIds || [])) needs.set(kitId, (needs.get(kitId) || 0) + qty);
-  }
-  for (const [kitId, qty] of needs.entries()) {
+
+function validateInventory(db, items) {
+  const tracked = [];
+  for (const [kitId, qty] of inventoryNeeds(items)) {
     const kit = findKit(db, kitId);
-    if (kit) updateKitStock(kit, qty, db, orderId, reason);
+    if (!kit || !isKitAvailable(kit)) return { error: I18n.t('Un produit du panier n’est plus disponible') };
+    const stock = getStockQty(kit);
+    if (stock === null) continue;
+    if (qty > stock) return { error: I18n.msg`Inventaire insuffisant pour ${kit.name}. Reste: ${stock}` };
+    tracked.push({ kitId, qty });
   }
+  return { tracked };
+}
+
+function reserveInventoryForItems(db, items, orderId) {
+  const result = validateInventory(db, items);
+  if (result.error) return result;
+  for (const { kitId, qty } of result.tracked) {
+    updateKitStock(findKit(db, kitId), -qty, db, orderId, I18n.t('Commande / forfait client'));
+  }
+  return result;
+}
+
+function releaseInventoryForItems(db, items, orderId, reason, tracked) {
+  const quantities = tracked ?? [...inventoryNeeds(items)].map(([kitId, qty]) => ({ kitId, qty }));
+  for (const { kitId, qty } of quantities) {
+    const kit = findKit(db, kitId);
+    if (kit && qty > 0) updateKitStock(kit, qty, db, orderId, reason);
+  }
+}
+
+function releaseOrderInventory(db, order, reason) {
+  if (!order.inventoryReserved || order.inventoryRestocked) return false;
+  releaseInventoryForItems(db, order.items || [], order.id, reason, order.inventoryReservation?.tracked);
+  order.inventoryRestocked = true;
+  if (order.inventoryReservation) order.inventoryReservation.releasedAt = new Date().toISOString();
+  return true;
+}
+
+function checkoutPaymentAmountError(total) {
+  if (!validPrice(total)) return I18n.t('Prix invalide');
+  if (isStripeEnabled() && total > 0 && total < 0.5) return I18n.t('Le montant minimum pour Stripe est de 0,50 CAD.');
+  return '';
 }
 function isStripeEnabled() {
   return String(process.env.PAYMENT_PROVIDER || '').toLowerCase() === 'stripe' && Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PUBLISHABLE_KEY);
@@ -3813,7 +3732,7 @@ function isTicketPaymentEnabled() {
   return isStripeEnabled() && Boolean(String(process.env.STRIPE_WEBHOOK_SECRET || '').trim());
 }
 function stripeAmountCents(amount) {
-  return Math.max(50, Math.round((Number(amount) || 0) * 100));
+  return stripeState.cents(amount);
 }
 function encodeStripeForm(params) {
   const body = new URLSearchParams();
@@ -3843,17 +3762,18 @@ function stripeRequest(method, endpoint, params = {}, extraHeaders = {}) {
       resp.on('end', () => {
         let parsed = {};
         try { parsed = data ? JSON.parse(data) : {}; } catch { parsed = { raw: data }; }
-        if (resp.statusCode >= 400) return reject(new Error(parsed.error?.message || `Stripe error ${resp.statusCode}`));
+        if (resp.statusCode >= 400) return reject(Object.assign(new Error(parsed.error?.message || `Stripe error ${resp.statusCode}`),{statusCode:resp.statusCode,stripeError:parsed.error?.type}));
         resolve(parsed);
       });
     });
     req.on('error', reject);
+    req.setTimeout?.(12000, () => req.destroy(new Error('Stripe request timed out')));
     if (body) req.write(body);
     req.end();
   });
 }
 async function createStripePaymentIntentForOrder(order) {
-  return stripeRequest('POST', '/v1/payment_intents', {
+  return withLocale(order.locale, () => stripeRequest('POST', '/v1/payment_intents', {
     amount: stripeAmountCents(order.total),
     currency: 'cad',
     'automatic_payment_methods[enabled]': 'true',
@@ -3861,17 +3781,22 @@ async function createStripePaymentIntentForOrder(order) {
     'metadata[orderId]': order.id,
     'metadata[customerEmail]': order.customer?.email || order.guestEmail || '',
     'metadata[source]': 'arty-creation'
-  });
+  }, { 'Idempotency-Key':'arty-order-' + order.id }));
 }
 async function retrieveStripePaymentIntent(paymentIntentId) {
   return stripeRequest('GET', `/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`);
 }
 
-/**
- * Reconcile expired ten-minute checkout holds against Stripe before releasing
- * any seats. A successful/processing payment is never discarded. Old unpaid
- * orders from before this feature use their original creation timestamp.
- */
+function isExpiredCheckoutHold(order, now = Date.now()) {
+  if (!order || stripeState.confirmedPayment(order)) return false;
+  if (order.status === 'annulée' && order.paymentProvider === 'stripe' && order.stripe?.status !== 'canceled' && (order.paymentReference || order.paymentSetup)) return true;
+  if (seatHolds.isExpiredEventSeatHold(order, now)) return true;
+  if (!order.inventoryReserved || order.inventoryRestocked) return false;
+  if (!(order.inventoryReservation?.tracked || [...inventoryNeeds(order.items || [])]).length) return false;
+  const expires = order.inventoryReservation ? Date.parse(order.inventoryReservation.expiresAt) : Date.parse(order.createdAt) + inventoryHoldDuration;
+  return Number.isFinite(expires) && now >= expires;
+}
+
 let eventHoldSweepPromise = null;
 let lastEventHoldSweepAt = 0;
 let eventHoldSweepOffset = 0;
@@ -3880,98 +3805,68 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
   if (!force && Date.now() - lastEventHoldSweepAt < 15000) return;
   lastEventHoldSweepAt = Date.now();
   eventHoldSweepPromise = (async () => {
-    const outstanding = (readDB().orders || []).filter(order => seatHolds.isExpiredEventSeatHold(order));
+    const outstanding = (readDB().orders || []).filter(order => isExpiredCheckoutHold(order));
     const start = outstanding.length ? eventHoldSweepOffset % outstanding.length : 0;
     const expired = outstanding.slice(start).concat(outstanding.slice(0, start)).slice(0, 30);
     eventHoldSweepOffset = outstanding.length ? (start + expired.length) % outstanding.length : 0;
-    let recovered = 0, released = 0;
     for (const candidate of expired) {
-      // A persisted order without a Stripe reference never returned a client
-      // secret to the buyer, so it cannot be paid from this checkout.
-      if (candidate.paymentProvider === 'stripe' && !candidate.paymentReference) {
-        const db = readDB();
-        const current = (db.orders || []).find(item => String(item.id) === String(candidate.id));
-        if (!seatHolds.isExpiredEventSeatHold(current)) continue;
-        if (current.inventoryReserved && !current.inventoryRestocked) {
-          releaseInventoryForItems(db, current.items || [], current.id, 'Checkout expired before payment initialization');
-          current.inventoryRestocked = true;
-        }
-        releaseEventSeatsForOrder(db, current);
-        current.paymentStatus = 'cancelled';
-        orderCancellation.recordCancellation(current,'reservation_expired',{by:'system:ticket-hold'});
-        if(current.status!=='annulée'){
-          current.statusHistory=current.statusHistory||[];
-          current.statusHistory.push({from:current.status||'',to:'annulée',at:current.cancellation.at,by:'system:ticket-hold',cancellationReason:'reservation_expired'});
-        }
-        current.status = 'annulée';
-        current.updatedAt = new Date().toISOString();
-        writeDB(db);
-        released++;
-        continue;
-      }
-      if (candidate.paymentProvider !== 'stripe') continue;
-      let intent, outcome = '';
       try {
-        intent = await retrieveStripePaymentIntent(candidate.paymentReference);
-        if (intent.status === 'succeeded') {
-          outcome = 'paid';
-        } else if (intent.status === 'canceled') {
-          outcome = 'cancelled';
-        } else if (['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(intent.status)) {
-          // Cancel first: if payment succeeds concurrently, Stripe refuses the
-          // cancellation and we must NOT release the reserved seats.
-          intent = await stripeRequest('POST', `/v1/payment_intents/${encodeURIComponent(candidate.paymentReference)}/cancel`, { cancellation_reason:'abandoned' });
-          if (intent.status === 'canceled') outcome = 'cancelled';
-          else if (intent.status === 'succeeded') outcome = 'paid';
+        if (!candidate.paymentReference && !candidate.paymentSetup) {
+          mutateDB(db => {
+            const order = db.orders.find(item => item.id === candidate.id);
+            if (!isExpiredCheckoutHold(order) || order.paymentReference || order.paymentSetup) return false;
+            setCheckoutCancelled(db,order,'reservation_expired','system:checkout-hold');
+          });
+          continue;
         }
-        // "processing" and "requires_capture" remain reserved until settled.
+        if (candidate.paymentProvider !== 'stripe') continue;
+        let intent;
+        if (candidate.paymentReference) intent = await retrieveStripePaymentIntent(candidate.paymentReference);
+        else if (stripeState.canRetryOperation(candidate.paymentSetup.createdAt)) intent = await createStripePaymentIntentForOrder(candidate);
+        else {
+          mutateDB(db => {
+            const order = db.orders.find(item => item.id === candidate.id);
+            if (!isExpiredCheckoutHold(order) || order.paymentReference || order.paymentResolution?.required) return false;
+            order.paymentResolution = {required:true,reason:'payment_setup_uncertain',at:new Date().toISOString()};
+          });
+          continue;
+        }
+        if (!orderMatchesIntent(candidate,intent)) continue;
+        if (['requires_payment_method','requires_confirmation','requires_action'].includes(intent.status)) {
+          intent = await stripeRequest('POST','/v1/payment_intents/' + encodeURIComponent(intent.id) + '/cancel',{cancellation_reason:'abandoned'});
+        }
+        const order = mutateDB(db => {
+          const current = db.orders.find(item => item.id === candidate.id);
+          if (!current || !orderMatchesIntent(current,intent) || (intent.status !== 'succeeded' && !isExpiredCheckoutHold(current))) return false;
+          return syncOrderFromStripePaymentIntent(db,intent,'ticket-hold-expiry');
+        });
+        if (stripeState.canFulfill(order)) await deliverPaidOrderCommunications(order.id,'checkout-hold-recovery');
       } catch (error) {
-        console.warn('[ticket-hold] Stripe check/cancel failed for order', candidate.id, error.message);
-        continue;
-      }
-      if (!outcome) continue;
-      // Reload after async Stripe requests; payment webhooks or admin actions
-      // may have updated this order while we were waiting.
-      const db = readDB();
-      const current = (db.orders || []).find(item => String(item.id) === String(candidate.id));
-      if (!seatHolds.isExpiredEventSeatHold(current)) continue;
-      if (outcome === 'paid') {
-        const paid = syncOrderFromStripePaymentIntent(db, intent, 'ticket-hold-recovery');
-        if (!paid || paid.paymentStatus !== 'paid') continue;
-        ensurePaidOrderBookings(db, paid);
-        writeDB(db);
-        recovered++;
-        try { await deliverPaidOrderCommunications(paid.id, 'ticket-hold-recovery'); }
-        catch (error) { console.warn('[ticket-hold] Paid order notification error', paid.id, error.message); }
-      } else {
-        syncOrderFromStripePaymentIntent(db, intent, 'ticket-hold-expiry');
-        // This cancellation was explicitly processed during an expired hold.
-        // A concurrent Stripe webhook may already have written a less specific
-        // cancellation reason, so prefer the proven local expiry.
-        current.cancellation={
-          reason:'reservation_expired',
-          at:current.cancellation?.at||new Date().toISOString(),
-          by:'system:ticket-hold',note:''
-        };
-        releaseEventSeatsForOrder(db, current);
-        cancelOrderTicketBookings(db, current);
-        writeDB(db);
-        released++;
+        console.warn('[checkout-hold] Reconciliation failed for order', candidate.id, error.message);
       }
     }
-    if (released || recovered) console.info(`[ticket-hold] Released ${released} unpaid order(s); recovered ${recovered} successful payment(s)`);
   })();
   try { await eventHoldSweepPromise; }
   finally { eventHoldSweepPromise = null; }
 }
-// Run continuously even without visitors; public/admin reads also trigger it.
-const eventHoldSweepTimer = setInterval(() => {
-  reconcileExpiredEventSeatHolds().catch(error => console.error('[ticket-hold] Sweep error', error));
-}, 30000);
-eventHoldSweepTimer.unref?.();
-setTimeout(() => {
-  reconcileExpiredEventSeatHolds({ force:true }).catch(error => console.error('[ticket-hold] Startup recovery error', error));
-}, 1500).unref?.();
+// Run continuously in the server entry points, even without visitors.
+function startCheckoutReconciliation() {
+  const run = async () => {
+    reconcileExpiredEventSeatHolds().catch(error => console.error('[checkout-hold] Sweep error',error.message));
+    const db = readDB();
+    const pending = Object.entries(db.stripeEvents || {}).filter(([,event]) => event.state === 'pending').slice(0,20);
+    for (const [id,event] of pending) {
+      if (Date.now() - Date.parse(event.lastAttemptAt || event.committedAt) < 30000) continue;
+      completeStripeEvent(id,event).catch(error => console.warn('[stripe] Follow-up pending:',id,error.message));
+    }
+    for (const order of db.orders.filter(item => item.paymentFollowUpPending && stripeState.canFulfill(item)).slice(0,20)) {
+      await deliverPaidOrderCommunications(order.id);
+    }
+  };
+  const safelyRun = () => run().catch(error => console.warn('[stripe] Follow-up failed:',error.message));
+  setInterval(safelyRun,30000).unref();
+  setTimeout(safelyRun,1500).unref();
+}
 function stripeRefundAmountCents(amount){return Math.max(1,Math.round((Number(amount)||0)*100))}
 function stripeRefundReason(value){
   const text=String(value||'').toLowerCase();
@@ -3990,41 +3885,38 @@ async function createStripeRefund(paymentIntentId,amount,localRefundId,orderId,r
   },{'Idempotency-Key':`arty-refund-${localRefundId}`});
 }
 async function retrieveStripeRefund(refundId){return stripeRequest('GET',`/v1/refunds/${encodeURIComponent(refundId)}`)}
-function refundIsCommitted(refund){return ['succeeded','pending','requires_action'].includes(String(refund.providerStatus||refund.status||''))}
-function recomputeOrderRefundState(db,order){
-  const rows=(db.refunds||[]).filter(refund=>String(refund.orderId)===String(order.id)&&refund.paymentProvider==='stripe'&&refund.stripeRefundId);
-  const succeeded=rows.filter(refund=>String(refund.providerStatus||refund.status)==='succeeded').reduce((sum,refund)=>sum+Number(refund.amount||0),0);
-  const pending=rows.filter(refund=>['pending','requires_action'].includes(String(refund.providerStatus||refund.status||''))).reduce((sum,refund)=>sum+Number(refund.amount||0),0);
-  order.refundedTotal=money(succeeded);
-  order.refundPendingTotal=money(pending);
-  if(pending>0){order.refundStatus='refund_pending';order.paymentStatus='refund_pending'}
-  else if(succeeded>=Number(order.total||0)-0.001){order.refundStatus='refunded';order.status='remboursée';order.paymentStatus='refunded'}
-  else if(succeeded>0){order.refundStatus='partial_refund';order.paymentStatus='paid'}
-  else {order.refundStatus='none';if(order.paidAt)order.paymentStatus='paid'}
-  order.updatedAt=new Date().toISOString();
-  return{refundedTotal:money(succeeded),pendingTotal:money(pending),committedTotal:money(succeeded+pending)};
-}
-function applySuccessfulRefundOperations(db,order,refund){
-  if(String(refund.providerStatus||refund.status)!=='succeeded'||refund.operationsApplied)return;
-  const state=recomputeOrderRefundState(db,order);
-  if(refund.restock&&state.refundedTotal>=Number(order.total||0)-0.001){
-    if(order.inventoryReserved&&!order.inventoryRestocked){releaseInventoryForItems(db,order.items||[],order.id,I18n.t('Remboursement Stripe'));order.inventoryRestocked=true}
-    if(order.eventSeatsReserved&&!order.eventSeatsReleased)releaseEventSeatsForOrder(db,order);
+const refundStatus = refund => String(refund.providerStatus || refund.status || '');
+const refundPending = refund => ['pending','requires_action'].includes(refundStatus(refund));
+const refundIsCommitted = refund => refundPending(refund) || refundStatus(refund) === 'succeeded';
+function recomputeOrderRefundState(db, order) {
+  const rows = (db.refunds || []).filter(refund => String(refund.orderId) === String(order.id) && refund.paymentProvider === 'stripe' && refund.stripeRefundId);
+  const succeeded = rows.filter(refund => refundStatus(refund) === 'succeeded').reduce((sum, refund) => sum + stripeState.cents(refund.amount), 0);
+  const pending = rows.filter(refundPending).reduce((sum, refund) => sum + stripeState.cents(refund.amount), 0);
+  order.refundedTotal = succeeded / 100;
+  order.refundPendingTotal = pending / 100;
+  if (succeeded > 0 && succeeded >= stripeState.cents(order.total)) {
+    order.refundStatus = 'refunded';
+    order.paymentStatus = 'refunded';
+    if (order.status !== 'remboursée') {
+      order.statusHistory ||= [];
+      order.statusHistory.push({from:order.status || '',to:'remboursée',at:new Date().toISOString(),by:'stripe:refund'});
+      order.status = 'remboursée';
+    }
+    if (order.paymentResolution?.required) order.paymentResolution = {...order.paymentResolution,required:false,resolvedAt:new Date().toISOString(),resolvedBy:'stripe:refund'};
+    if (rows.some(refund => refundStatus(refund) === 'succeeded' && refund.restock)) {
+      releaseOrderInventory(db,order,I18n.t('Remboursement Stripe'));
+    }
+    releaseEventSeatsForOrder(db,order);
     cancelOrderTicketBookings(db,order);
+  } else if (pending > 0) {
+    order.refundStatus = 'refund_pending';
+    order.paymentStatus = 'refund_pending';
+  } else {
+    order.refundStatus = succeeded > 0 ? 'partial_refund' : 'none';
+    if (stripeState.confirmedPayment(order)) order.paymentStatus = order.status === 'annulée' ? 'refund_needed' : 'paid';
   }
-  refund.operationsAppliedAt=new Date().toISOString();
-  refund.operationsApplied=true;
-}
-function updateRefundFromStripe(db,refund,stripeRefund){
-  refund.stripeRefundId=stripeRefund.id||refund.stripeRefundId||'';
-  refund.providerStatus=String(stripeRefund.status||'pending');
-  refund.status=refund.providerStatus;
-  refund.stripeChargeId=String(stripeRefund.charge||refund.stripeChargeId||'');
-  refund.failureReason=String(stripeRefund.failure_reason||'');
-  refund.lastSyncedAt=new Date().toISOString();
-  const order=(db.orders||[]).find(item=>String(item.id)===String(refund.orderId));
-  if(order){recomputeOrderRefundState(db,order);applySuccessfulRefundOperations(db,order,refund);recomputeOrderRefundState(db,order)}
-  return refund;
+  order.updatedAt = new Date().toISOString();
+  return {refundedTotal:succeeded / 100,pendingTotal:pending / 100,committedTotal:(succeeded + pending) / 100};
 }
 async function createStripeEventRefund(request,amount,localRefundId,reason){
   return stripeRequest('POST','/v1/refunds',{
@@ -4071,130 +3963,358 @@ function recomputeEventQuoteRefundState(request,actor='system:refund'){
   request.updatedAt=new Date().toISOString();
   return{refundedTotal:refunded,pendingTotal,netPaid:net,committedTotal:money(refunded+pendingTotal)};
 }
-function updateEventRefundFromStripe(request,refund,stripeRefund,actor='system:stripe-refund'){
-  refund.stripeRefundId=stripeRefund.id||refund.stripeRefundId||'';
-  refund.providerStatus=String(stripeRefund.status||'pending');
-  refund.status=refund.providerStatus;
-  refund.stripeChargeId=String(stripeRefund.charge||refund.stripeChargeId||'');
-  refund.failureReason=String(stripeRefund.failure_reason||'');
-  refund.lastSyncedAt=new Date().toISOString();
-  if(refund.providerStatus==='succeeded'&&!refund.completedAt)refund.completedAt=refund.lastSyncedAt;
-  recomputeEventQuoteRefundState(request,actor);
-  return refund;
+function paymentTarget(db, kind, id) {
+  return (kind === 'order' ? db.orders : db.eventRequests)?.find(item => String(item.id) === String(id));
 }
-async function syncPendingEventRefunds(request){
-  let changed=false;
-  request.quoteRefunds=Array.isArray(request.quoteRefunds)?request.quoteRefunds:[];
-  for(const refund of request.quoteRefunds){
-    if(!refund.stripeRefundId||!['pending','requires_action'].includes(String(refund.providerStatus||refund.status||'')))continue;
-    try{
-      const remote=await retrieveStripeRefund(refund.stripeRefundId);
-      updateEventRefundFromStripe(request,refund,remote,'system:refund-sync');
-      changed=true;
-    }catch(error){
-      refund.lastSyncError=String(error.message||error).slice(0,500);
-      refund.lastSyncedAt=new Date().toISOString();
-      changed=true;
-    }
+
+function targetRefunds(db, kind, target) {
+  if (kind === 'event') return target.quoteRefunds ||= [];
+  return (db.refunds ||= []).filter(refund => String(refund.orderId) === String(target.id));
+}
+
+function addTargetRefund(db, kind, target, refund) {
+  if (kind === 'event') (target.quoteRefunds ||= []).push(refund);
+  else (db.refunds ||= []).push({ ...refund, orderId:target.id });
+}
+
+function applyStripeRefund(db, remote) {
+  if (!remote?.id || !remote.payment_intent || remote.currency !== 'cad' || !Number.isSafeInteger(remote.amount) || remote.amount <= 0 ||
+    !['pending','requires_action','succeeded','failed','canceled'].includes(remote.status)) return null;
+  const order = (db.orders || []).find(item => item.paymentProvider === 'stripe' && item.paymentReference === remote.payment_intent);
+  const target = order || (db.eventRequests || []).find(item => item.paymentReference === remote.payment_intent);
+  if (!target) return null;
+  const kind = order ? 'order' : 'event';
+  if (remote.amount > stripeState.cents(order ? order.total : target.quoteAmount)) return null;
+  const rows = targetRefunds(db,kind,target);
+  const localId = order ? remote.metadata?.artyRefundId : remote.metadata?.artyEventRefundId;
+  let refund = rows.find(item => item.stripeRefundId === remote.id || (localId && item.id === localId));
+  if (refund && ((refund.stripeRefundId && refund.stripeRefundId !== remote.id) ||
+      (refund.paymentReference && refund.paymentReference !== remote.payment_intent) ||
+      stripeState.cents(refund.amount) !== remote.amount)) return null;
+  if (refund && ['succeeded','failed','canceled'].includes(refundStatus(refund)) && refundStatus(refund) !== remote.status) return {kind,target,refund};
+  if (!refund) {
+    addTargetRefund(db,kind,target,{id:'STRIPE-' + remote.id,amount:remote.amount / 100,reason:remote.reason || '',paymentProvider:'stripe',createdAt:new Date().toISOString()});
+    refund = targetRefunds(db,kind,target).find(item => item.id === 'STRIPE-' + remote.id);
   }
-  if(changed)recomputeEventQuoteRefundState(request,'system:refund-sync');
-  return changed;
-}
-function markOrderPaid(order, pi, source) {
-  order.status = 'payée';
-  orderCancellation.clearCancellation(order);
-  order.paymentStatus = 'paid';
-  order.paymentProvider = 'stripe';
-  order.paymentReference = pi.id || order.paymentReference || '';
-  order.stripe = { ...(order.stripe || {}), paymentIntentId: pi.id || '', status: pi.status || '', amountReceived: (Number(pi.amount_received) || 0) / 100, confirmedAt: new Date().toISOString(), source };
-  order.paidAt = order.paidAt || new Date().toISOString();
-  order.updatedAt = new Date().toISOString();
-  order.statusHistory = order.statusHistory || [];
-  order.statusHistory.push({ from: order.status || '', to: 'payée', at: new Date().toISOString(), by: `stripe:${source}` });
-}
-function syncOrderFromStripePaymentIntent(db, pi, source = 'stripe') {
-  const orderId = pi.metadata?.orderId || '';
-  const order = (db.orders || []).find(o => String(o.id) === String(orderId) || String(o.paymentReference || '') === String(pi.id));
-  if (!order) return null;
-  order.paymentProvider = 'stripe';
-  order.paymentReference = pi.id || order.paymentReference || '';
-  if (typeof pi.livemode === 'boolean') {
-    order.paymentEnvironment = pi.livemode ? 'live' : 'test';
-    order.isTest = !pi.livemode;
-  }
-  order.stripe = { ...(order.stripe || {}), paymentIntentId: pi.id || '', status: pi.status || '', lastSyncedAt: new Date().toISOString() };
-  if (pi.status === 'succeeded') {
-    markOrderPaid(order, pi, source);
-  } else if (pi.status === 'processing') {
-    order.paymentStatus = 'processing';
-    order.updatedAt = new Date().toISOString();
-  } else if (['requires_payment_method', 'requires_action', 'requires_confirmation'].includes(pi.status)) {
-    order.paymentStatus = 'pending';
-    order.updatedAt = new Date().toISOString();
-  } else if (['canceled'].includes(pi.status)) {
-    const previousStatus=order.status;
-    order.paymentStatus = 'cancelled';
-    orderCancellation.recordCancellation(order,source==='ticket-hold-expiry'?'reservation_expired':'stripe_cancelled',{by:'stripe:'+source});
-    order.status = 'annulée';
-    if(previousStatus!=='annulée'){
-      order.statusHistory=order.statusHistory||[];
-      order.statusHistory.push({from:previousStatus||'',to:'annulée',at:order.cancellation?.at||new Date().toISOString(),by:'stripe:'+source,cancellationReason:order.cancellation?.reason||'stripe_cancelled'});
+  const now = new Date().toISOString();
+  Object.assign(refund,{stripeRefundId:remote.id,paymentReference:remote.payment_intent,status:remote.status,providerStatus:remote.status,stripeChargeId:remote.charge || '',failureReason:remote.failure_reason || '',lastSyncedAt:now});
+  if (remote.status === 'succeeded') refund.completedAt ||= now;
+  if (kind === 'order') {
+    recomputeOrderRefundState(db,target);
+    if (remote.status === 'succeeded') {
+      refund.operationsApplied = true;
+      refund.operationsAppliedAt ||= now;
     }
-    if (order.inventoryReserved && !order.inventoryRestocked) {
-      releaseInventoryForItems(db, order.items || [], order.id, I18n.t('Paiement Stripe annulé'));
-      order.inventoryRestocked = true;
-    }
-    order.updatedAt = new Date().toISOString();
-  } else if (pi.last_payment_error) {
-    order.paymentStatus = 'failed';
-    order.stripe.lastPaymentError = pi.last_payment_error.message || '';
-    order.updatedAt = new Date().toISOString();
-  }
-  return order;
+  } else recomputeEventQuoteRefundState(target);
+  return {kind,target,refund};
 }
-function verifyStripeSignature(rawBody, signatureHeader, secret) {
-  if (!secret) return false;
-  if (!signatureHeader) return false;
-  const parts = Object.fromEntries(signatureHeader.split(',').map(p => p.split('=').map(x => x.trim())).filter(p => p.length === 2));
-  const timestamp = parts.t;
-  const signature = parts.v1;
-  if (!timestamp || !signature) return false;
-  if (!Number.isFinite(Number(timestamp)) || Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
-  const signedPayload = `${timestamp}.${rawBody.toString('utf8')}`;
-  const expected = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(signature, 'hex'));
-  } catch {
-    return false;
-  }
-}
-async function handleStripeWebhook(req, res) {
-  try {
-    const secret = process.env.STRIPE_WEBHOOK_SECRET || '';
-    if (!secret) return res.status(503).send('Stripe webhook is not configured');
-    if (!verifyStripeSignature(req.body, req.headers['stripe-signature'], secret)) {
-      return res.status(400).send('Webhook signature verification failed');
-    }
-    const event = JSON.parse(req.body.toString('utf8'));
-    const db = readDB();
-    const obj = event.data?.object || {};
-    if (event.type && event.type.startsWith('payment_intent.')) {
-      const order = syncOrderFromStripePaymentIntent(db, obj, 'webhook:' + event.type);
-      const eventRequest = syncEventRequestFromStripePaymentIntent(db, obj, 'webhook:' + event.type);
-      if (order?.paymentStatus === 'paid') ensurePaidOrderBookings(db, order);
-      if (order?.paymentStatus === 'cancelled') { releaseEventSeatsForOrder(db, order); cancelOrderTicketBookings(db, order); }
-      writeDB(db);
-      if (eventRequest) await syncEventRequestCalendar(db, eventRequest.id);
-      if (order?.paymentStatus === 'paid') await deliverPaidOrderCommunications(order.id, 'stripe-webhook');
-      if (eventRequest?.quotePaymentStatus === 'paid') await deliverEventQuotePaidEmail(eventRequest.id);
-    }
-    res.json({ received: true });
-  } catch (err) {
-    console.error('Stripe webhook error:', err);
-    res.status(400).send('Webhook error: ' + err.message);
+
+async function listStripeRefunds(reference) {
+  const refunds = [];
+  const query = new URLSearchParams({payment_intent:reference,limit:'100'});
+  for (;;) {
+    const page = await stripeRequest('GET','/v1/refunds?' + query);
+    if (!Array.isArray(page.data) || page.data.some(item => item.payment_intent !== reference)) throw new Error('Invalid Stripe refund list');
+    refunds.push(...page.data);
+    if (!page.has_more) return refunds;
+    const cursor = page.data.at(-1)?.id;
+    if (!cursor || cursor === query.get('starting_after')) throw new Error('Invalid Stripe refund cursor');
+    query.set('starting_after',cursor);
   }
 }
 
+function hasRefundPermission(session, kind) {
+  return !!session && (session.role === 'admin' || (session.permissions || []).includes(kind === 'order' ? 'orders' : 'events'));
+}
+
+function refundableTarget(target, kind) {
+  return target?.paymentReference && (kind === 'order' ? target.paymentProvider === 'stripe' && stripeState.confirmedPayment(target) : target.quotePaidAt);
+}
+
+const activeRefunds = new Map();
+function executeRefund(kind, target, refund) {
+  if (activeRefunds.has(refund.id)) return activeRefunds.get(refund.id);
+  const promise = (async () => {
+    if (!stripeState.canRetryOperation(refund.createdAt)) {
+      throw Object.assign(new Error('Expired refund replay window'),{code:'REFUND_REVIEW_REQUIRED'});
+    }
+    const remote = kind === 'order' ?
+      await createStripeRefund(refund.paymentReference,refund.amount,refund.id,target.id,refund.reason) :
+      await createStripeEventRefund({...target,paymentReference:refund.paymentReference},refund.amount,refund.id,refund.reason);
+    const outcome = mutateDB(db => applyStripeRefund(db,remote) || false);
+    if (!outcome || outcome.refund.id !== refund.id) throw new Error('Stripe refund response did not match the stored operation');
+    return outcome;
+  })().catch(error => {
+    if (error.statusCode === 400 && error.stripeError === 'invalid_request_error') {
+      mutateDB(db => {
+        const current = paymentTarget(db,kind,target.id);
+        const saved = current && targetRefunds(db,kind,current).find(item => item.id === refund.id);
+        if (!saved || refundStatus(saved) !== 'creating') return false;
+        saved.status = saved.providerStatus = 'failed';
+        saved.failureReason = String(error.message).slice(0,450);
+        saved.lastSyncedAt = new Date().toISOString();
+      });
+    }
+    throw error;
+  }).finally(() => activeRefunds.delete(refund.id));
+  activeRefunds.set(refund.id,promise);
+  return promise;
+}
+
+async function refundPayment(kind, req, res) {
+  const translateError = (status, message) => res.status(status).json({error:I18n.t(message)});
+  if (!hasRefundPermission(req.session,kind)) return translateError(403,'Permission insuffisante');
+  const target = paymentTarget(readDB(),kind,req.params.id);
+  if (!target) return translateError(404,'Demande non trouvée');
+  if (!refundableTarget(target,kind)) return translateError(409,'Aucun paiement Stripe confirmé n’a été encaissé pour cette commande. Aucun remboursement n’est nécessaire.');
+  if (!isStripeEnabled()) return translateError(503,'Stripe n’est pas configuré');
+  const requested = req.body.amount == null || req.body.amount === '' ? null : stripeState.cents(req.body.amount);
+  if (requested !== null && (!validPrice(req.body.amount) || !Number.isSafeInteger(requested) || requested <= 0)) return translateError(400,'Montant de remboursement invalide');
+  const reason = String(req.body.reason || I18n.t('Demande client')).trim().slice(0,450);
+  const fingerprint = hashToken(JSON.stringify([requested,reason,Boolean(req.body.restock)]));
+  const requestKey = String(req.get('Idempotency-Key') || fingerprint).slice(0,200);
+  try {
+    const [intent, remoteRefunds] = await Promise.all([retrieveStripePaymentIntent(target.paymentReference), listStripeRefunds(target.paymentReference)]);
+    const session = getSession(req);
+    if (!hasRefundPermission(session,kind)) return translateError(session ? 403 : 401,'Permission insuffisante');
+    const db = readDB(), current = paymentTarget(db,kind,req.params.id);
+    if (!refundableTarget(current,kind) || current.paymentReference !== target.paymentReference || intent.status !== 'succeeded' ||
+      !(kind === 'order' ? orderMatchesIntent(current,intent) : eventMatchesIntent(current,intent))) return translateError(409,'Stripe ne confirme aucun paiement réussi pour cette commande.');
+    for (const remote of remoteRefunds) if (!applyStripeRefund(db,remote)) return translateError(502,'Impossible de vérifier le remboursement Stripe.');
+    const rows = targetRefunds(db,kind,current);
+    const matching = rows.find(item => item.requestKey === requestKey);
+    if (matching && matching.fingerprint !== fingerprint) return translateError(409,'Cette opération de remboursement correspond à une autre demande.');
+    const unresolved = rows.find(item => refundStatus(item) === 'creating');
+    if (!matching && unresolved && unresolved.fingerprint !== fingerprint) return translateError(409,'Une autre opération Stripe doit être vérifiée avant de créer un remboursement.');
+    let refund = matching || unresolved;
+    if (!refund) {
+      if (rows.some(refundPending)) return translateError(409,'Un remboursement Stripe est déjà en cours. Attendez sa confirmation avant d’en créer un autre.');
+      const committed = rows.filter(item => item.stripeRefundId && refundIsCommitted(item)).reduce((sum,item) => sum + stripeState.cents(item.amount), 0);
+      const remaining = intent.amount_received - committed;
+      const amount = requested ?? remaining;
+      if (amount <= 0 || amount > remaining) return translateError(400,'Montant de remboursement invalide');
+      refund = {id:(kind === 'order' ? 'RF-' : 'ERF-') + crypto.randomUUID(),amount:amount / 100,reason,requestKey,fingerprint,
+        status:'creating',providerStatus:'creating',paymentReference:current.paymentReference,paymentProvider:'stripe',
+        restock:kind === 'order' && amount === remaining && Boolean(req.body.restock),createdAt:new Date().toISOString(),by:session.email};
+      addTargetRefund(db,kind,current,refund);
+    }
+    writeDB(db);
+    let outcome = {kind,target:current,refund};
+    if (refundStatus(refund) === 'creating') outcome = await executeRefund(kind,current,refund);
+    const updatedSession = getSession(req);
+    if (!hasRefundPermission(updatedSession,kind)) return translateError(updatedSession ? 403 : 401,'Permission insuffisante');
+    const saved = outcome.refund;
+    if (['failed','canceled'].includes(refundStatus(saved))) return res.status(502).json({error:I18n.t('Stripe n’a pas pu compléter le remboursement.'),refund:saved,stripeStatus:refundStatus(saved)});
+    if (kind === 'order') return res.json({success:true,refund:saved,order:outcome.target,stripeStatus:refundStatus(saved),restockApplied:!!saved.restock && !!outcome.target.inventoryRestocked});
+    const emailStatus = refundStatus(saved) === 'succeeded' ? (await deliverEventQuoteRefundEmail(current.id,saved.id)).status : 'not_needed';
+    const latest = paymentTarget(readDB(),kind,current.id);
+    res.json({success:true,refund:saved,request:latest,savedRequest:latest,stripeStatus:refundStatus(saved),emailStatus});
+  } catch (error) {
+    console.error('Stripe refund reconciliation failed:',error.message);
+    if (error.code === 'REFUND_REVIEW_REQUIRED') return translateError(409,'Résultat Stripe incertain. Vérifiez cette opération dans Stripe avant de poursuivre.');
+    translateError(502,error.statusCode === 400 && error.stripeError === 'invalid_request_error' ? 'Stripe n’a pas pu compléter le remboursement.' : 'Résultat Stripe incertain. Réessayez la même opération de remboursement.');
+  }
+}
+
+async function syncPendingEventRefunds(request) {
+  let changed = false;
+  for (const refund of request.quoteRefunds || []) {
+    if (!refund.stripeRefundId || !refundPending(refund)) continue;
+    try {
+      const remote = await retrieveStripeRefund(refund.stripeRefundId);
+      const outcome = mutateDB(db => applyStripeRefund(db,remote) || false);
+      if (!outcome) continue;
+      changed = true;
+      if (refundStatus(outcome.refund) === 'succeeded') await deliverEventQuoteRefundEmail(request.id,refund.id);
+    } catch (error) { console.warn('Stripe event refund reconciliation failed:',error.message); }
+  }
+  return changed;
+}
+function orderMatchesIntent(order, intent) {
+  return stripeState.validIntent(intent, {
+    reference:order.paymentReference, amount:order.total, ownerKey:'orderId', ownerId:order.id,
+    mode:order.paymentEnvironment, allowUnlinked:Boolean(order.paymentSetup)
+  });
+}
+
+function setCheckoutCancelled(db, order, reason, by) {
+  const previous = order.status;
+  orderCancellation.recordCancellation(order, reason, {by});
+  order.paymentStatus = 'cancelled';
+  order.status = 'annulée';
+  if (previous !== order.status) {
+    order.statusHistory ||= [];
+    order.statusHistory.push({from:previous || '',to:order.status,at:order.cancellation.at,by,cancellationReason:order.cancellation.reason});
+  }
+  releaseOrderInventory(db, order, I18n.t('Paiement annulé'));
+  releaseEventSeatsForOrder(db, order);
+  cancelOrderTicketBookings(db, order);
+}
+
+function reconcileLatePayment(db, order) {
+  const reason = orderCancellation.cancellationDetails(order)?.reason;
+  const expired = ['reservation_expired','stripe_cancelled','payment_setup_failed'].includes(reason);
+  let reserved = false;
+  if (expired && (order.inventoryRestocked || order.eventSeatsReleased)) {
+    const inventory = order.inventoryRestocked ? validateInventory(db, order.items || []) : {};
+    const tickets = order.eventSeatsReleased ? validateEventSeats(db, order.items || []) : {};
+    if (!inventory.error && !tickets.error) {
+      if (order.inventoryRestocked) {
+        const result = reserveInventoryForItems(db, order.items || [], order.id);
+        order.inventoryRestocked = false;
+        order.inventoryReservation = { tracked:result.tracked, recoveredAt:new Date().toISOString(), releasedAt:'' };
+      }
+      if (order.eventSeatsReleased) {
+        reserveEventSeatsForItems(db, order.items || []);
+        order.eventSeatsReleased = false;
+      }
+      reserved = true;
+    }
+  }
+  order.paymentResolution = { required:true, reason:expired ? (reserved ? 'reservation_recovered' : 'reservation_unavailable') : 'order_cancelled', at:new Date().toISOString() };
+}
+
+function markOrderPaid(db, order, intent, source) {
+  if (order.paymentCapturedAt) return;
+  const now = new Date().toISOString();
+  const previous = order.status;
+  order.paymentCapturedAt = now;
+  order.paidAt ||= now;
+  order.stripe = { ...order.stripe, status:'succeeded', amountReceived:intent.amount_received / 100, confirmedAt:now, source };
+  if (['refund_pending','refunded'].includes(order.paymentStatus) || previous === 'remboursée') return;
+  if (previous === 'annulée' || order.inventoryRestocked || order.eventSeatsReleased) {
+    order.paymentStatus = 'refund_needed';
+    reconcileLatePayment(db, order);
+    return;
+  }
+  order.paymentStatus = 'paid';
+  order.paymentFollowUpPending = true;
+  if (!previous || previous === 'en attente de paiement') {
+    order.status = 'payée';
+    order.statusHistory ||= [];
+    order.statusHistory.push({from:previous || '',to:order.status,at:now,by:'stripe:' + source});
+  }
+}
+
+function syncOrderFromStripePaymentIntent(db, intent, source = 'stripe', eventCreated = 0) {
+  if (!intent?.id) return null;
+  const order = (db.orders || []).find(item => item.paymentReference === intent.id) ||
+    (db.orders || []).find(item => !item.paymentReference && String(item.id) === String(intent.metadata?.orderId));
+  if (!order || !orderMatchesIntent(order,intent)) return null;
+  order.paymentProvider = 'stripe';
+  order.paymentReference = intent.id;
+  if (typeof intent.livemode === 'boolean') {
+    order.paymentEnvironment = intent.livemode ? 'live' : 'test';
+    order.isTest = !intent.livemode;
+  }
+  if (intent.status === 'succeeded') {
+    order.stripe = { ...order.stripe, paymentIntentId:intent.id };
+    markOrderPaid(db, order, intent, source);
+    if (stripeState.canFulfill(order)) ensurePaidOrderBookings(db, order);
+  } else if (!stripeState.confirmedPayment(order) && (!eventCreated || eventCreated >= (order.stripe?.lastEventCreated || 0)) &&
+    (order.stripe?.status !== 'canceled' || intent.status === 'canceled')) {
+    order.stripe = { ...order.stripe, paymentIntentId:intent.id, status:intent.status, lastEventCreated:eventCreated || order.stripe?.lastEventCreated || 0 };
+    if (intent.status === 'canceled') {
+      setCheckoutCancelled(db, order, source === 'ticket-hold-expiry' ? 'reservation_expired' : 'stripe_cancelled', 'stripe:' + source);
+    } else if (order.status !== 'annulée') {
+      order.paymentStatus = intent.status === 'processing' || intent.status === 'requires_capture' ? 'processing' : intent.last_payment_error ? 'failed' : 'pending';
+    }
+  }
+  order.updatedAt = new Date().toISOString();
+  return order;
+}
+
+
+function verifyStripeSignature(rawBody, signatureHeader, secret) {
+  if (typeof signatureHeader !== 'string' || !secret || !Buffer.isBuffer(rawBody)) return false;
+  const parts = signatureHeader.split(',').map(part => part.trim().split('='));
+  const timestamp = parts.find(([name]) => name === 't')?.[1];
+  if (!/^\d+$/.test(timestamp || '') || Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
+  const expected = crypto.createHmac('sha256',secret).update(timestamp + '.').update(rawBody).digest();
+  return parts.some(([name,value]) => name === 'v1' && /^[a-f0-9]{64}$/i.test(value || '') &&
+    crypto.timingSafeEqual(expected,Buffer.from(value,'hex')));
+}
+
+function recordStripeEvent(db, event) {
+  db.stripeEvents ||= {};
+  const orderSource = 'webhook:' + event.type;
+  let work = {};
+  const object = event.data?.object || {};
+  if (event.type.startsWith('payment_intent.')) {
+    const order = syncOrderFromStripePaymentIntent(db,object,orderSource,event.created);
+    const request = syncEventRequestFromStripePaymentIntent(db,object,orderSource,event.created);
+    if (object.status === 'succeeded') {
+      if (stripeState.canFulfill(order)) work.orderId = order.id;
+      if (request?.quotePaymentStatus === 'paid' && !request.paymentResolution?.required) work.eventId = request.id;
+    }
+    work.matched = Boolean(order || request);
+  } else if (['refund.created','refund.updated','refund.failed','charge.refund.updated'].includes(event.type)) {
+    const outcome = applyStripeRefund(db,object);
+    work.matched = Boolean(outcome);
+    if (outcome?.kind === 'event' && refundStatus(outcome.refund) === 'succeeded') {
+      work.eventRefund = {requestId:outcome.target.id,refundId:outcome.refund.id};
+    }
+  }
+  const now = new Date().toISOString();
+  const pending = work.orderId || work.eventId || work.eventRefund;
+  const result = {type:event.type,state:pending ? 'pending' : 'complete',committedAt:now,completedAt:pending ? '' : now,...work};
+  db.stripeEvents[event.id] = result;
+  return result;
+}
+
+const processingStripeEvents = new Map();
+function completeStripeEvent(id, work) {
+  if (!work || work.state === 'complete') return Promise.resolve();
+  if (processingStripeEvents.has(id)) return processingStripeEvents.get(id);
+  const promise = (async () => {
+    const statuses = [];
+    if (work.orderId) {
+      const email = await deliverPaidOrderCommunications(work.orderId);
+      statuses.push(email.confirmationStatus,email.ticketStatus,email.adminStatus);
+    }
+    if (work.eventId) {
+      const request = paymentTarget(readDB(),'event',work.eventId);
+      if (request?.quotePaymentStatus === 'paid' && !request.paymentResolution?.required) {
+        const calendar = await syncEventRequestCalendar(work.eventId);
+        const email = await deliverEventQuotePaidEmail(work.eventId);
+        statuses.push(calendar.action,email.status);
+      }
+    }
+    if (work.eventRefund) statuses.push((await deliverEventQuoteRefundEmail(work.eventRefund.requestId,work.eventRefund.refundId)).status);
+    const retry = statuses.some(status => ['failed','error','sending'].includes(status));
+    mutateDB(db => {
+      const current = db.stripeEvents?.[id];
+      if (!current || current.state === 'complete') return false;
+      current.effects = statuses;
+      current.lastAttemptAt = new Date().toISOString();
+      if (!retry) {
+        current.state = 'complete';
+        current.completedAt = current.lastAttemptAt;
+      }
+    });
+    if (retry) throw new Error('Payment follow-up needs retry');
+  })().finally(() => processingStripeEvents.delete(id));
+  processingStripeEvents.set(id,promise);
+  return promise;
+}
+async function handleStripeWebhook(req, res) {
+  const secret = process.env.STRIPE_WEBHOOK_SECRET || '';
+  if (!secret) return res.status(503).send('Stripe webhook is not configured');
+  if (!verifyStripeSignature(req.body,req.headers['stripe-signature'],secret)) return res.status(400).send('Webhook signature verification failed');
+  let event;
+  try { event = JSON.parse(req.body.toString('utf8')); }
+  catch { return res.sendStatus(400); }
+  if (!/^evt_[a-z0-9_-]{1,150}$/i.test(event?.id || '') || typeof event.type !== 'string') return res.sendStatus(400);
+  try {
+    const existing = readDB().stripeEvents?.[event.id];
+    const work = existing || mutateDB(db => recordStripeEvent(db,event));
+    await completeStripeEvent(event.id,work);
+    res.json({received:true});
+  } catch (error) {
+    console.error('Stripe webhook reconciliation failed:', error.message);
+    res.status(503).send('Webhook reconciliation will be retried');
+  }
+}
 function computeAdminAnalytics(db) {
   const allOrders = db.orders || [];
   const orders = allOrders.filter(order => !order.isTest);
@@ -4345,36 +4465,6 @@ app.delete('/api/admin/bundle-deals/:id', adminOnly, (req, res) => {
 });
 
 // Override inventory reservation so client-created bundles/events also reduce stock.
-function reserveInventoryForItems(db, items, orderId) {
-  const needs = new Map();
-  function addNeed(kitId, qty) {
-    if (!kitId) return;
-    needs.set(Number(kitId), (needs.get(Number(kitId)) || 0) + Math.max(1, parseInt(qty) || 1));
-  }
-  for (const item of items) {
-    const qty = Math.max(1, parseInt(item.qty) || 1);
-    if (item.type === 'kit') addNeed(item.kitId, qty);
-    if (item.type === 'bundle') for (const kitId of (item.kitIds || [])) addNeed(kitId, qty);
-    const customItems = item.customData?.items || item.customData?.placements || [];
-    if (['custom-bundle','custom-event-package'].includes(item.type) || item.customData?.kind === 'client-bundle' || item.customData?.kind === 'event-package') {
-      for (const ci of customItems) addNeed(ci.kitId, (Number(ci.qty) || 1) * qty);
-    }
-  }
-  for (const [kitId, qty] of needs.entries()) {
-    const kit = findKit(db, kitId);
-    if (!kit) continue;
-    if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
-    const stock = getStockQty(kit);
-    if (stock !== null && qty > stock) return { error: I18n.msg`Inventaire insuffisant pour ${kit.name}. Reste: ${stock}` };
-  }
-  for (const [kitId, qty] of needs.entries()) {
-    const kit = findKit(db, kitId);
-    if (!kit) continue;
-    updateKitStock(kit, -qty, db, orderId, I18n.t('Commande / forfait client'));
-  }
-  return { success: true };
-}
-
 const { createStore: createPostEventStore, createPostEventReviews, configFromEnv: postEventConfig } = require('./post-event-reviews');
 const postEventReviews = createPostEventReviews({
   store: createPostEventStore(`${DB_PATH}.post-event-reviews.json`),
@@ -4400,6 +4490,7 @@ app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 if (require.main === module) {
   app.listen(PORT, () => console.log(`Arty! server → http://localhost:${PORT}`));
   postEventReviews.start();
+  startCheckoutReconciliation();
 }
 
 // ===== FINAL SERVER-SIDE PACKAGE PRICING OVERRIDE =====
@@ -4424,12 +4515,13 @@ function calculateCustomPackageItem(db, raw, type) {
   const rawItems = Array.isArray(cd.items) ? cd.items : [];
   const cleanItems = [];
   for (const rawItem of rawItems) {
-    const kitId = parseInt(rawItem.kitId);
-    const qty = Math.max(0, parseInt(rawItem.qty) || 0);
-    if (!kitId || qty <= 0) continue;
+    const kitId = positiveInteger(rawItem?.kitId);
+    const qty = positiveInteger(rawItem?.qty, 1000);
+    if (!kitId || !qty) return { error: I18n.t('Article ou quantité invalide') };
     const kit = (db.kits || []).find(k => Number(k.id) === Number(kitId));
     if (!kit) return { error: I18n.msg`Kit non trouvé dans le forfait: ${kitId}` };
     if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
+    if (!validPrice(kit.price)) return { error: I18n.t('Prix invalide') };
     const unitPrice = effectiveKitUnitPriceForPackage(db, kit);
     cleanItems.push({ kitId: kit.id, name: kit.name,
       translations:kit.translations, qty, unitPrice, lineTotal: money(unitPrice * qty) });
@@ -4472,14 +4564,16 @@ function resolveProductConfiguration(kit, raw) {
   const sizeOptions = Array.isArray(kit.sizeOptions) ? kit.sizeOptions : [];
   const addOns = Array.isArray(kit.addOns) ? kit.addOns : [];
   const requestedSizeId = String(input.sizeId || '').trim();
+  if (input.addOnIds != null && !Array.isArray(input.addOnIds)) return {error:I18n.t('Option invalide')};
   const requestedAddOnIds = [...new Set(Array.isArray(input.addOnIds) ? input.addOnIds.map(id => String(id).trim()).filter(Boolean) : [])];
   let selectedSize = null;
   if (sizeOptions.length) {
-    selectedSize = sizeOptions.find(option => String(option.id) === requestedSizeId);
+    selectedSize = sizeOptions.find(option => String(option.id) === requestedSizeId && option.active !== false);
     if (!selectedSize) return { error: I18n.msg`Choisissez un format valide pour ${kit.name}` };
-  }
-  const selectedAddOns = requestedAddOnIds.map(id => addOns.find(option => String(option.id) === id));
+  } else if (requestedSizeId) return { error: I18n.t('Format indisponible') };
+  const selectedAddOns = requestedAddOnIds.map(id => addOns.find(option => String(option.id) === id && option.active !== false));
   if (selectedAddOns.some(option => !option)) return { error: I18n.msg`Une option choisie pour ${kit.name} n’est plus disponible` };
+  if ([selectedSize, ...selectedAddOns].some(option => option && !validPrice(option.priceDelta ?? 0))) return { error: I18n.t('Prix invalide') };
   const sizePrice = Math.max(0, Number(selectedSize?.priceDelta) || 0);
   const addOnPrice = selectedAddOns.reduce((sum, option) => sum + Math.max(0, Number(option.priceDelta) || 0), 0);
   const configured = Boolean(selectedSize || selectedAddOns.length);
@@ -4510,7 +4604,9 @@ function buildEventTicketItem(db, raw, qty) {
   const option = options.length ? ticketPricing.optionById(event,parsed.optionId) : null;
   if ((options.length && !option) || (!options.length && parsed.optionId)) return { error:'This ticket type is no longer available. Remove it from your cart and select a current ticket.' };
   if (input.ticketOptionId && String(input.ticketOptionId) !== String(option?.id || '')) return { error:'Ticket type mismatch' };
-  const unitPrice = money(option ? option.price : Math.max(0, Number(event.price) || 0));
+  const price = option ? option.price : event.price;
+  if (!validPrice(price)) return { error: I18n.t('Prix invalide') };
+  const unitPrice = money(price);
   const labelFr = option ? option.labelFr + ' — ' : '';
   const labelEn = option ? option.labelEn + ' — ' : '';
   return {
@@ -4536,32 +4632,29 @@ function buildEventTicketItem(db, raw, qty) {
   };
 }
 function studioOrderProductConfig(db, productId) {
-  const fallback = [
-    {id:'canvas',active:true,nameFr:'Toile rectangulaire',nameEn:'Rectangular canvas',basePrice:69.99,extraImagePrice:0,sizes:[
-      {id:'petit',labelFr:'11 x 14',labelEn:'11 x 14',price:49.99},
-      {id:'moyen',labelFr:'16 x 20',labelEn:'16 x 20',price:69.99},
-      {id:'grand',labelFr:'18 x 24',labelEn:'18 x 24',price:89.99}
-    ],options:[]},
-    {id:'bag',active:true,nameFr:'Sac en toile',nameEn:'Canvas tote bag',basePrice:34.99,extraImagePrice:6,sizes:[{id:'standard',labelFr:'Format standard',labelEn:'Standard size',price:34.99}],options:[]}
-  ];
-  const products = Array.isArray(db.studioConfig?.products) && db.studioConfig.products.length ? db.studioConfig.products : fallback;
+  const products = Array.isArray(db.studioConfig?.products) ? db.studioConfig.products : DEFAULT_STUDIO_CONFIG.products;
   return products.find(product => String(product?.id || '') === String(productId || '') && product.active !== false) || null;
 }
-function buildStudioOrderItem(db, raw, qty) {
+function buildStudioOrderItem(db, raw, qty, legacyType = '') {
   const customData = raw.customData && typeof raw.customData === 'object' ? raw.customData : {};
-  const productId = String(customData.productType || '').trim();
+  const productId = legacyType === 'custom-photo' ? 'canvas' : legacyType === 'custom-bag' ? 'bag' : String(customData.productType || '').trim();
   const product = studioOrderProductConfig(db, productId);
   if (!product) return { error: I18n.t('Ce produit du Studio n’est plus disponible') };
   const sizes = Array.isArray(product.sizes) ? product.sizes : [];
   const sizeId = String(customData.size || '').trim();
-  const size = sizes.find(option => String(option?.id || '') === sizeId) || (sizes.length === 1 ? sizes[0] : null);
+  const size = sizes.find(option => option.active !== false && String(option.id) === sizeId) || (!sizeId && sizes.length === 1 && sizes[0].active !== false ? sizes[0] : null);
   if (!size) return { error: I18n.t('Choisissez un format valide pour votre création') };
-  const requestedOptions = Array.isArray(customData.options) ? customData.options : [];
+  const requestedOptions = customData.options ?? [];
+  if (!Array.isArray(requestedOptions) || requestedOptions.some(option => !String(option?.id || '').trim())) return {error:I18n.t('Option invalide')};
   const selectedOptionIds = [...new Set(requestedOptions.map(option => String(option?.id || '').trim()).filter(Boolean))];
   const options = Array.isArray(product.options) ? product.options : [];
   const selectedOptions = selectedOptionIds.map(id => options.find(option => String(option?.id || '') === id && option.active !== false));
   if (selectedOptions.some(option => !option)) return { error: I18n.t('Une option choisie pour votre création n’est plus disponible') };
-  const imageCount = Math.max(1, Math.min(6, parseInt(customData.imageCount) || 1));
+  if (Number(customData.studioVersion) >= 2 && !Array.isArray(customData.elements)) return {error:I18n.t('Création personnalisée invalide')};
+  const count = Array.isArray(customData.elements) ? customData.elements.filter(element => element?.type === 'image').length : Array.isArray(customData.placements) ? customData.placements.length : legacyType === 'custom-bag' ? -1 : customData.imageCount ?? 1;
+  const imageCount = count === 0 && legacyType !== 'custom-bag' ? 0 : positiveInteger(count, 6);
+  if ((!imageCount && count !== 0) || (legacyType === 'custom-bag' && !imageCount) || (customData.imageCount != null && Number(customData.imageCount) !== imageCount)) return { error: I18n.t('Nombre d’images invalide') };
+  if (![size.price ?? product.basePrice, product.extraImagePrice ?? 0, ...selectedOptions.map(option => option.priceDelta ?? 0)].every(validPrice)) return { error: I18n.t('Prix invalide') };
   const basePrice = Math.max(0, Number(size.price ?? product.basePrice) || 0);
   const optionTotal = selectedOptions.reduce((sum, option) => sum + Math.max(0, Number(option.priceDelta) || 0), 0);
   const imageTotal = Math.max(0, imageCount - 1) * Math.max(0, Number(product.extraImagePrice) || 0);
@@ -4570,7 +4663,7 @@ function buildStudioOrderItem(db, raw, qty) {
   const name = String(raw.name || product.nameFr || product.nameEn || I18n.t('Création personnalisée')).trim();
   return {
     id: String(raw.id || `custom-studio-${Date.now()}`),
-    type: 'custom-studio',
+    type: legacyType || 'custom-studio',
     name,
     unitPrice,
     price: unitPrice,
@@ -4587,56 +4680,69 @@ function buildStudioOrderItem(db, raw, qty) {
     }
   };
 }
+function positiveInteger(value, maximum = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return 0;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 1 && number <= maximum ? number : 0;
+}
+function validPrice(value) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isSafeInteger(stripeState.cents(value)) && Number(value) >= 0;
+}
 function buildOrderItems(db, rawItems = []) {
   const items = [];
   for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: I18n.t('Article invalide') };
     const rawId = String(raw.id || '').trim();
     const rawType = String(raw.type || '').trim();
-    const qty = Math.max(1, parseInt(raw.qty) || 1);
+    const itemType = /^(event-ticket|client-bundle|event-package|custom-studio|custom-photo|custom-bag|bundle)-/.exec(rawId)?.[1];
+    const canonicalType = {'client-bundle':'custom-bundle','event-package':'custom-event-package'}[itemType] || itemType || 'kit';
+    if (rawType && rawType !== canonicalType) return {error:I18n.t('Article invalide')};
+    const qty = positiveInteger(raw.qty ?? 1, 1000);
+    if (!qty) return { error: I18n.t('Article ou quantité invalide') };
     if (!rawId) return { error: I18n.t('Article invalide') };
 
-    if (rawType === 'event-ticket' || rawId.startsWith('event-ticket-')) {
+    if (canonicalType === 'event-ticket') {
       const built = buildEventTicketItem(db, raw, qty);
       if (built.error) return built;
       items.push(built);
       continue;
     }
-    if (rawType === 'custom-bundle' || rawId.startsWith('client-bundle-')) {
+    if (canonicalType === 'custom-bundle') {
       const built = calculateCustomPackageItem(db, { ...raw, qty }, 'custom-bundle');
       if (built.error) return built;
       items.push(built);
       continue;
     }
-    if (rawType === 'custom-event-package' || rawId.startsWith('event-package-')) {
+    if (canonicalType === 'custom-event-package') {
       const built = calculateCustomPackageItem(db, { ...raw, qty }, 'custom-event-package');
       if (built.error) return built;
       items.push(built);
       continue;
     }
-    if (rawType === 'custom-studio' || rawId.startsWith('custom-studio-')) {
+    if (canonicalType === 'custom-studio') {
       const built = buildStudioOrderItem(db, { ...raw, qty }, qty);
       if (built.error) return built;
       items.push(built);
       continue;
     }
-    if (rawId.startsWith('custom-photo-') || rawId.startsWith('custom-bag-') || rawType === 'custom-photo' || rawType === 'custom-bag') {
-      const type = rawType || (rawId.startsWith('custom-bag-') ? 'custom-bag' : 'custom-photo');
-      const name = String(raw.name || (type === 'custom-bag' ? I18n.t('Sac personnalisé') : I18n.t('Tableau personnalisé'))).trim();
-      const unitPrice = Math.max(0, Number(raw.price) || Number(raw.unitPrice) || 0);
-      if (!unitPrice) return { error: I18n.t('Prix invalide pour le produit personnalisé') };
-      items.push({ id: rawId, type, name, unitPrice: money(unitPrice), price: money(unitPrice), image: String(raw.image || '').trim(), qty, customData: raw.customData && typeof raw.customData === 'object' ? raw.customData : {} });
+
+    if (['custom-photo','custom-bag'].includes(canonicalType)) {
+      const built = buildStudioOrderItem(db, raw, qty, canonicalType);
+      if (built.error) return built;
+      items.push(built);
       continue;
     }
     if (rawId.startsWith('bundle-')) {
-      const bundleId = parseInt(rawId.replace('bundle-', ''));
+      const bundleId = positiveInteger(rawId.slice('bundle-'.length));
       const bundle = (db.bundles || []).find(b => Number(b.id) === Number(bundleId));
-      if (!bundle) return { error: I18n.msg`Ensemble non trouvé: ${rawId}` };
+      if (!bundle || bundle.active === false || bundle.enabled === false || bundle.deletedAt || !validPrice(bundle.price) || !Array.isArray(bundle.kitIds) || !bundle.kitIds.length || bundle.kitIds.some(id => !positiveInteger(id))) return { error: I18n.msg`Ensemble non trouvé: ${rawId}` };
       items.push({ id: rawId, bundleId, type: 'bundle', name: bundle.name, translations:bundle.translations, unitPrice: money(parseFloat(bundle.price) || 0), price: money(parseFloat(bundle.price) || 0), image: bundle.image || '', qty, kitIds: bundle.kitIds || [] });
       continue;
     }
     const configuredKitId = raw.customData && typeof raw.customData === 'object' ? raw.customData.kitId : null;
-    const prefixedKitId = /^kit-(\d+)/.exec(rawId)?.[1];
-    const kitId = parseInt(configuredKitId || prefixedKitId || rawId);
+    const prefixedKitId = /^kit-(\d+)(?:-[a-z0-9_-]+)?$/i.exec(rawId)?.[1];
+    const kitId = positiveInteger(prefixedKitId || rawId);
+    if (!kitId || (configuredKitId != null && positiveInteger(configuredKitId) !== kitId)) return { error: I18n.t('Article invalide') };
     const kit = (db.kits || []).find(k => Number(k.id) === Number(kitId));
     if (!kit) return { error: I18n.msg`Kit non trouvé: ${rawId}` };
     if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
@@ -4644,7 +4750,8 @@ function buildOrderItems(db, rawItems = []) {
     if (stock !== null && qty > stock) return { error: I18n.msg`Il reste seulement ${stock} ${kit.name}` };
     const configured = resolveProductConfiguration(kit, raw);
     if (configured.error) return configured;
-    const basePrice = money(Math.max(0, Number(kit.price) || 0));
+    if (!validPrice(kit.price)) return { error: I18n.t('Prix invalide') };
+    const basePrice = money(kit.price);
     const unitPrice = money(basePrice + configured.extraPrice);
     items.push({
       id: rawId,
@@ -4661,7 +4768,10 @@ function buildOrderItems(db, rawItems = []) {
       customData: configured.customData
     });
   }
-  return { items };
+  const availability = validateInventory(db, items);
+  if (availability.error) return availability;
+  const seats = validateEventSeats(db,items);
+  return seats.error ? seats : {items};
 }
 
-module.exports = { app, startPostEventReviews: postEventReviews.start, readDB, writeDB, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };
+module.exports = { app, startPostEventReviews: postEventReviews.start, readDB, writeDB, mutateDB, reconcileExpiredEventSeatHolds, startCheckoutReconciliation, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };

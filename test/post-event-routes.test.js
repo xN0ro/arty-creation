@@ -49,7 +49,7 @@ test('the production routes use ticket check-in, the Resend transport, owner per
 
   const yesterday = new Date(Date.now() - 30 * 3_600_000).toISOString().slice(0, 10);
   const booked = new Date(Date.now() - 7 * 24 * 3_600_000).toISOString();
-  const users = [{ id: 1, email: 'owner@example.test', role: 'admin' }, { id: 2, email: 'staff@example.test', role: 'staff' },
+  const users = [{ id: 1, email: 'owner@example.test', role: 'admin' }, { id: 2, email: 'staff@example.test', role: 'staff', emailVerifiedAt:booked },
     { id: 3, email: 'camille@example.test', role: 'user', locale: 'en' }];
   const sessions = users.map(user => ({
     userId: user.id, email: user.email,
