@@ -7,6 +7,10 @@ const GENERIC_ENGLISH = new Set([
 ]);
 
 const ARTWORK_COPY = {
+  'Ruelle ensoleillée': {
+    fr: ['Peignez une ruelle au soleil, avec ses façades ocre, ses fleurs et une petite voiture orange. Jouez avec les ombres et les couleurs chaudes de la scène.', 'Voiture orange dans une ruelle ensoleillée bordée de fleurs'],
+    en: ['Paint a sunlit alley with ochre buildings, flowers and a little orange car. Play with the shadows and warm colours of the scene.', 'Orange car in a sunlit alley lined with flowers']
+  },
   'Tournesol à la fenêtre': {
     fr: ['Peignez un tournesol en pot devant une fenêtre bleue. Le croquis à transférer et le tutoriel vous accompagnent du premier trait aux derniers reflets.', 'Tournesol jaune en pot devant une fenêtre bleue'],
     en: ['Paint a potted sunflower against a blue window. The transfer sketch and tutorial guide you from the first outline to the last highlights.', 'Yellow sunflower in a pot beside a blue window']

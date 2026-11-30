@@ -1,6 +1,6 @@
 /* English content is edited alongside the original French content. */
 const englishContentForms = {
-  kits:{anchor:'aKitName',fields:{name:['Nom','aKitName'],description:['Description complète','aKitDesc'],shortDesc:['Courte description','aKitShortDesc'],includes:['Inclus dans ce kit',null]}},
+  kits:{anchor:'aKitName',fields:{name:['Nom','aKitName'],description:['Description complète','aKitDesc'],shortDesc:['Courte description','aKitShortDesc']}},
   events:{anchor:'aEvTitle',fields:{title:['Titre','aEvTitle'],description:['Description','aEvDesc'],duration:['Durée','aEvDur'],includes:['Ce qui est inclus','aEvIncludes'],hostNote:['Information importante','aEvHostNote']}},
   categories:{anchor:'aCatName',fields:{name:['Nom','aCatName']}},
   announcement:{anchor:'aAnnouncementMessage',fields:{message:['Message','aAnnouncementMessage']}},
@@ -41,7 +41,7 @@ function collectEnglishTranslation(path) {
   const section=document.getElementById(`english-${collection}`);if(!section)return null;
   const en={};
   section.querySelectorAll('[data-english-field]').forEach(input=>{const field=input.dataset.englishField;en[field]=field==='includes'?input.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean):input.value.trim();});
-  if(match[1]==='product-templates')return {translations:{en:{includes:en.includes||[]}}};
+  if(match[1]==='product-templates')return null;
   return {translations:{en}};
 }
 function addEnglishChoiceFields(row, choice={}) {
@@ -90,17 +90,12 @@ collectAdminProductRows=function(){
   }
   return result;
 };
-englishAdminHook('applyProductTemplate',()=>{
-  const template=adminProductTemplates.find(item=>String(item.id)===String(document.getElementById('aKitTemplateSelect')?.value));
-  const input=document.getElementById('english-kits-includes');if(template&&input)input.value=(template.translations?.en?.includes||template.includes?.map(item=>I18n.t(item,[],'en'))||[]).join('\n');
-});
-
 /* Load admin enhancements in a deterministic order. */
 (() => {
   const queue=[
-    ['product-admin-enhancements.js','artyProductAdminEnhancements'],
+    ['product-admin-enhancements.js?v=20261130-catalog','artyProductAdminEnhancements'],
     ['studio-admin.js?v=20260924-studio-2','artyStudioAdminEnhancements'],
-    ['commerce-client.js?v=20260919-staff-permissions-1','artyCommerceEnhancements'],
+    ['commerce-client.js?v=20261130-catalog','artyCommerceEnhancements'],
     ['commerce-profile-fix.js','artyCommerceProfileEnhancement'],
     ['admin-management-enhancements.js?v=20260918-admin-scale-3','artyAdminManagementEnhancements'],
     ['discount-enhancements.js?v=20260918-promotions-1','artyDiscountExperience'],

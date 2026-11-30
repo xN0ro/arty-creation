@@ -6,6 +6,8 @@ const marketing = require('./marketing-core');
 const { I18n, catalog, withLocale } = require('./localization');
 const lifecycle = require('./event-lifecycle');
 const ticketPricing = require('./public/ticket-pricing-core');
+const productsUI = require('./public/product-storefront');
+const { normalizeCommerceConfig } = require('./commerce-core');
 
 const PAGE_INFO = {
   home: {
@@ -102,15 +104,16 @@ function offer(price, url, availability, name) {
   return { '@type':'Offer', url, priceCurrency:'CAD', price, availability:'https://schema.org/' + availability, ...(name ? { name } : {}) };
 }
 
-function productSizes(product) {
-  if (!Array.isArray(product.sizeOptions)) return [];
-  return product.sizeOptions.filter(option => typeof option === 'string' ? option : option?.label || option?.name);
+function viewOptions(language) {
+  return {language,field:(record,key)=>I18n.field(record,key),link:value=>localizedPath(value,language),t:(key,args)=>I18n.t(key,args,language),currency:value=>I18n.currency(value)};
 }
 
-function productPrice(product) {
-  const [firstSize] = productSizes(product);
-  const price = Number(product.effectivePrice ?? product.price) || 0;
-  return Number((price + (Number(firstSize?.priceDelta || firstSize?.price) || 0)).toFixed(2));
+function withProductTutorials(product,index) {
+  const linked=index.browse({kit:String(product.id),resultsOnly:true},'fr');
+  if (!linked.total) return product;
+  const path=linked.total===1 ? '/tutorials/'+encodeURIComponent(linked.items[0].id) : '/tutorials?kit='+encodeURIComponent(product.id);
+  const languages=[...new Set(linked.items.flatMap(item=>item.videoLanguages).filter(code=>['fr','en'].includes(code)))];
+  return {...product,tutorialAvailability:{path,languages}};
 }
 
 function eventLabel(event, language) {
@@ -124,7 +127,7 @@ function schemaFor(config, kind, entity, rawEntity, meta, language) {
   if (kind === 'product') {
     return {
       '@context':'https://schema.org', '@type':'Product', name:entity.name, description, image:[image], sku:meta.contentId, url,
-      offers:offer(productPrice(entity), url, entity.inStock === false ? 'OutOfStock' : 'InStock')
+      offers:offer(productsUI.unitPrice(entity,productsUI.defaultVariant(entity)), url, entity.inStock === false ? 'OutOfStock' : 'InStock')
     };
   }
   if (kind === 'event') {
@@ -180,10 +183,10 @@ function detailPreview(kind, entity, meta, language) {
   const tiers = isEvent ? ticketPricing.eventOptions(entity) : [];
   const price = tiers.length
     ? tiers.map(tier => (language === 'en' ? tier.labelEn || tier.labelFr : tier.labelFr) + ' ' + I18n.currency(tier.price)).join(' · ')
-    : I18n.currency(isEvent ? entity.price : productPrice(entity));
+    : I18n.currency(entity.price);
   const details = isEvent ? '<p class="event-detail-date">' + escapeHtml(eventLabel(entity, language)) + '</p>' : '';
   const status = isEvent && lifecycle.eventIsFinished(entity) ? I18n.t('Événement terminé') : (isEvent ? entity.soldOut : entity.inStock === false) ? I18n.t('Épuisé') : '';
-  const sizes = isEvent ? [] : productSizes(entity).map(size => typeof size === 'string' ? size : size.label || size.name);
+  const sizes = [];
   const includes = Array.isArray(entity.includes) ? entity.includes.filter(value => typeof value === 'string') : [];
   const contents = includes.length ? '<div class="product-detail-card"><h2>' + I18n.t('Ce qui est inclus') + '</h2><ul>' + includes.map(value => '<li>' + escapeHtml(value) + '</li>').join('') + '</ul></div>' : '';
   return '<div data-storefront-preview><a class="product-back" href="' + href + '">← ' + escapeHtml(back) + '</a>' +
@@ -194,7 +197,7 @@ function detailPreview(kind, entity, meta, language) {
     (sizes.length ? '<p>' + escapeHtml(sizes.join(' · ')) + '</p>' : '') + '</div></div>' + contents + '</div>';
 }
 
-function pageBody(html, kind, entity, meta, language, products, events) {
+function pageBody(html, kind, entity, meta, language, products, events, shop, query) {
   if (kind !== 'home') {
     html = html.replace('class="page active" id="page-home"', 'class="page" id="page-home"');
     html = html.replace('class="page" id="' + PAGE_INFO[kind].pageId + '"', 'class="page active" id="' + PAGE_INFO[kind].pageId + '"');
@@ -206,8 +209,25 @@ function pageBody(html, kind, entity, meta, language, products, events) {
     return fillContainer(html, 'homePopularKits', catalog(featured.slice(0, 5), language).map(kit => kitCard(kit, language)).join(''));
   }
   if (kind === 'catalog' || kind === 'collection') {
-    const kits = kind === 'collection' ? products.filter(kit => String(kit.categoryId) === String(entity.id)) : products;
-    return fillContainer(html, 'kitsGrid', catalog(kits, language).map(kit => kitCard(kit, language)).join(''));
+    const options=viewOptions(language);
+    const filters=productsUI.readFilters(query,kind==='collection'?entity.id:'all');
+    const kits=productsUI.filterKits(products,filters,language,options.field);
+    const categories=new Map(shop.categories.map(category=>[String(category.id),options.field(category,'name')]));
+    const cards=kits.map((kit,index)=>productsUI.card(kit,{...options,href:options.link(kit.publicPath),category:categories.get(String(kit.categoryId)),priority:index<5}));
+    html=html.replace('class="kits-grid" id="kitsGrid"','class="kits-grid" data-initial-language="'+language+'" id="kitsGrid"');
+    html=fillContainer(html,'categoryFilterList',productsUI.categoryFilters(products,shop.categories,filters,options.field,options.t));
+    for (const [id,value] of Object.entries({kitSearchInput:filters.search,priceMinInput:filters.priceMin,priceMaxInput:filters.priceMax})) {
+      if (value) html=html.replace('id="'+id+'"',()=> 'id="'+id+'" value="'+escapeHtml(value)+'"');
+    }
+    if (filters.stock==='in') html=html.replace('id="stockOnlyInput"','id="stockOnlyInput" checked');
+    html=html.replace('<option value="'+filters.sort+'">','<option value="'+filters.sort+'" selected>');
+    return fillContainer(html.replace(/(<span id="catalogResultText" role="status">)[\s\S]*?(<\/span>)/, (_, open, close)=>open+productsUI.countLabel(kits.length)+close), 'kitsGrid', cards.join('') || productsUI.emptyResults(options.t));
+  }
+  if (kind==='product') {
+    const options=viewOptions(language);
+    const category=shop.categories.find(item=>String(item.id)===String(shop.product.categoryId));
+    const preview=productsUI.productView(shop.product,{...options,category:category?options.field(category,'name'):'',config:shop.config,related:shop.related});
+    return fillContainer(html,'productPageContent','<div data-storefront-product>'+preview+'</div>');
   }
   if (kind === 'events') return fillContainer(html, 'partyEventsGrid', catalog(events, language).map(event => eventCard(event, language)).join(''));
   if (kind === 'contact') {
@@ -225,16 +245,17 @@ function pageBody(html, kind, entity, meta, language, products, events) {
   return fillContainer(html, id, detailPreview(kind, entity, meta, language));
 }
 
-function pageHtml(config, kind, rawEntity, urlPath, language, products, events) {
+function pageHtml(config, kind, rawEntity, urlPath, language, products, events, shop, query) {
   const pages = Object.fromEntries(Object.keys(LOCALES).map(locale => [locale, pageMeta(config, kind, rawEntity, urlPath, locale)]));
   const meta = pages[language];
   const entity = catalog(rawEntity, language);
   const schema = schemaFor(config, kind, entity, rawEntity, meta, language);
   const landing = { kind, id:entity?.id, path:urlPath, pages };
+  if (shop) landing.shop=shop;
   if (kind === 'event' && lifecycle.eventIsFinished(entity)) landing.pastEvent = rawEntity;
   let html = I18n.pageHTML(fs.readFileSync(INDEX_PATH, 'utf8'), language);
-  html = pageBody(html, kind, entity, meta, language, products, events);
-  const languageLinks = Object.keys(LOCALES).map(locale => '<a href="' + escapeHtml(localizedPath(urlPath, locale)) + '" lang="' + locale +
+  html = pageBody(html, kind, entity, meta, language, products, events, shop, query);
+  const languageLinks = Object.keys(LOCALES).map(locale => '<a href="' + escapeHtml(localizedPath(urlPath, locale) + (query?.size && shop ? '?' + query : '')) + '" lang="' + locale +
     '" hreflang="' + LOCALES[locale] + '" data-language="' + locale + '"' + (locale === language ? ' aria-current="page"' : '') +
     ' onclick="return switchStorefrontLanguage(event,this)">' + locale.toUpperCase() + '</a>');
   html = fillContainer(html, 'languageControl', '<div class="language-switch" role="group" aria-label="Language / Langue">' + languageLinks.join('') + '</div>');
@@ -310,11 +331,17 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
 
     return withLocale(language, () => {
       const products = ['home','catalog','collection','product'].includes(kind) ? getPublicKits(db) : [];
-      if (kind === 'product') entity = products.find(kit => kit.id === entity.id);
+      if (kind === 'product') entity = withProductTutorials(products.find(kit => kit.id === entity.id),getTutorialIndex());
       if (kind === 'event') entity = publicEventView(entity, config);
       const events = kind === 'events' ? getPublicEvents(db) : [];
+      let shop;
+      if (['catalog','collection','product'].includes(kind)) {
+        const categories=db.categories || [];
+        const config=normalizeCommerceConfig(db.commerceConfig);
+        shop=kind==='product' ? {product:entity,related:productsUI.relatedKits(entity,products),categories,config} : {kits:products,categories,config};
+      }
       if (kind === 'tutorial' || kind === 'tutorials') res.set('Cache-Control', 'no-cache');
-      res.set('Content-Language', LOCALES[language]).type('html').send(pageHtml(config, kind, entity, urlPath, language, products, events));
+      res.set('Content-Language', LOCALES[language]).type('html').send(pageHtml(config, kind, entity, urlPath, language, products, events, shop, query));
     });
   }
 
@@ -340,4 +367,4 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
   });
 }
 
-module.exports = { installStorefrontPages, eventPlace };
+module.exports = { installStorefrontPages, eventPlace, withProductTutorials };

@@ -124,10 +124,11 @@ if(typeof window!=='undefined'){
       if(featured)featured.checked=!!kit.featured;
 
       setAdminProductRows('images',productImageList(kit));
-      setAdminProductRows('includes',Array.isArray(kit.includes)?kit.includes:[]);
+      setAdminProductRows('includes',ArtyProducts.inclusions(kit));
       setAdminProductRows('sizes',Array.isArray(kit.sizeOptions)?kit.sizeOptions.map(option=>({...option})):[]);
       setAdminProductRows('addons',Array.isArray(kit.addOns)?kit.addOns.map(option=>({...option})):[]);
 
+      setAdminProductContent(kit);
       const formTitle=document.getElementById('kitFormTitle');
       const cancel=document.getElementById('cancelKit');
       if(formTitle)formTitle.textContent=I18n.t('Ajouter un produit');

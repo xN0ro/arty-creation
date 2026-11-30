@@ -191,7 +191,8 @@ async function setArtyLanguage(language) {
       url.searchParams.set('lang', language);
     }
     history.replaceState(history.state, '', url);
-    await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles(),loadBundleDealRules(),loadLanguageAnnouncement()]);
+    const shopping=/^#\/(?:paintings(?:\?|$)|product\/)/.test(artyRoute());
+    if(!shopping)await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles(),loadBundleDealRules(),loadLanguageAnnouncement()]);
     localizeCart();
     const hash=artyRoute();
     if(hash==='#/checkout'&&stripeElements){translatePaymentCopy(document.getElementById('checkoutPageContent'),previous);stripeElements.update({locale:language});}
@@ -201,7 +202,7 @@ async function setArtyLanguage(language) {
       if(hash.startsWith('#/paintings')){catalogFilters=filterState;syncCatalogInputs();renderKitsGrid();}
       if(hash==='#/admin'){
         for(const [id,value] of editIds)if(value){({editKitId:editKit,editEvId:editEv,editCatId:editCat,editDiscountId:editDiscount,editBundleDealId:editBundleDeal,eventOptionEditId:editAdminEventOption}[id])?.(value);}
-        if(productDraft){setAdminProductRows('images',productDraft.images);setAdminProductRows('includes',productDraft.includes);setAdminProductRows('sizes',productDraft.sizeOptions);setAdminProductRows('addons',productDraft.addOns);}
+        if(productDraft){setAdminProductRows('images',productDraft.images);setAdminProductRows('includes',productDraft.includedItems);setAdminProductRows('sizes',productDraft.sizeOptions);setAdminProductRows('addons',productDraft.addOns);}
       }
     }
     updateAuthUI();updateCartUI();renderSiteAnnouncement();
@@ -209,6 +210,7 @@ async function setArtyLanguage(language) {
     restoreLanguageForms(forms);
     if(hash==='#/admin')refreshCategoryImagePreview();
     if(hash.startsWith('#/product/'))updateProductPrice(hash.split('/')[2]);
+    if(hash==='#/admin')renderAdminSizeDefault();
     if(activeModal&&activeModal!=='authModal')translatePaymentCopy(document.getElementById(activeModal),previous);
     expanded.forEach(id=>{const el=document.getElementById(id);if(el)el.open=true;});
     initGoogleSignIn();
@@ -227,12 +229,12 @@ function localizeCart() {
     const event=allEvents.find(event=>String(event.id)===String(item.customData?.eventId||item.eventId));
     const bundle=allBundles.find(bundle=>`bundle-${bundle.id}`===String(item.id));
     if(kit){
-      item.name=kit.name;
+      item.name=I18n.field(kit,'name');
       if(item.customData?.kind==='configured-kit'){
         const size=kit.sizeOptions?.find(option=>String(option.id)===String(item.customData.sizeId));
         const addOns=(kit.addOns||[]).filter(option=>(item.customData.addOnIds||[]).map(String).includes(String(option.id)));
-        item.customData.sizeLabel=size?.label||'';
-        item.customData.addOnLabels=addOns.map(option=>option.label);
+        item.customData.sizeLabel=I18n.field(size,'label')||'';
+        item.customData.addOnLabels=addOns.map(option=>I18n.field(option,'label'));
         item.customData.selectionLabel=[size?.label,...addOns.map(option=>option.label)].filter(Boolean).join(' · ');
       }
     }

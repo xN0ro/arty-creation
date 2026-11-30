@@ -19,10 +19,14 @@ async function create(width=390,{script=true,language='fr'}={}){
  w.innerWidth=width;w.innerHeight=844;w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=function(){};
  const queries=[];w.matchMedia=query=>{const match=()=>{const max=query.match(/max-width:\s*(\d+)/),min=query.match(/min-width:\s*(\d+)/);return (!max||w.innerWidth<=+max[1])&&(!min||w.innerWidth>=+min[1])};const q={media:query,get matches(){return match()},listeners:[],addEventListener(type,fn){this.listeners.push(fn)},removeEventListener(){}};queries.push(q);return q};
  w.ResizeObserver=class{observe(){}disconnect(){}};
+ const dialogPrototype=w.HTMLDialogElement.prototype;
+ Object.defineProperty(w.HTMLImageElement.prototype,'naturalWidth',{get:()=>400});
+ dialogPrototype.showModal=function(){this.setAttribute('open','')};
+ dialogPrototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new w.Event('close'))};
  function visible(el){return !el.hidden&&!el.closest('[hidden]')&&![el,...parents(el)].some(n=>n.style?.display==='none'||(n.classList?.contains('page')&&!n.classList.contains('active')))}
  function parents(el){const a=[];while(el.parentElement){el=el.parentElement;a.push(el)}return a}
  w.HTMLElement.prototype.getClientRects=function(){return visible(this)?[{top:1000,bottom:1050,left:0,right:300,width:300,height:50}]:[]};
- w.HTMLElement.prototype.getBoundingClientRect=function(){const nav=this.id==='navbar',announce=this.id==='siteAnnouncement';return {top:nav?0:announce?64:1000,bottom:nav?64:announce?104:1050,left:0,right:w.innerWidth,width:w.innerWidth,height:nav?64:announce?40:50}};
+ w.HTMLElement.prototype.getBoundingClientRect=function(){const nav=this.id==='navbar',announce=this.id==='siteAnnouncement',purchase=this.classList.contains('product-add-button');return {top:nav?0:announce?64:purchase?-50:1000,bottom:nav?64:announce?104:purchase?-5:1050,left:0,right:w.innerWidth,width:w.innerWidth,height:nav?64:announce?40:50}};
  w.localStorage.setItem('arty_language',language);w.sessionStorage.setItem('arty_home_random_favorite_ids_v1',JSON.stringify([1,2,3,4,5]));
  w.fetch=async(url,options={})=>{const u=new URL(url,w.location.href),route=u.pathname;let value;
   if(route==='/api/config')value={stripeConfigured:true,ticketPaymentsConfigured:true,stripePublishableKey:'pk_test_fixture',stripeMode:'test',announcement:{enabled:true,message:'Livraison gratuite dès 75 $'}};
@@ -35,7 +39,7 @@ async function create(width=390,{script=true,language='fr'}={}){
   else value=[];
   return new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
  };
- const files=['i18n-en.js','i18n-core.js','i18n-client.js','mobile-gestures.js','mobile.js','app.js','event-options.js','commerce-client.js'];if(script)files.push('mobile-commerce.js');
+ const files=['i18n-en.js','i18n-core.js','i18n-client.js','product-storefront.js','mobile-gestures.js','mobile.js','app.js','event-options.js','commerce-client.js'];if(script)files.push('mobile-commerce.js');
  for(const f of files)vm.runInContext(fs.readFileSync(repo+'/public/'+f,'utf8'),ctx,{filename:f});
  await sleep(120);
  return {w,d,errors,dom,run:code=>vm.runInContext(code,ctx),getRaf:()=>raf,async resize(value){w.innerWidth=value;queries.forEach(q=>q.listeners.forEach(fn=>fn({matches:q.matches})));w.dispatchEvent(new w.Event('resize'));await sleep(90)},async route(hash){w.location.hash=hash;await sleep(100)}};
@@ -48,6 +52,10 @@ async function create(width=390,{script=true,language='fr'}={}){
  const search=d.querySelector('#kitSearchInput');search.value='Tournesol';search.dispatchEvent(new w.Event('input',{bubbles:true}));await sleep(80);assert(d.querySelectorAll('#kitsGrid .kit-card').length>0);assert(d.querySelectorAll('#kitsGrid .kit-card').length<kits.length);ok('Visible search uses the existing catalog filter');
  w.resetCatalogFilters();await sleep(80);assert.equal(search.value,'');assert.equal(d.querySelectorAll('#kitSearchInput').length,1);ok('Reset keeps the single search input in sync');
  await a.route('#/product/1');let dock=d.querySelector('.arty-mobile-product-dock');assert(dock);assert.equal(dock.querySelector('strong').textContent,d.querySelector('#productConfiguredPrice').textContent);
+ const lightboxButton=d.querySelector('.product-image-zoom');lightboxButton.focus();lightboxButton.click();
+ const lightbox=d.getElementById('productImageLightbox'),dismiss=lightbox.querySelector('.product-lightbox-close');assert(lightbox.open);assert.equal(d.activeElement,dismiss);
+ for(const shiftKey of [false,true]){const key=new w.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true,shiftKey});dismiss.dispatchEvent(key);assert(key.defaultPrevented);assert.equal(d.activeElement,dismiss)}
+ lightbox.dispatchEvent(new w.Event('cancel',{cancelable:true}));assert(!lightbox.open);assert.equal(d.activeElement,lightboxButton);ok('Gallery lightbox moves and traps focus and returns it when dismissed');
  const addon=d.querySelector('.product-addon-input');assert(addon);addon.checked=true;addon.dispatchEvent(new w.Event('change',{bubbles:true}));await sleep(90);assert.equal(dock.querySelector('strong').textContent,d.querySelector('#productConfiguredPrice').textContent);ok('Product dock follows the actual size and add-on price');
  w.toggleMobile();await sleep(80);assert(dock.hidden);w.closeMobileNavigation();await sleep(80);assert(!dock.hidden);ok('Product action hides behind the menu');
  w.addToCart(1);w.openCart();await sleep(100);assert(dock.hidden);assert.equal(d.querySelector('#cartSidebar').inert,false);assert.equal(d.querySelector('#cartSidebar').getAttribute('aria-modal'),'true');
@@ -62,8 +70,8 @@ async function create(width=390,{script=true,language='fr'}={}){
  stripe.disabled=true;stripe.textContent='Paiement en cours…';await sleep(80);assert.equal(pay.disabled,true);assert.equal(pay.textContent,'Paiement en cours…');ok('Payment dock follows the Stripe panel, busy label and disabled state');
  stripe.disabled=false;d.querySelector('#stripePaymentPanel').style.display='none';d.querySelector('#placeOrderBtn').disabled=true;d.querySelector('#placeOrderBtn').textContent='Préparation du paiement…';await sleep(80);assert.equal(pay.textContent,'Préparation du paiement…');assert(pay.disabled);ok('Preparing payment cannot be submitted twice');
  let before=a.getRaf();await sleep(220);assert(a.getRaf()-before<=1,`idle RAF ${a.getRaf()-before}`);ok('Mobile script settles when idle instead of looping each frame');
- await a.resize(1440);assert.equal(d.querySelectorAll('[data-mobile-commerce]').length,0);assert(d.querySelector('#kitSearchInput').closest('#catalogSidebar'));assert(d.querySelector('.checkout-summary-card').parentElement.classList.contains('checkout-layout'));
- assert.deepEqual([...d.querySelector('#page-home').children].slice(0,4).map(e=>e.classList[0]),['hero','why-section','popular-section','categories-section']);ok('Resizing to desktop restores original sections, search, summary and controls');
+ await a.resize(1440);assert.equal(d.querySelectorAll('[data-mobile-commerce]').length,0);assert(d.querySelector('#kitSearchInput').closest('.catalog-toolbar'));assert(d.querySelector('.checkout-summary-card').parentElement.classList.contains('checkout-layout'));
+ assert.deepEqual([...d.querySelector('#page-home').children].slice(0,4).map(e=>e.classList[0]),['hero','why-section','popular-section','categories-section']);ok('Resizing to desktop restores original sections, summary and controls');
  await a.resize(390);assert(d.querySelector('.arty-mobile-order-summary'));assert(d.querySelector('#kitSearchInput').closest('.catalog-toolbar'));ok('Returning to mobile rebuilds enhancements once');
  await a.route('#/paintings');assert.equal(d.querySelectorAll('.arty-mobile-checkout-dock').length,0);ok('Docks clean up when leaving checkout');
  assert.equal(a.errors.length,0,a.errors.join('\n'));
@@ -71,12 +79,12 @@ async function create(width=390,{script=true,language='fr'}={}){
  const normalize=el=>el.outerHTML.replace(/\sdata-mobile[^\s=>]*(?:="[^"]*")?/g,'');
  for(const selector of ['#navbar','#page-home','#page-paintings','#cartSidebar'])assert.equal(normalize(desktop.d.querySelector(selector)),normalize(untouched.d.querySelector(selector)),selector);
  ok('Fresh desktop DOM matches the baseline without mobile additions');
- const en=await create(390,{language:'en'});assert.equal(en.d.querySelector('.arty-mobile-events-link').textContent,'Explore our events →');await en.route('#/product/1');assert.equal(en.d.querySelector('.arty-mobile-product-dock button').textContent,'Buy now');ok('New mobile controls render in English and French');assert.equal(en.errors.length,0,en.errors.join('\n'));
+ const en=await create(390,{language:'en'});assert.equal(en.d.querySelector('.arty-mobile-events-link').textContent,'Explore our events →');await en.route('#/product/1');assert.equal(en.d.querySelector('.arty-mobile-product-dock button').textContent,'Add to cart');ok('New mobile controls render in English and French');assert.equal(en.errors.length,0,en.errors.join('\n'));
 
  const edge=await create(320);await edge.route('#/product/1');edge.run("allKits.find(k=>k.id===1).inStock=false;renderProductPage(1)");await sleep(80);assert(edge.d.querySelector('.arty-mobile-product-dock button').disabled);ok('Sold-out product cannot be purchased from the mobile dock');
  edge.run("cart=[{id:'ticket-test',type:'event-ticket',name:'Test event',price:55,qty:2,image:'',customData:{eventDate:'2027-01-01'}}]");await edge.route('#/checkout');await sleep(250);assert(!edge.d.querySelector('#coAddress'));edge.d.querySelector('.arty-mobile-checkout-dock button').click();await sleep(40);assert.equal(edge.d.querySelectorAll('.arty-mobile-field-error').length,3);ok('Ticket-only checkout does not require a shipping address');
  edge.run('cart=[];renderCheckoutPage()');await sleep(100);assert(!edge.d.querySelector('.arty-mobile-checkout-dock'));assert(!edge.d.querySelector('.arty-mobile-order-summary'));ok('Empty checkout removes purchase controls and summary');
- await edge.route('#/paintings');for(const width of [320,360,390,430,768,820,821,1080,1440]){await edge.resize(width);assert.equal(!!edge.d.querySelector('.arty-mobile-search'),width<=820);assert.equal(edge.d.querySelectorAll('#kitSearchInput').length,1);assert.equal(edge.d.querySelectorAll('#navDrawer').length,1)}ok('Mobile additions follow the 820px boundary across nine viewport widths');
+ await edge.route('#/paintings');for(const width of [320,360,390,430,768,820,821,1080,1440]){await edge.resize(width);assert(edge.d.querySelector('#kitSearchInput').closest('.catalog-toolbar'));assert.equal(edge.d.querySelectorAll('#kitSearchInput').length,1);assert.equal(edge.d.querySelectorAll('#navDrawer').length,1)}ok('A single search input stays in the toolbar across nine viewport widths');
  assert.equal(edge.errors.length,0,edge.errors.join('\n'));
  console.log(JSON.stringify({passed:results.length,checks:results},null,2));process.exit(0);
 })().catch(e=>{console.error(e);process.exit(1)});
