@@ -7,7 +7,7 @@ const path = require('path');
 const https = require('https');
 const compression = require('compression');
 const { createRateLimiter, createSecurityHeaders, createRequestSizeGuard, createUploadBandwidthGuard } = require('./traffic-protection');
-const { optimizeImageBuffer, createOptimizedUploadMiddleware } = require('./image-optimizer');
+const { optimizeImageBuffer, createOptimizedUploadMiddleware, responsiveArtworkPath } = require('./image-optimizer');
 const { I18n, middleware: localeMiddleware, catalog: localizeCatalog, orderView: localizeOrder, translations: normalizeTranslations, withLocale } = require('./localization');
 const commerceCore = require('./commerce-core');
 const crmCore = require('./crm-core');
@@ -187,6 +187,7 @@ const PRODUCT_UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 // the Render bandwidth bill.
 app.use('/uploads', createUploadBandwidthGuard({
   directory: PRODUCT_UPLOADS_DIR,
+  responsivePath: responsiveArtworkPath,
   requestWindowMs: 60 * 1000,
   maxRequests: Math.max(60, parseInt(process.env.ARTY_UPLOAD_REQUESTS_PER_MINUTE || '180', 10) || 180),
   byteWindowMs: 60 * 60 * 1000,
@@ -198,7 +199,7 @@ app.use('/uploads', createUploadBandwidthGuard({
 // Existing JPG/PNG/AVIF uploads are lazily converted once to a smaller WebP
 // derivative. Their public URL does not change, so existing products/events
 // benefit without a database migration.
-app.use('/uploads', createOptimizedUploadMiddleware({ directory: PRODUCT_UPLOADS_DIR }));
+app.use('/uploads', createOptimizedUploadMiddleware({ directory: PRODUCT_UPLOADS_DIR, responsiveArtwork:true }));
 
 // Upload filenames are content-versioned with a random suffix, so a one-year
 // immutable cache is safe and prevents repeat egress for returning visitors/CDNs.

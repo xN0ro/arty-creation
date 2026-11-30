@@ -25,6 +25,18 @@ const view = (kit,language,more = {}) => withLocale(language,()=>products.produc
   currency:value=>Number(value).toFixed(2)+' CAD',link:value=>value,...more
 }));
 
+test('the catalog and gallery offer appropriately sized uploads while retaining the source artwork', () => {
+  const image = '/uploads/painting.png';
+  const kit = { ...legacy, images: [image] };
+  const card = products.card(kit, {field:(record,key)=>record[key], href:'/products/painting-42', t:text=>text,
+    currency:amount=>amount, priority:true, lead:true});
+  assert.match(card, /src="\/uploads\/painting\.png" srcset="\/uploads\/painting\.png\?art=240 240w,/);
+  assert.match(card, /loading="eager" fetchpriority="high"/);
+  assert.match(view(kit,'en'), /\/uploads\/painting\.png\?art=960 960w/);
+  assert.equal(products.artworkSourceSet('/uploads/painting.png.art-240.webp'), '');
+  assert.equal(products.artworkSourceSet('https://example.test/painting.png'), '');
+});
+
 test('a name, price or image edit preserves all nine English entries and the one French entry',async () => {
   h.seed({kits:[legacy]});
   const edited = await update({name:'Ruelle au soleil',price:21,images:['/new-image.png'],translations:{en:{name:'Sunny Alley'}}});

@@ -117,7 +117,7 @@
   position: relative;
   aspect-ratio: 4/5;
   block-size: auto;
-  background: #eee7da;
+  background: #f4ece0;
   padding: clamp(6px, .9vw, 15px);
 }
 .shop-page .catalog-kit-card .kit-card-img img {
@@ -169,7 +169,7 @@
   border: 1px solid var(--shop-border);
   border-radius: 18px;
   box-shadow: none;
-  background: #efe7da;
+  background: #f4ece0;
 }
 .shop-product .product-main-media::after { content: none; }
 .shop-product .product-main-media .product-main-img {
