@@ -213,7 +213,7 @@ function pageBody(html, kind, entity, meta, language, products, events, shop, qu
     const filters=productsUI.readFilters(query,kind==='collection'?entity.id:'all');
     const kits=productsUI.filterKits(products,filters,language,options.field);
     const categories=new Map(shop.categories.map(category=>[String(category.id),options.field(category,'name')]));
-    const cards=kits.map((kit,index)=>productsUI.card(kit,{...options,href:options.link(kit.publicPath),category:categories.get(String(kit.categoryId)),priority:index<5}));
+    const cards=kits.map((kit,index)=>productsUI.card(kit,{...options,href:options.link(kit.publicPath),category:categories.get(String(kit.categoryId)),priority:index<5,lead:index===0}));
     html=html.replace('class="kits-grid" id="kitsGrid"','class="kits-grid" data-initial-language="'+language+'" id="kitsGrid"');
     html=fillContainer(html,'categoryFilterList',productsUI.categoryFilters(products,shop.categories,filters,options.field,options.t));
     for (const [id,value] of Object.entries({kitSearchInput:filters.search,priceMinInput:filters.priceMin,priceMaxInput:filters.priceMax})) {

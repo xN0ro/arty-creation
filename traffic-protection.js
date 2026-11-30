@@ -101,6 +101,7 @@ function safeFlatFilename(reqPath) {
 
 function createUploadBandwidthGuard({
   directory,
+  responsivePath,
   requestWindowMs = 60_000,
   maxRequests = 180,
   byteWindowMs = 60 * 60 * 1000,
@@ -131,8 +132,9 @@ function createUploadBandwidthGuard({
         if (accepted.includes('image/webp') || accepted === '*/*') {
           const ext = path.extname(file);
           const optimizedName = file.slice(0, Math.max(0, file.length - ext.length)) + '.optimized.webp';
+          const optimizedPath = responsivePath?.(req, fullPath) || path.join(directory, optimizedName);
           try {
-            const optimized = fs.statSync(path.join(directory, optimizedName));
+            const optimized = fs.statSync(optimizedPath);
             if (optimized.isFile() && optimized.size < stat.size) stat = optimized;
           } catch {}
         }

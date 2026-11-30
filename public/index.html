@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="contact-center.css?v=20260921-contact-1">
   <link rel="stylesheet" href="learning-centre.css?v=20261128-bunny">
   <link rel="stylesheet" href="mobile-commerce.css?v=20261130-catalog" media="screen and (max-width:820px)">
-  <link rel="stylesheet" href="product-storefront.css?v=20261130-catalog">
+  <link rel="stylesheet" href="product-storefront.css?v=20261130-catalog-input">
   <link rel="icon" href="logoarty.png">
   <link rel="stylesheet" href="/post-event-admin.css?v=2">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -235,7 +235,7 @@
         </aside>
         <section class="catalog-results" id="catalogResultsTop" aria-label="Résultats du catalogue">
           <div class="catalog-toolbar">
-            <div class="catalog-search-wrap"><label for="kitSearchInput">Rechercher un kit</label><input class="catalog-search" type="search" id="kitSearchInput" maxlength="160" placeholder="Nom, thème, occasion..." oninput="updateCatalogFromInput('search',this)"></div>
+            <form class="catalog-search-wrap" role="search" method="get" autocomplete="off" onsubmit="event.preventDefault()"><label for="kitSearchInput">Rechercher un kit</label><input class="catalog-search" type="search" id="kitSearchInput" name="q" autocomplete="off" spellcheck="false" autocapitalize="none" enterkeyhint="search" maxlength="160" placeholder="Nom, thème, occasion..." oninput="updateCatalogFromInput('search',this)"></form>
             <div class="catalog-toolbar-actions">
               <button type="button" class="catalog-filter-toggle" aria-controls="catalogSidebar" aria-expanded="false" onclick="toggleCatalogFilters()">Filtres</button>
               <label for="kitSortSelect">Trier par<select id="kitSortSelect" onchange="updateCatalogFromInput('sort',this)">
@@ -522,44 +522,44 @@
 </footer>
 
 <!-- ALL MODALS -->
-<div class="modal-overlay" id="authModal">
+<div class="modal-overlay" id="authModal" inert>
   <div class="modal">
     <button class="modal-close" onclick="closeModal('auth')">&times;</button>
     <h2 id="authModalTitle">Bienvenue</h2><p class="modal-subtitle" id="authModalSub">Connectez-vous.</p>
     <div id="loginGoogleSlot"><div id="authGoogleOptions"><div id="googleBtnWrap" class="google-btn-wrap"></div><div class="divider">ou</div></div></div>
     <div class="modal-tabs"><button class="modal-tab active" id="tabLogin" onclick="switchAuthTab('login')">Connexion</button><button class="modal-tab" id="tabRegister" onclick="switchAuthTab('register')">Inscription</button></div>
-    <div id="loginForm">
-      <div class="form-group"><label>Courriel</label><input type="email" id="loginEmail" placeholder="vous@exemple.com" autocomplete="email"></div>
-      <div class="form-group"><label>Mot de passe</label><div class="password-field"><input type="password" id="loginPassword" placeholder="Mot de passe" autocomplete="current-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('loginPassword',this)">Voir</button></div></div>
+    <form id="loginForm" method="post" onsubmit="event.preventDefault();doLogin()">
+      <div class="form-group"><label for="loginEmail">Courriel</label><input type="email" id="loginEmail" name="email" placeholder="vous@exemple.com" autocomplete="username"></div>
+      <div class="form-group"><label for="loginPassword">Mot de passe</label><div class="password-field"><input type="password" id="loginPassword" name="password" placeholder="Mot de passe" autocomplete="current-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('loginPassword',this)">Voir</button></div></div>
       <button type="button" class="auth-forgot-link" onclick="switchAuthTab('forgot')">Mot de passe oublié?</button>
-      <button class="btn btn-orange auth-submit-button" onclick="doLogin()">Se connecter →</button>
-    </div>
-    <div id="registerForm" style="display:none">
-      <div class="form-group"><label>Nom complet</label><input type="text" id="regName" placeholder="Votre nom" autocomplete="name"></div>
-      <div class="form-group"><label>Courriel</label><input type="email" id="regEmail" placeholder="vous@exemple.com" autocomplete="email"></div>
+      <button class="btn btn-orange auth-submit-button" type="submit">Se connecter →</button>
+    </form>
+    <form id="registerForm" method="post" onsubmit="event.preventDefault();doRegister()" style="display:none">
+      <div class="form-group"><label for="regName">Nom complet</label><input type="text" id="regName" name="name" placeholder="Votre nom" autocomplete="name"></div>
+      <div class="form-group"><label for="regEmail">Courriel</label><input type="email" id="regEmail" name="email" placeholder="vous@exemple.com" autocomplete="username"></div>
       <div class="form-row auth-form-row">
-        <div class="form-group"><label>Mot de passe</label><div class="password-field"><input type="password" id="regPassword" placeholder="6+ caractères" autocomplete="new-password" oninput="updatePasswordMatchUI()"><button type="button" class="pw-toggle" onclick="togglePasswordField('regPassword',this)">Voir</button></div></div>
-        <div class="form-group"><label>Confirmer</label><div class="password-field"><input type="password" id="regPasswordConfirm" placeholder="Répéter le mot de passe" autocomplete="new-password" oninput="updatePasswordMatchUI()"><button type="button" class="pw-toggle" onclick="togglePasswordField('regPasswordConfirm',this)">Voir</button></div></div>
+        <div class="form-group"><label for="regPassword">Mot de passe</label><div class="password-field"><input type="password" id="regPassword" name="password" placeholder="6+ caractères" autocomplete="new-password" oninput="updatePasswordMatchUI()"><button type="button" class="pw-toggle" onclick="togglePasswordField('regPassword',this)">Voir</button></div></div>
+        <div class="form-group"><label for="regPasswordConfirm">Confirmer</label><div class="password-field"><input type="password" id="regPasswordConfirm" name="password-confirmation" placeholder="Répéter le mot de passe" autocomplete="new-password" oninput="updatePasswordMatchUI()"><button type="button" class="pw-toggle" onclick="togglePasswordField('regPasswordConfirm',this)">Voir</button></div></div>
       </div>
       <div class="password-feedback" id="passwordFeedback">Utilisez au moins 6 caractères. Les deux mots de passe doivent être identiques.</div>
       <div id="registerMarketingSlot"></div>
       <div id="registerGoogleSlot"></div>
-      <button class="btn btn-orange auth-submit-button" onclick="doRegister()">Créer un compte →</button>
-    </div>
-    <div id="forgotPasswordForm" style="display:none">
+      <button class="btn btn-orange auth-submit-button" type="submit">Créer un compte →</button>
+    </form>
+    <form id="forgotPasswordForm" method="post" onsubmit="event.preventDefault();requestPasswordReset()" style="display:none">
       <div class="auth-message-box">Entrez le courriel associé à votre compte. Nous vous enverrons un lien sécurisé valide pendant 30 minutes.</div>
-      <div class="form-group"><label>Courriel</label><input type="email" id="forgotEmail" placeholder="vous@exemple.com" autocomplete="email"></div>
-      <button class="btn btn-orange auth-submit-button" id="forgotPasswordButton" onclick="requestPasswordReset()">Envoyer le lien</button>
+      <div class="form-group"><label for="forgotEmail">Courriel</label><input type="email" id="forgotEmail" name="email" placeholder="vous@exemple.com" autocomplete="email"></div>
+      <button class="btn btn-orange auth-submit-button" id="forgotPasswordButton" type="submit">Envoyer le lien</button>
       <button type="button" class="auth-back-link" onclick="switchAuthTab('login')">Retour à la connexion</button>
-    </div>
-    <div id="resetPasswordForm" style="display:none">
+    </form>
+    <form id="resetPasswordForm" method="post" onsubmit="event.preventDefault();submitPasswordReset()" style="display:none">
       <input type="hidden" id="resetPasswordToken">
       <div class="auth-message-box">Choisissez un nouveau mot de passe pour votre compte.</div>
-      <div class="form-group"><label>Nouveau mot de passe</label><div class="password-field"><input type="password" id="resetPassword" placeholder="6+ caractères" autocomplete="new-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('resetPassword',this)">Voir</button></div></div>
-      <div class="form-group"><label>Confirmer le mot de passe</label><div class="password-field"><input type="password" id="resetPasswordConfirm" placeholder="Répéter le mot de passe" autocomplete="new-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('resetPasswordConfirm',this)">Voir</button></div></div>
-      <button class="btn btn-orange auth-submit-button" id="resetPasswordButton" onclick="submitPasswordReset()">Modifier le mot de passe</button>
+      <div class="form-group"><label for="resetPassword">Nouveau mot de passe</label><div class="password-field"><input type="password" id="resetPassword" name="password" placeholder="6+ caractères" autocomplete="new-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('resetPassword',this)">Voir</button></div></div>
+      <div class="form-group"><label for="resetPasswordConfirm">Confirmer le mot de passe</label><div class="password-field"><input type="password" id="resetPasswordConfirm" name="password-confirmation" placeholder="Répéter le mot de passe" autocomplete="new-password"><button type="button" class="pw-toggle" onclick="togglePasswordField('resetPasswordConfirm',this)">Voir</button></div></div>
+      <button class="btn btn-orange auth-submit-button" id="resetPasswordButton" type="submit">Modifier le mot de passe</button>
       <button type="button" class="auth-back-link" onclick="switchAuthTab('login')">Retour à la connexion</button>
-    </div>
+    </form>
   </div>
 </div>
 <div class="modal-overlay" id="bookingModal"><div class="modal booking-quantity-modal"><button class="modal-close" onclick="closeModal('booking')">&times;</button><h2>Ajouter au panier</h2><p class="modal-subtitle" id="bookingEventTitle"></p><div class="booking-summary-box" id="bookingSummaryText"></div><div class="form-group"><label>Nombre de personnes</label><select id="bookingGuests" onchange="updateBookingTotal()"><option value="1">1 personne</option></select></div><div class="booking-ticket-price"><div><span>Prix par personne</span><strong>$<span id="bookingPrice"></span></strong></div><div><span>Total</span><strong>$<span id="bookingTotal"></span></strong></div></div><p class="booking-ticket-email-note">Vos coordonnées seront demandées une seule fois au paiement. Le billet indiquera clairement le nombre de personnes admises.</p><button class="btn btn-orange" id="bookingSubmitButton" onclick="confirmBooking()">Ajouter au panier</button></div></div>
@@ -571,8 +571,8 @@
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
 <script src="mobile-gestures.js?v=20261130-catalog"></script>
 <script src="mobile.js?v=20261130-catalog"></script>
-<script src="product-storefront.js?v=20261130-catalog"></script>
-<script src="app.js?v=20261130-catalog"></script>
+<script src="product-storefront.js?v=20261130-catalog-input"></script>
+<script src="app.js?v=20261130-catalog-input"></script>
 <script src="learning-centre.js?v=20261128-bunny"></script>
 <script src="bunny-tus.js?v=20261128-bunny"></script>
 <script src="tutorial-bunny-admin.js?v=20261128-bunny-playback"></script>

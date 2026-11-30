@@ -164,6 +164,11 @@ test('the public storefront serves localized content, links, and accurate struct
   const { html:filteredCatalog } = await get('/en/products?q=sunflower&cat=1&stock=in&sort=price-desc');
   assert.match(filteredCatalog, /id="catalogResultText" role="status">1 kit<\/span>/);
   assert.match(filteredCatalog, /id="kitSearchInput" value="sunflower"/);
+  assert.match(filteredCatalog, /<form class="catalog-search-wrap" role="search" method="get" autocomplete="off"/);
+  assert.match(filteredCatalog, /id="kitSearchInput" value="sunflower" name="q" autocomplete="off"/);
+  assert.match(filteredCatalog, /id="authModal" inert/);
+  assert.match(filteredCatalog, /<form id="loginForm" method="post"/);
+  assert.match(filteredCatalog, /id="loginEmail" name="email"[^>]+autocomplete="username"/);
   assert.match(filteredCatalog, /data-category="1" aria-pressed="true"/);
   assert.match(filteredCatalog, /id="stockOnlyInput" checked/);
   assert.match(filteredCatalog, /<option value="price-desc" selected>/);

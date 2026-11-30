@@ -171,7 +171,22 @@
       .filter(src=>typeof src==='string' && src.trim() && !/^\s*(?:javascript|data):/i.test(src)))];
   }
 
-  function card(kit, {field,href,t,currency,category='',priority=false}) {
+  const cardSizes = '(max-width: 620px) 45vw, (max-width: 980px) 29vw, (max-width: 1220px) 23vw, (max-width: 1699px) 18vw, 270px';
+  const gallerySizes = '(max-width: 820px) min(92vw, 620px), (max-width: 1800px) 45vw, 840px';
+
+  function artworkSourceSet(source, gallery = false) {
+    if (!/^\/uploads\/[\w.-]+\.(?:jpe?g|png|webp|avif)$/i.test(source) || /\.(?:optimized|art-\d+)\.webp$/i.test(source)) return '';
+    const widths = gallery ? [400,640,960] : [240,400,640];
+    return widths.map(width=>source+'?art='+width+' '+width+'w').join(', ');
+  }
+
+  function artworkAttributes(source, gallery = false) {
+    const srcset=artworkSourceSet(source,gallery);
+    return 'src="'+escape(source)+'"'+(srcset?' srcset="'+escape(srcset)+'" sizes="'+(gallery?gallerySizes:cardSizes)+'"':'')+
+      ' onerror="if(this.srcset){this.removeAttribute(\'srcset\')}else{this.hidden=true}"';
+  }
+
+  function card(kit, {field,href,t,currency,category='',priority=false,lead=false}) {
     const name = field(kit,'name');
     const image = imageList(kit)[0];
     const start = startingVariant(kit);
@@ -181,7 +196,7 @@
     const status = kit.inStock===false ? t('Épuisé') : regular>price ? t('En promotion') : kit.featured ? t('Populaire') : '';
     const alt = field(kit,'imageAlt') || name;
     return '<a class="kit-card catalog-kit-card" href="'+escape(href)+'" data-catalog-product="'+escape(kit.id)+'">'+
-      '<div class="kit-card-img">'+(image?'<img src="'+escape(image)+'" alt="'+escape(alt)+'" width="400" height="500" loading="'+(priority?'eager':'lazy')+'" decoding="async" onerror="this.hidden=true">':'')+
+      '<div class="kit-card-img">'+(image?'<img '+artworkAttributes(image)+' alt="'+escape(alt)+'" width="400" height="500" '+(priority?'loading="eager"':'loading="lazy" decoding="async"')+(lead?' fetchpriority="high"':'')+'>':'')+
       '<span class="catalog-image-placeholder" aria-hidden="true">'+escape(t('Image à venir'))+'</span>'+
       '</div><div class="kit-card-body"><div class="catalog-card-meta">'+(category?'<p class="kit-card-category">'+escape(category)+'</p>':'')+
       (status?'<span class="catalog-card-badge'+(kit.inStock===false?' is-out':'')+'">'+escape(status)+'</span>':'')+'</div>'+
@@ -252,7 +267,7 @@
       '<button type="button" class="product-thumb'+(index===activeImage?' active':'')+'" data-image="'+escape(src)+'" data-alt="'+escape(altFor(index))+'" onclick="switchProductImage(this)" aria-label="'+escape(altFor(index))+'" aria-pressed="'+(index===activeImage)+'"><img src="'+escape(src)+'" alt="" loading="lazy" decoding="async" onerror="this.hidden=true"></button>'
     ).join('')+'</div>':'';
     const gallery='<section class="product-gallery product-gallery-pro"><div class="product-main-media">'+
-      (images.length?'<img src="'+escape(images[activeImage])+'" class="product-main-img" id="pMainImg" data-index="'+activeImage+'" alt="'+escape(altFor(activeImage))+'" width="800" height="1000" fetchpriority="high" decoding="async" onerror="this.hidden=true">':'')+
+      (images.length?'<img '+artworkAttributes(images[activeImage],true)+' class="product-main-img" id="pMainImg" data-index="'+activeImage+'" alt="'+escape(altFor(activeImage))+'" width="800" height="1000" fetchpriority="high">':'')+
       '<span class="catalog-image-placeholder">'+escape(t('Image à venir'))+'</span>'+'</div>'+((zoom || thumbnails)?'<div class="product-gallery-tools">'+thumbnails+galleryArrows+zoom+'</div>':'')+'</section>';
     const sizesHTML=sizes.length?'<fieldset class="product-option-group"><legend>'+escape(t('Choisissez votre format'))+'</legend><div class="product-size-grid">'+sizes.map(option=>
       '<label class="product-size-option"><input type="radio" name="productSize" value="'+escape(option.id)+'" '+(option.id===activeSize?.id?'checked':'')+' onchange="updateProductPrice('+id+')"><span><strong>'+escape(optionLabel(option,field))+'</strong><small>'+escape(currency(unitPrice(kit,option)))+'</small></span></label>'
@@ -315,5 +330,5 @@
   }
 
   return {reviewIncludes,inclusions,optionalEasel,kitType,options,variants,startingVariant,defaultVariant,unitPrice,startingPrice,
-    blankFilters,readFilters,filterQuery,categoriesOf,filterKits,categoryFilters,imageList,card,emptyResults,countLabel,shippingOffer,shippingProgress,formatShippingOffer,currencyValue,relatedKits,optionLabel,productView};
+    blankFilters,readFilters,filterQuery,categoriesOf,filterKits,categoryFilters,imageList,artworkSourceSet,card,emptyResults,countLabel,shippingOffer,shippingProgress,formatShippingOffer,currencyValue,relatedKits,optionLabel,productView};
 });

@@ -1038,12 +1038,19 @@ function renderPaymentCompletePage(){
 // ===== AUTH =====
 function openModal(t,tab){
   closeMobileNavigation();
-  document.getElementById(t+'Modal').classList.add('active');
+  const modal=document.getElementById(t+'Modal');
+  if(t==='auth')modal.inert=false;
+  modal.classList.add('active');
   document.body.style.overflow='hidden';
   if(t==='auth')switchAuthTab(['register','forgot','reset'].includes(tab)?tab:'login');
   if(t==='auth')setTimeout(()=>initGoogleSignIn(),120);
 }
-function closeModal(t){document.getElementById(t+'Modal').classList.remove('active');document.body.style.overflow='';if(t==='auth')clearMarketingOptIn('regMarketingOptIn')}
+function closeModal(t){
+  const modal=document.getElementById(t+'Modal');
+  modal.classList.remove('active');
+  document.body.style.overflow='';
+  if(t==='auth'){modal.inert=true;clearMarketingOptIn('regMarketingOptIn')}
+}
 function switchAuthTab(t){
   const active=['login','register','forgot','reset'].includes(t)?t:'login';
   document.getElementById('tabLogin')?.classList.toggle('active',active==='login');
@@ -1124,12 +1131,12 @@ function initializeGoogleClient(){
 function initGoogleSignIn(retry=0){
   const w=document.getElementById('googleBtnWrap');if(!w)return;
   if(!googleClientId||googleClientId==='YOUR_GOOGLE_CLIENT_ID_HERE'){
-    w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" onclick="showToast('Google non configuré. Ajoutez GOOGLE_CLIENT_ID dans Render ou googleClientId dans db.json','error')">${googleIcon()}Continuer avec Google</button><div class="google-help">Google sera actif dès que le Client ID est configuré.</div>`;
+    w.innerHTML=I18n.html`<button type="button" class="google-btn google-btn-disabled" onclick="showToast('Google non configuré. Ajoutez GOOGLE_CLIENT_ID dans Render ou googleClientId dans db.json','error')">${googleIcon()}Continuer avec Google</button><div class="google-help">Google sera actif dès que le Client ID est configuré.</div>`;
     return;
   }
   if(!window.google?.accounts?.id){
     w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" disabled>${googleIcon()}Chargement de Google...</button>`;
-    if(retry<24)setTimeout(()=>initGoogleSignIn(retry+1),250);else w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" onclick="showToast('Google ne s’est pas chargé. Vérifiez le domaine autorisé et le script Google.','error')">${googleIcon()}Google non disponible</button>`;
+    if(retry<24)setTimeout(()=>initGoogleSignIn(retry+1),250);else w.innerHTML=I18n.html`<button type="button" class="google-btn google-btn-disabled" onclick="showToast('Google ne s’est pas chargé. Vérifiez le domaine autorisé et le script Google.','error')">${googleIcon()}Google non disponible</button>`;
     return;
   }
   try{
@@ -1138,7 +1145,7 @@ function initGoogleSignIn(retry=0){
     google.accounts.id.renderButton(w,{theme:'outline',size:'large',width:380,text:'continue_with',shape:'pill',locale:I18n.language()});
   }catch(err){
     console.error('Google init error',err);
-    w.innerHTML=I18n.html`<button class="google-btn google-btn-disabled" onclick="showToast('Google non disponible pour ce domaine. Vérifiez Authorized JavaScript origins.','error')">${googleIcon()}Google non disponible</button>`;
+    w.innerHTML=I18n.html`<button type="button" class="google-btn google-btn-disabled" onclick="showToast('Google non disponible pour ce domaine. Vérifiez Authorized JavaScript origins.','error')">${googleIcon()}Google non disponible</button>`;
   }
 }
 function renderProfileGoogleLink(){
@@ -1491,7 +1498,7 @@ function renderKitsGrid(){
   }
   const filtered=getFilteredKits(),options=shopOptions();renderActiveFilters(filtered);
   const categories=new Map(allCategories.map(cat=>[String(cat.id),options.field(cat,'name')]));
-  const next=filtered.map((kit,index)=>ArtyProducts.card(kit,{...options,href:storefrontLink('product',kit),category:categories.get(String(kit.categoryId)),priority:index<5})).join('') || ArtyProducts.emptyResults(options.t);
+  const next=filtered.map((kit,index)=>ArtyProducts.card(kit,{...options,href:storefrontLink('product',kit),category:categories.get(String(kit.categoryId)),priority:index<5,lead:index===0})).join('') || ArtyProducts.emptyResults(options.t);
   // The server has already rendered these cards on a direct catalog visit.
   if(grid.dataset.initialLanguage!==I18n.language())grid.innerHTML=next;
   delete grid.dataset.initialLanguage;
@@ -1533,7 +1540,12 @@ function selectProductImage(index){
 function switchProductImage(button){
   const main=document.getElementById('pMainImg'),thumbs=Array.from(document.querySelectorAll('.product-thumb'));
   const index=Math.max(0,thumbs.indexOf(button));
-  if(main){main.hidden=false;main.src=button.dataset.image||main.src;main.alt=button.dataset.alt||main.alt;main.dataset.index=String(index)}
+  if(main){
+    const source=button.dataset.image||main.getAttribute('src');
+    const srcset=ArtyProducts.artworkSourceSet(source,true);
+    if(srcset)main.srcset=srcset;else main.removeAttribute('srcset');
+    main.src=source;main.hidden=false;main.alt=button.dataset.alt||main.alt;main.dataset.index=String(index);
+  }
   thumbs.forEach(thumb=>{const active=thumb===button;thumb.classList.toggle('active',active);thumb.setAttribute('aria-pressed',String(active))});
   const counter=document.getElementById('productPhotoCount');
   if(counter)counter.textContent=`${I18n.t('Photo')} ${index+1} / ${thumbs.length}`;
