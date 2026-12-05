@@ -1,0 +1,66 @@
+
+.legal-centre{background:#faf6ef;color:#30291f;min-width:0;margin:0}
+.lc-header,.lc-footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem clamp(1rem,5vw,4rem);background:#fffdf9}
+.lc-header{border-bottom:1px solid #e9ded0}
+.lc-header img{display:block;max-width:84px;object-fit:contain}
+.lc-header nav,.lc-footer,.lc-actions{display:flex;flex-wrap:wrap;gap:.7rem 1rem}
+.lc-main{width:min(100% - 2rem,52rem);margin:clamp(2rem,8vw,5rem) auto;line-height:1.64;overflow-wrap:anywhere}
+.lc-main h1{color:#165863;font-size:clamp(2rem,5vw,3.35rem);line-height:1.1;margin-bottom:1.3rem}
+.lc-main h2{margin:2rem 0 .65rem;font-size:1.35rem;color:#165863}
+.lc-main section{scroll-margin-top:1rem}
+.lc-main p{margin:.55rem 0 1rem}
+.lc-main nav,.lc-date{background:#fffdf9;border-left:4px solid #1b9aaa;padding:1rem 1.2rem;margin:1.25rem 0}
+.lc-main nav ol{padding-left:1.25rem;margin:.2rem 0}
+.lc-index{list-style:none;padding:0;margin:1.25rem 0 2rem;display:grid;gap:.6rem}
+.lc-index a{display:block;border:1px solid #e9ded0;border-radius:10px;padding:.8rem 1rem;background:#fffdf9}
+.lc-main a,.lc-header a,.lc-footer a,.agreement-tools a{color:#145b66;text-decoration:underline;text-underline-offset:.18em}
+.lc-actions{align-items:center;margin:1rem 0 2rem}
+.lc-main button{color:#30291f;background:#ffd2ac;border:1px solid #a95d26;border-radius:8px;font:inherit;font-weight:650;padding:.55rem .85rem;cursor:pointer}
+.lc-main form,.legal-admin-section{background:#fffdf9;border:1px solid #e9ded0;border-radius:14px;padding:clamp(1rem,4vw,1.5rem)}
+.lc-main label,.legal-admin-section label,.agreement-proposal form label{display:grid;gap:.35rem;margin:.75rem 0;font-weight:600}
+.lc-main input,.lc-main textarea,.lc-main select,.legal-admin-section input:not([type=checkbox]),.legal-admin-section textarea,.legal-admin-section select,.agreement-proposal textarea{width:100%;min-width:0;border:1px solid #b0a396;border-radius:8px;background:#fff;color:#30291f;padding:.65rem;font:inherit}
+.lc-skip{position:absolute;left:.8rem;top:.5rem;transform:translateY(-200%);background:#fff;padding:.65rem}
+.lc-skip:focus{transform:none;z-index:1}
+.footer-privacy-choices{font:inherit;color:inherit;text-decoration:underline;background:none;border:0;padding:.4rem 0;cursor:pointer}
+.legal-centre :focus-visible,.agreement-dialog :focus-visible,.agreement-proposal :focus-visible,.legal-admin-section :focus-visible,.footer-privacy-choices:focus-visible{outline:3px solid #177e8b;outline-offset:3px}
+.agreement-dialog{width:min(54rem,calc(100vw - 1.6rem));max-height:calc(100dvh - 1.4rem);padding:0;border:1px solid #b3a69a;border-radius:16px;background:#fffdf9;color:#30291f}
+.agreement-dialog::backdrop{background:rgba(29,24,18,.58)}
+.agreement-dialog form{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100dvh - 1.5rem)}
+.agreement-dialog header,.agreement-dialog footer{background:#faf6ef;padding:.65rem clamp(.7rem,3vw,1.3rem);border-bottom:1px solid #e9ded0}
+.agreement-dialog header{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.agreement-dialog header h2{font-size:clamp(1rem,3vw,1.45rem);margin:0;color:#165863}
+.agreement-dialog footer{border-top:1px solid #e9ded0}
+.agreement-scroll{overflow:auto;padding:.65rem clamp(.7rem,3vw,1.3rem);overscroll-behavior:contain}
+.agreement-tools{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .7rem;margin:.35rem 0}
+.agreement-tools .btn{white-space:normal}
+.agreement-check,.agreement-proposal form .agreement-check{display:flex;align-items:flex-start;gap:.55rem;margin:.4rem 0;font-size:.9rem}
+.agreement-check input{margin-top:.2rem;accent-color:#1b9aaa;flex:none}
+.agreement-record{line-height:1.45;overflow-wrap:anywhere;color:#30291f}
+.agreement-record h2,.agreement-record h3{color:#165863;margin:.9rem 0 .45rem}
+.agreement-record h4{margin:.75rem 0 .25rem}
+.agreement-record p{margin:.3rem 0 .65rem}
+.agreement-addresses{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;border-block:1px solid #e9ded0;padding:.65rem 0}
+.agreement-record table{border-collapse:collapse;font-size:clamp(.76rem,2vw,.95rem);width:100%;margin:1rem 0}
+.agreement-record td,.agreement-record th{text-align:left;padding:.45rem .2rem;border-bottom:1px solid #e9ded0}
+.agreement-record small{display:block}
+.agreement-record dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:.4rem .65rem}
+.agreement-record dd{margin:0}
+.agreement-record section{margin-top:1.2rem;border-top:1px solid #e9ded0}
+.agreement-proposal-content{padding:clamp(.85rem,4vw,2rem);margin:auto;max-width:50rem;overflow-wrap:anywhere}
+.agreement-proposal-content form,.agreement-proposal-content .event-quote-stripe{margin-block:1rem}
+.legal-admin-section{margin:1rem 0}
+.legal-admin-section summary{cursor:pointer}
+.legal-admin-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}
+.legal-admin-section textarea{resize:vertical}
+.legal-admin-fieldset{min-width:0;border:1px solid #e9ded0;border-radius:9px;padding:.65rem;margin:0}
+.legal-admin-preview{padding:.7rem;border-left:3px solid #1b9aaa;white-space:pre-wrap;overflow-wrap:anywhere}
+.legal-admin-section label:has(input[type=checkbox]){display:flex;align-items:flex-start}
+.legal-admin-section ul{padding-left:1.3rem}
+@media(max-width:540px){.lc-header{padding:.6rem .75rem}.lc-header nav{gap:.45rem;font-size:.88rem}.agreement-addresses{grid-template-columns:1fr}.agreement-dialog header .btn{font-size:.73rem}.agreement-dialog footer .btn{min-height:2.5rem}.agreement-record dl{grid-template-columns:1fr 1.4fr}}
+@media print{
+  .legal-centre,.agreement-proposal{background:#fff}
+  .lc-header,.lc-footer,.lc-skip,.lc-actions,.agreement-proposal header,.agreement-proposal form,.agreement-proposal .agreement-tools,.agreement-proposal .event-quote-stripe{display:none!important}
+  body:has(.agreement-proposal) :is(#mainFooter,#desktopNav,#mobileNav,#mobileBottomNav,#artyConsentBanner,#artyConsentModal){display:none!important}
+  .lc-main,.agreement-proposal-content{width:100%;max-width:none;margin:0;padding:0}
+  .agreement-record h2,.agreement-record h3,.agreement-record h4,.lc-main h2{break-after:avoid}
+}

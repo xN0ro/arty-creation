@@ -1,7 +1,6 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const marketing = require('./marketing-core');
 
 const topics = {
   commande: { channel: 'orders', fr: 'Une commande', en: 'An order' },
@@ -59,7 +58,7 @@ function create(normalized, db, session, locale, attribution) {
   const contact = {
     ...data, id: ticket.contactRequestId, reference: ticket.id, supportRequestId: ticket.id,
     locale, requestKey: normalized.requestKey, fingerprint: normalized.fingerprint,
-    marketingAttribution: marketing.normalizeAttribution(attribution),
+    marketingAttribution: attribution || {},
     createdAt: now, updatedAt: now, emailDelivery: { customer: 'pending', admin: 'pending' }
   };
   return { contact, ticket };

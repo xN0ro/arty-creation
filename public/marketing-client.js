@@ -13,9 +13,11 @@
     pages:{products:{},events:{},collections:{}}
   };
   const ATTRIBUTION_KEY='arty_marketing_attribution_v1';
-  const CONSENT_KEY='arty_marketing_consent_v1';
+  const CONSENT_KEY='arty_marketing_consent_v2';
+  const CONSENT_VERSION=2;
   const PURCHASES_KEY='arty_marketing_paid_order_ids_v1';
-  let config=clone(FALLBACK),providersStarted=false;
+  let config=clone(FALLBACK),providersStarted=false,serverChoice=Promise.resolve();
+  let sessionChoice=null;
   const seenViews=new Set();
 
   function clone(value){return JSON.parse(JSON.stringify(value))}
@@ -70,6 +72,7 @@
   function randomId(){try{return crypto.randomUUID()}catch{return `arty-${Date.now()}-${Math.random().toString(36).slice(2)}`}}
   function readAttribution(){try{return JSON.parse(localStorage.getItem(ATTRIBUTION_KEY)||'{}')||{}}catch{return{}}}
   function captureAttribution(){
+    if (!currentConsent().marketing || isPrivateRoute()) return {};
     const now=Date.now(),touch=deriveTouch(),saved=readAttribution(),lastSession=Number(saved.lastSessionAt)||0,newSession=!saved.sessionId||now-lastSession>30*60*1000;
     if(!saved.firstTouch)saved.firstTouch=touch;
     if(hasCampaignSignal(touch)||!saved.lastTouch)saved.lastTouch=touch;
@@ -77,45 +80,119 @@
     try{localStorage.setItem(ATTRIBUTION_KEY,JSON.stringify(saved))}catch{}
     return saved;
   }
-  function orderAttribution(){const saved=readAttribution();return{firstTouch:saved.firstTouch||{},lastTouch:saved.lastTouch||{},sessionId:saved.sessionId||''}}
+  function orderAttribution(){if(!currentConsent().marketing) return {};const saved=readAttribution();return{firstTouch:saved.firstTouch||{},lastTouch:saved.lastTouch||{},sessionId:saved.sessionId||''}}
 
-  function readConsent(){try{return JSON.parse(localStorage.getItem(CONSENT_KEY)||'null')}catch{return null}}
-  function saveConsent(next){const before=currentConsent(),consent={necessary:true,analytics:!!next.analytics,marketing:!!next.marketing,updatedAt:new Date().toISOString()};try{localStorage.setItem(CONSENT_KEY,JSON.stringify(consent))}catch{};hideConsent();startProviders();if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing))track('page_view',{page_title:document.title,page_location:`${location.origin}${location.pathname}`});return consent}
-  function currentConsent(){return readConsent()||{necessary:true,analytics:!!config.consent.analyticsDefault,marketing:!!config.consent.marketingDefault}}
+  function isPrivateRoute(hash=location.hash){
+    return hash==='#privacy-preferences' || /^#\/(?:admin|profile|checkout|payment-complete|event-quote|event-builder|studio|reset-password|forgot-password|contact|privacy-request|ticket|order|account|unsubscribe)(?:[/?]|$)/.test(hash) ||
+      /^\/(?:en\/)?(?:contact|privacy-request|account|admin)(?:[/?]|$)/.test(location.pathname);
+  }
+  function readConsent(){
+    if (sessionChoice) return sessionChoice;
+    try {
+      const saved=JSON.parse(localStorage.getItem(CONSENT_KEY)||'null');
+      return saved?.version===CONSENT_VERSION && typeof saved.analytics==='boolean' && typeof saved.marketing==='boolean' ? saved : null;
+    } catch { return null; }
+  }
+  function currentConsent(){return readConsent()||{version:CONSENT_VERSION,necessary:true,analytics:false,marketing:false};}
+  function clearOptionalKeys(choice){
+    try {
+      localStorage.removeItem('arty_marketing_consent_v1');
+      if(!choice.marketing) localStorage.removeItem(ATTRIBUTION_KEY);
+      if(!choice.analytics){localStorage.removeItem('arty_insights_visitor');sessionStorage.removeItem('arty_insights_session');}
+      if(!choice.marketing&&!choice.analytics) localStorage.removeItem(PURCHASES_KEY);
+    }catch{}
+    const expire=document.cookie.split(';').map(item=>item.split('=')[0].trim()).filter(name=>
+      (!choice.marketing && /^_fb[pc]$/.test(name)) || (!choice.analytics && /^_ga(?:_|$)|^_gid$|^_gat(?:_|$)/.test(name)));
+    for(const name of expire){
+      document.cookie=name+'=;Max-Age=0;Path=/';
+      document.cookie=name+'=;Max-Age=0;Path=/;Domain='+location.hostname;
+      if(location.hostname==='www.creationarty.com')document.cookie=name+'=;Max-Age=0;Path=/;Domain=creationarty.com';
+    }
+  }
+  function registerConsent(choice){
+    serverChoice=serverChoice.catch(()=>{}).then(()=>fetch('/api/privacy/preferences',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(choice)
+    })).catch(()=>{});
+    return serverChoice;
+  }
+  function saveConsent(next){
+    const before=currentConsent();
+    const consent={version:CONSENT_VERSION,necessary:true,analytics:next.analytics===true,marketing:next.marketing===true,updatedAt:new Date().toISOString()};
+    sessionChoice=consent;
+    try{localStorage.setItem(CONSENT_KEY,JSON.stringify(consent));}catch{}
+    clearOptionalKeys(consent);
+    registerConsent(consent);
+    hideConsent();
+    if(consent.marketing&&!before.marketing)captureAttribution();
+    startProviders();
+    if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing))track('page_view');
+    return consent;
+  }
   function trackingConfigured(){return true} // ARTY first-party analytics also requires optional consent.
   function consentCopy(){const en=typeof I18n!=='undefined'&&I18n.language?.()==='en';return en?{title:'Your privacy choices',body:'ARTY uses optional analytics and advertising technologies only with your permission. Essential site functions always remain active.',reject:'Reject optional',accept:'Accept all',manage:'Customize',save:'Save choices',analytics:'Analytics',marketing:'Advertising / remarketing'}:{title:'Vos choix de confidentialité',body:'ARTY utilise les outils de mesure d’audience et de publicité seulement avec votre permission. Les fonctions essentielles du site restent toujours actives.',reject:'Refuser les options',accept:'Tout accepter',manage:'Personnaliser',save:'Enregistrer mes choix',analytics:'Mesure d’audience',marketing:'Publicité / remarketing'} }
   function ensureConsentUi(){
     if(document.getElementById('artyConsentBanner'))return;const copy=consentCopy(),banner=document.createElement('div');banner.id='artyConsentBanner';banner.className='arty-consent-banner';banner.innerHTML=`<div><strong>${safe(copy.title)}</strong><p>${safe(copy.body)}</p></div><div class="arty-consent-actions"><button type="button" class="btn btn-ghost btn-sm" onclick="ARTYMarketing.rejectOptional()">${safe(copy.reject)}</button><button type="button" class="btn btn-ghost btn-sm" onclick="ARTYMarketing.openConsent()">${safe(copy.manage)}</button><button type="button" class="btn btn-orange btn-sm" onclick="ARTYMarketing.acceptAll()">${safe(copy.accept)}</button></div>`;document.body.append(banner);
     const modal=document.createElement('div');modal.id='artyConsentModal';modal.className='arty-consent-modal';modal.innerHTML=`<div class="arty-consent-card"><button class="modal-close" type="button" onclick="ARTYMarketing.closeConsent()">×</button><h3>${safe(copy.title)}</h3><p>${safe(copy.body)}</p><label><span><strong>${safe(copy.analytics)}</strong><small>ARTY / Google Analytics 4</small></span><input type="checkbox" id="artyConsentAnalytics"></label><label><span><strong>${safe(copy.marketing)}</strong><small>Meta Pixel / remarketing</small></span><input type="checkbox" id="artyConsentMarketing"></label><button type="button" class="btn btn-orange" onclick="ARTYMarketing.saveConsentFromModal()">${safe(copy.save)}</button></div>`;document.body.append(modal);injectStyles();
   }
-  function showConsentIfNeeded(){if(!config.consent.enabled||!trackingConfigured()||readConsent())return;ensureConsentUi();document.getElementById('artyConsentBanner')?.classList.add('show')}
+  function showConsentIfNeeded(){if(!trackingConfigured()||readConsent())return;ensureConsentUi();document.getElementById('artyConsentBanner')?.classList.add('show')}
   function hideConsent(){document.getElementById('artyConsentBanner')?.classList.remove('show');document.getElementById('artyConsentModal')?.classList.remove('show')}
   function safe(value){return typeof safeText==='function'?safeText(value):String(value).replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 
   function loadGA4(){
     const id=text(config.analytics.ga4.measurementId,40).toUpperCase();if(!config.analytics.ga4.enabled||!/^G-[A-Z0-9]+$/.test(id)||document.querySelector(`script[data-arty-ga4="${id}"]`))return;
-    window.dataLayer=window.dataLayer||[];window.gtag=window.gtag||function(){window.dataLayer.push(arguments)};window.gtag('js',new Date());window.gtag('config',id,{send_page_view:false});
+    window.dataLayer=window.dataLayer||[];window.gtag=window.gtag||function(){window.dataLayer.push(arguments)};window.gtag('consent','default',{analytics_storage:'denied',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'});
+    window.gtag('consent','update',{analytics_storage:'granted'});
+    window.gtag('js',new Date());window.gtag('config',id,{send_page_view:false,allow_google_signals:false,allow_ad_personalization_signals:false,page_location:location.origin+location.pathname,page_referrer:''});
     const script=document.createElement('script');script.async=true;script.src=`https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(id)}`;script.dataset.artyGa4=id;document.head.append(script);
   }
   function loadMeta(){
     const id=text(config.analytics.meta.pixelId,40);if(!config.analytics.meta.enabled||!/^[0-9]{5,25}$/.test(id)||window.fbq?.__artyInitialized)return;
     !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
-    window.fbq('init',id);window.fbq.__artyInitialized=true;
+    window.fbq('set','autoConfig',false,id);
+    window.fbq('consent','grant');
+    window.fbq('init',id);
+    window.fbq.__artyInitialized=true;
+  }
+  function cleanAdvertisingUrl(){
+    if(isPrivateRoute()||location.hash||!location.search)return;
+    const url=new URL(location.href);
+    const allowed=new Set(['lang','utm_source','utm_medium','utm_campaign','utm_term','utm_content','fbclid','gclid','msclkid']);
+    if([...url.searchParams.keys()].some(key=>!allowed.has(key)))return;
+    url.search='';
+    history.replaceState(history.state,'',url.href);
   }
   function startProviders(){
-    const consent=currentConsent();if(consent.analytics)loadGA4();if(consent.marketing)loadMeta();providersStarted=true;
+    const choice=currentConsent(),privatePage=isPrivateRoute();
+    const analytics=!privatePage&&choice.analytics;
+    const marketing=!privatePage&&choice.marketing;
+    const gaId=text(config.analytics.ga4.measurementId,40).toUpperCase();
+    if(gaId)window['ga-disable-'+gaId]=!analytics;
+    if(typeof window.gtag==='function')window.gtag('consent','update',{analytics_storage:analytics?'granted':'denied',ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied'});
+    if(typeof window.fbq==='function')window.fbq('consent',marketing?'grant':'revoke');
+    // Do not boot vendor scripts on URLs that can contain customer or campaign data.
+    if(analytics||marketing)cleanAdvertisingUrl();
+    if(!location.search && !location.hash){
+      if(analytics)loadGA4();
+      if(marketing)loadMeta();
+    }
+    providersStarted=providersStarted||!!document.querySelector('script[data-arty-ga4]')||!!window.fbq?.__artyInitialized;
   }
   function metaEventName(name){return({page_view:'PageView',view_item:'ViewContent',view_event:'ViewContent',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',lead:'Lead',purchase:'Purchase'})[name]||''}
   function track(name,payload={}){
-    const event={event:name,...payload,arty_event_id:payload.arty_event_id||randomId()};window.dataLayer=window.dataLayer||[];window.dataLayer.push(event);window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
-    const consent=currentConsent();if(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function'){const gaPayload={...payload};delete gaPayload.arty_event_id;window.gtag('event',name,gaPayload)}
+    const consent=currentConsent();
+    if(isPrivateRoute()||(!consent.analytics&&!consent.marketing))return null;
+    const event={event:name,content_id:payload.content_id,item_id:payload.item_id,
+      value:Number.isFinite(payload.value)?payload.value:undefined,currency:'CAD',quantity:payload.quantity,
+      arty_event_id:randomId(),page_location:location.origin+location.pathname};
+    if(consent.analytics)window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
+    payload=event;if(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function'){const gaPayload={...payload};delete gaPayload.arty_event_id;window.gtag('event',name,gaPayload)}
     const metaName=metaEventName(name);if(metaName&&consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function'){const metaPayload={content_ids:payload.content_id?[payload.content_id]:payload.content_ids||undefined,contents:payload.contents||undefined,content_name:payload.item_name||payload.page_title||undefined,content_type:'product',content_category:payload.content_category||undefined,value:payload.value,currency:payload.currency||'CAD',num_items:payload.num_items,order_id:payload.order_id,arty_purchase_category:payload.arty_purchase_category,arty_has_event:payload.arty_has_event,arty_has_kit:payload.arty_has_kit};Object.keys(metaPayload).forEach(key=>metaPayload[key]===undefined&&delete metaPayload[key]);window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id})}
     return event;
   }
   // Only send conversions for server-verified Stripe payments, with visitor consent.
   function reportConfirmedPurchase(order){
     const payload=window.ARTYPurchase?.buildPurchasePayload?.(order);
-    if(!payload)return false;
+    if(!payload||isPrivateRoute())return false;
     const consent=currentConsent();
     const metaReady=!!(consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function');
     const gaReady=!!(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function');
@@ -149,7 +226,17 @@
     const wrapped=async function(input,options={}){
       const path=typeof input==='string'?input.split('?')[0]:'',method=String(options.method||'GET').toUpperCase();
       const attributedPost=method==='POST'&&['/api/orders','/api/event-requests','/api/contact'].includes(path);
-      if(attributedPost&&options.body){try{const body=JSON.parse(options.body);body.marketingAttribution=orderAttribution();options={...options,body:JSON.stringify(body)}}catch{}}
+      if(attributedPost&&typeof options.body==='string'){
+        try{
+          const body=JSON.parse(options.body);
+          delete body.marketingAttribution;
+          if(currentConsent().marketing){
+            await serverChoice;
+            if(currentConsent().marketing)body.marketingAttribution=orderAttribution();
+          }
+          options={...options,body:JSON.stringify(body)};
+        }catch{}
+      }
       const response=await original.call(this,input,options);
       if(response?.ok&&method==='POST'&&(path==='/api/event-requests'||path==='/api/contact'))track('lead',{lead_type:path==='/api/event-requests'?'event':'contact',currency:'CAD'});
       if(response?.ok&&method==='POST'&&path==='/api/stripe/confirm-order'){
@@ -224,16 +311,40 @@
   const originalAdminLoad=window.loadAdminData;if(typeof originalAdminLoad==='function')window.loadAdminData=async function(...args){const result=await originalAdminLoad.apply(this,args);ensureAdminScaffold();return result};
 
   window.ARTYMarketing={
-    track,contentId,publicUrl:(kind,id)=>{const list=kind==='event'?allEvents:kind==='collection'||kind==='category'?allCategories:allKits;const entity=(list||[]).find(item=>String(item.id)===String(id));return entity?visitorUrl(kind,entity):''},getAttribution:orderAttribution,
+    track,analyticsEnabled:()=>!isPrivateRoute()&&currentConsent().analytics,registerChoice:()=>serverChoice,
+    contentId,publicUrl:(kind,id)=>{const list=kind==='event'?allEvents:kind==='collection'||kind==='category'?allCategories:allKits;const entity=(list||[]).find(item=>String(item.id)===String(id));return entity?visitorUrl(kind,entity):''},getAttribution:orderAttribution,
     copy:async value=>{try{await navigator.clipboard.writeText(value);showToast?.('Lien copié','success')}catch{prompt('Copier le lien',value)}},
     copyCampaign:()=>{updateCampaignOutput();const value=document.getElementById('marketingCampaignOutput')?.value||'';return window.ARTYMarketing.copy(value)},
     openCampaign:()=>{updateCampaignOutput();const value=document.getElementById('marketingCampaignOutput')?.value||'';if(value)window.open(value,'_blank','noopener')},
+    enterPrivateRoute:hash=>{
+      if(!providersStarted||!isPrivateRoute(hash))return false;
+      startProviders();
+      location.reload();
+      return true;
+    },
     acceptAll:()=>saveConsent({analytics:true,marketing:true}),rejectOptional:()=>saveConsent({analytics:false,marketing:false}),
     openConsent:()=>{ensureConsentUi();const consent=currentConsent();document.getElementById('artyConsentAnalytics').checked=!!consent.analytics;document.getElementById('artyConsentMarketing').checked=!!consent.marketing;document.getElementById('artyConsentModal').classList.add('show')},closeConsent:()=>document.getElementById('artyConsentModal')?.classList.remove('show'),
     saveConsentFromModal:()=>saveConsent({analytics:!!document.getElementById('artyConsentAnalytics')?.checked,marketing:!!document.getElementById('artyConsentMarketing')?.checked})
   };
 
-  async function init(){captureAttribution();interceptOrderAttribution();wrapSiteEvents();injectPrivacyCopy();await loadMarketingConfig(false);injectStyles();showConsentIfNeeded();if(readConsent()||!config.consent.enabled)startProviders();track('page_view',{page_title:document.title,page_location:`${location.origin}${location.pathname}`});}
+  async function init(){
+    const choice=currentConsent();
+    clearOptionalKeys(choice);
+    if(readConsent())registerConsent(choice);
+    if(choice.marketing)captureAttribution();
+    interceptOrderAttribution();wrapSiteEvents();injectPrivacyCopy();
+    await loadMarketingConfig(false);
+    injectStyles();showConsentIfNeeded();startProviders();track('page_view');
+    if(location.hash==='#privacy-preferences')window.ARTYMarketing.openConsent();
+  }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,0));else setTimeout(init,0);
+  window.addEventListener('storage',event=>{
+    if(event.key!==CONSENT_KEY&&event.key!==null)return;
+    sessionChoice=null;
+    const choice=currentConsent();
+    clearOptionalKeys(choice);
+    registerConsent(choice);
+    startProviders();
+  });
   window.addEventListener('hashchange',()=>setTimeout(()=>track('page_view',{page_title:document.title,page_location:`${location.origin}${location.pathname}${location.hash}`}),80));
 })();

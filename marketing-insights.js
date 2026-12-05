@@ -68,17 +68,18 @@ function summary(db,days){
   return {days:span,from:first,to:dayNow(),counts,visitorsDailySum:visitors,sessions,pageViews:counts.page_view||0,signups,logins:counts.login||0,orders:paidOrders.length,revenue:salesReporting.money(onlineRevenue),onlineRevenue:salesReporting.money(onlineRevenue),manualRevenue:salesReporting.money(manualRevenue),totalRevenue,salesCount:paidOrders.length+manualSales.length,manualBookings:manualSales.length,manualAdmissions:manualSales.reduce((sum,sale)=>sum+sale.admissions,0),topPages:rank(pages),sources:rank(sources),devices:rank(devices),timeline,collectionNotice:'Page views, sessions and visitor estimates only include opted-in browser analytics since installation. Visitors are unique per day and summed across the period; not deduplicated across days.'};
 }
 function install(app,{adminOnly,readDb}){
+  const {preferences}=require('./privacy-consent');
   // Instrument successful authentication server-side; do not record names,
   // emails, credentials or auth tokens in the reporting file.
   app.use(['/api/users/login','/api/users/google'],(req,res,next)=>{
     if(req.method!=='POST')return next();
     const old=res.json.bind(res);
-    res.json=function(value){if(res.statusCode<400&&value?.success===true){try{record('login')}catch(err){console.warn('ARTY analytics login:',err.message)}}return old(value)};
+    res.json=function(value){if(res.statusCode<400&&value?.success===true&&preferences(req).analytics){try{record('login')}catch(err){console.warn('ARTY analytics login:',err.message)}}return old(value)};
     next();
   });
   app.post('/api/marketing-insights/track',(req,res)=>{
     const input=req.body||{};
-    if(input.consent!==true||!ALLOWED.has(input.event))return res.status(400).json({error:'Analytics consent required'});
+    if(!preferences(req).analytics||!ALLOWED.has(input.event))return res.status(400).json({error:'Analytics consent required'});
     if(/bot|crawler|spider|headless/i.test(req.headers['user-agent']||''))return res.status(204).end();
     try{record(input.event,input);res.status(204).end()}catch(err){console.error('ARTY analytics:',err.message);res.status(503).json({error:'Measurement unavailable'})}
   });

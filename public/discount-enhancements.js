@@ -260,7 +260,7 @@
   if(typeof originalFetch==='function')window.artyFetch=function(input,options={}){
     try{
       const url=new URL(typeof input==='string'?input:input.url,location.href),method=String(options.method||'GET').toUpperCase();
-      if(['/api/checkout-quote','/api/orders'].includes(url.pathname)&&method==='POST'&&typeof options.body==='string'){
+      if(['/api/checkout-quote','/api/checkout/agreement','/api/checkout/agreement/pdf','/api/orders'].includes(url.pathname)&&method==='POST'&&typeof options.body==='string'){
         const body=JSON.parse(options.body);body.promoCode=checkoutPromoCode;options={...options,body:JSON.stringify(body)};
       }
     }catch{}

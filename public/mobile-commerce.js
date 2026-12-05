@@ -205,8 +205,7 @@ function validateCheckout(){
   var checks=[
     ['coName',function(field){return !!field.value.trim()},copy('Entrez votre nom complet.','Enter your full name.')],
     ['coEmail',function(field){return typeof validateEmail==='function'?validateEmail(field.value.trim()):/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(field.value.trim())},copy('Entrez un courriel valide.','Enter a valid email address.')],
-    ['coAddress',function(field){return !!field.value.trim()},copy('Entrez votre adresse de livraison.','Enter your shipping address.')],
-    ['coPolicyAccept',function(field){return field.checked},copy('Acceptez les politiques pour continuer.','Accept the policies to continue.')]
+    ['coAddress',function(field){return !!field.value.trim()},copy('Entrez votre adresse de livraison.','Enter your shipping address.')]
   ];
   var first=null;
   checks.forEach(function(check){var field=document.getElementById(check[0]);if(!field)return;clearFieldError(field);if(!check[1](field)){showFieldError(field,check[2]);if(!first)first=field}});

@@ -98,7 +98,7 @@ collectAdminProductRows=function(){
     ['commerce-client.js?v=20261130-catalog','artyCommerceEnhancements'],
     ['commerce-profile-fix.js','artyCommerceProfileEnhancement'],
     ['admin-management-enhancements.js?v=20260918-admin-scale-3','artyAdminManagementEnhancements'],
-    ['discount-enhancements.js?v=20260918-promotions-1','artyDiscountExperience'],
+    ['discount-enhancements.js?v=20261204-agreements','artyDiscountExperience'],
     ['admin-access-control.js?v=20261128-learning','artyStaffAccessControl']
   ];
   const next=()=>{

@@ -29,6 +29,10 @@ const { installStorefrontPages, eventPlace, withProductTutorials } = require('./
 const productStorefront = require('./public/product-storefront');
 const productOptions = require('./product-options');
 const about = require('./about-page');
+const privacyConsent = require('./privacy-consent');
+const legal = require('./legal-register');
+const agreements = require('./agreement-documents');
+const legalRoutes = require('./legal-routes');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
@@ -55,7 +59,7 @@ app.use(createRateLimiter({ windowMs: 5 * 60 * 1000, max: 1200, scope: 'site' })
 app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
-  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/site-content/about/photos', '/api/admin/tutorials/thumbnail', '/api/orders']
+  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/site-content/about/photos', '/api/admin/tutorials/thumbnail', '/api/orders', '/api/checkout/agreement', '/api/checkout/agreement/pdf']
 }));
 
 // Compress HTML, CSS, JavaScript, JSON and other text responses before Render
@@ -662,6 +666,7 @@ app.get('/api/config', (req, res) => {
     emailConfigured: transactionalEmailIsConfigured(),
     ticketEmailConfigured: ticketEmailIsConfigured(),
     marketingSignup: marketingSignupDisclosure(),
+    publishedLegal: ['privacy','sales'].filter(key=>legal.activeVersion(db,key)),
     announcement: publicSiteAnnouncement(db),
     commerce: commerceCore.normalizeCommerceConfig(db.commerceConfig)
   });
@@ -1053,7 +1058,15 @@ app.put('/api/users/marketing-preferences', auth, (req,res) => {
   db.crmCustomers=db.crmCustomers&&typeof db.crmCustomers==='object'&&!Array.isArray(db.crmCustomers)?db.crmCustomers:{};
   const existing=db.crmCustomers[key]||{},next={...existing,updatedAt:now,updatedBy:key};
   if(['fr','en'].includes(req.body?.preferredLanguage)){next.preferredLanguage=req.body.preferredLanguage;user.locale=req.body.preferredLanguage}
-  if(req.body?.marketingConsent!==undefined){next.marketingConsent=req.body.marketingConsent===true;next.marketingConsentAt=now;next.marketingConsentSource='account'}
+  if(req.body?.marketingConsent===true&&existing.marketingConsent!==true){
+    const evidence=marketingOptIn.capture(req.body,marketingSignupDisclosure(),'account',req.locale,user.name,user.id);
+    if(!evidence)return res.status(400).json({error:legal.t(req.locale,'Le formulaire d’abonnement a changé. Rechargez la page.',
+      'The subscription form changed. Reload the page.')});
+    Object.assign(next,{marketingConsent:true,marketingConsentAt:evidence.at,marketingConsentSource:evidence.source,
+      marketingConsentEvidence:evidence,marketingConsentLocale:evidence.locale,marketingConsentName:evidence.name});
+  }else if(req.body?.marketingConsent===false&&existing.marketingConsent!==false){
+    Object.assign(next,{marketingConsent:false,marketingConsentAt:now,marketingConsentSource:'account'});
+  }
   if (typeof req.body?.emailEngagementConsent === 'boolean' && req.body.emailEngagementConsent !== existing.emailEngagementConsent) {
     next.emailEngagementConsent = req.body.emailEngagementConsent;
     next.emailEngagementConsentAt = now;
@@ -1111,6 +1124,78 @@ app.post('/api/checkout-quote', optionalAuth, (req, res) => {
   res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, freeShippingThreshold:productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig)), needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
 });
 
+let legacyContractPolicies;
+function legacySalesPolicy() {
+  return legacyContractPolicies ||= legal.legacySales(fs.readFileSync(path.join(__dirname,'public','index.html'),'utf8'),I18n);
+}
+
+function contractMerchant(db) {
+  const verified=legal.confirmedBusiness(db);
+  return {brand:'Arty Création',email:businessEmailAddress('info'),...verified};
+}
+
+function checkoutProposal(db, body, session) {
+  const rawItems=body.items,checkoutMode=body.checkoutMode;
+  const customer=body.customer && typeof body.customer==='object' ? body.customer : {};
+  const address=body.address && typeof body.address==='object' ? body.address : {};
+  if (!Array.isArray(rawItems) || !rawItems.length) return {status:400,error:I18n.t('Aucun article')};
+
+  const built = buildOrderItems(db, rawItems);
+  if (built.error) return {status:400,error:built.error};
+
+  const user = session?.userId ? (db.users || []).find(u => u.id === session.userId) : null;
+  const customerName = String(customer.name || user?.name || '').trim();
+  const customerEmail = String(customer.email || user?.email || '').trim().toLowerCase();
+  const customerPhone = String(customer.phone || '').trim();
+
+  if (!customerName) return {status:400,error:I18n.t('Nom requis')};
+  if (!validEmail(customerEmail)) return {status:400,error:I18n.t('Courriel valide requis')};
+  const needsShipping = built.items.some(item => item.type !== 'event-ticket');
+  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);
+  if (shippingAddressError) return {status:400,error:I18n.t(shippingAddressError)};
+
+  const pricing = priceOrder(db, built.items, body?.promoCode || '', address);
+  const pricingError = checkoutPaymentAmountError(pricing.total);
+  if (pricingError) return {status:400,error:pricingError};
+  if (pricing.promoCode && !pricing.promoCodeValid) return {status:400,error:I18n.t('Code promo invalide ou expiré')};
+  if (pricing.promoCode && pricing.promoCodeValid && !pricing.promoCodeQualified) return {status:400,error:I18n.t('Les conditions du code promo ne sont pas remplies')};
+  const hasEventTickets = pricing.items.some(item => item.type === 'event-ticket');
+  if (hasEventTickets && pricing.total > 0 && !isTicketPaymentEnabled()) return {status:503,error:I18n.t('Le paiement sécurisé des billets doit être entièrement configuré avant la vente')};
+  const identity={name:customerName,email:customerEmail,phone:customerPhone,userId:user?.id || null};
+  const formattedAddress = Object.fromEntries(['line1','city','province','postal','country','notes'].map(field=>
+    [field,String(address[field] || (field==='country'?'Canada':'')).trim()]));
+  const keys=['sales','shipping','returns'];
+  if(hasEventTickets)keys.push('publicEvents');
+  if(pricing.items.some(item=>['custom-photo','custom-studio','custom-bag'].includes(item.type)))keys.push('studio');
+  const merchant=contractMerchant(db);
+  const snapshot=agreements.makeOrderSnapshot({pricing,identity,address:formattedAddress,business:merchant,
+    provider:pricing.total===0?'—':isStripeEnabled()?'Stripe':'—',policies:legal.policySet(db,keys,legacySalesPolicy())});
+  if(merchant.shippingTimingFr&&merchant.shippingTimingEn)snapshot.deliveryTiming={fr:merchant.shippingTimingFr,en:merchant.shippingTimingEn};
+  return {snapshot,user,customerName,customerEmail,customerPhone,address,checkoutMode,pricing,hasEventTickets};
+}
+
+app.use('/api/checkout/agreement',createRateLimiter({windowMs:10*60*1000,max:80,scope:'checkout-agreement'}));
+app.post('/api/checkout/agreement',optionalAuth,(req,res)=>{
+  const proposed=checkoutProposal(readDB(),req.body || {},req.session);
+  if(proposed.error)return res.status(proposed.status).json({error:proposed.error});
+  res.set('Cache-Control','no-store').json({
+    ...agreements.offer(proposed.snapshot),
+    fr:agreements.agreementBody(proposed.snapshot,'fr'),
+    en:agreements.agreementBody(proposed.snapshot,'en')
+  });
+});
+
+app.post('/api/checkout/agreement/pdf',optionalAuth,async(req,res)=>{
+  try{
+    const proposed=checkoutProposal(readDB(),req.body || {},req.session);
+    if(proposed.error)return res.status(proposed.status).json({error:proposed.error});
+    if(!agreements.verify(req.body?.offerToken,proposed.snapshot))return res.sendStatus(409);
+    const language=I18n.normalize(req.body?.agreementLanguage);
+    const bytes=await agreements.agreementPdf({snapshot:proposed.snapshot,language});
+    res.set('Cache-Control','no-store').type('application/pdf').attachment('arty-order-review-'+language+'.pdf').send(bytes);
+  }catch{res.sendStatus(500);}
+});
+
 // ========== ORDERS & BOOKINGS ==========
 app.post('/api/orders', optionalAuth, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
@@ -1118,30 +1203,19 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   if (req.session && !currentSession) return res.sendStatus(401);
   req.session = currentSession;
   const db = readDB();
-  const { items: rawItems, customer = {}, address = {}, checkoutMode } = req.body;
-  if (!Array.isArray(rawItems) || !rawItems.length) return res.status(400).json({ error: I18n.t('Aucun article') });
-
-  const built = buildOrderItems(db, rawItems);
-  if (built.error) return res.status(400).json({ error: built.error });
-
-  const user = req.session?.userId ? (db.users || []).find(u => u.id === req.session.userId) : null;
-  const customerName = String(customer.name || user?.name || '').trim();
-  const customerEmail = String(customer.email || user?.email || '').trim().toLowerCase();
-  const customerPhone = String(customer.phone || '').trim();
-
-  if (!customerName) return res.status(400).json({ error: I18n.t('Nom requis') });
-  if (!validEmail(customerEmail)) return res.status(400).json({ error: I18n.t('Courriel valide requis') });
-  const needsShipping = built.items.some(item => item.type !== 'event-ticket');
-  const shippingAddressError = commerceCore.validateShippingAddress(db.commerceConfig, address, needsShipping);
-  if (shippingAddressError) return res.status(400).json({ error: I18n.t(shippingAddressError) });
-
-  const pricing = priceOrder(db, built.items, req.body?.promoCode || '', address);
-  const pricingError = checkoutPaymentAmountError(pricing.total);
-  if (pricingError) return res.status(400).json({error:pricingError});
-  if (pricing.promoCode && !pricing.promoCodeValid) return res.status(400).json({ error:I18n.t('Code promo invalide ou expiré') });
-  if (pricing.promoCode && pricing.promoCodeValid && !pricing.promoCodeQualified) return res.status(400).json({ error:I18n.t('Les conditions du code promo ne sont pas remplies') });
-  const hasEventTickets = pricing.items.some(item => item.type === 'event-ticket');
-  if (hasEventTickets && pricing.total > 0 && !isTicketPaymentEnabled()) return res.status(503).json({ error: I18n.t('Le paiement sécurisé des billets doit être entièrement configuré avant la vente') });
+  const prepared = checkoutProposal(db,req.body || {},req.session);
+  if (prepared.error) return res.status(prepared.status).json({error:prepared.error});
+  const {user,customerName,customerEmail,customerPhone,address,checkoutMode,pricing,hasEventTickets,snapshot}=prepared;
+  const acceptance=req.body?.agreement;
+  const offer=agreements.verify(acceptance?.token,snapshot);
+  if (!offer || !agreements.acceptanceValid(acceptance)) return res.status(409).json({
+    error:I18n.language()==='en' ? 'Review and accept the current order agreement before placing your order.' :
+      'Consultez et acceptez le contrat de commande actuel avant de commander.',
+    code:'agreement_required'
+  });
+  if ((db.orders || []).some(item=>item.agreement?.offerId===offer.id)) return res.status(409).json({code:'agreement_used',
+    error:I18n.language()==='en'?'This agreement was already submitted. Check your order before trying again.':
+      'Ce contrat a déjà été soumis. Vérifiez votre commande avant de réessayer.'});
   const orderId = 'ARTY-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(4).toString('hex').toUpperCase();
   const complimentary = pricing.total === 0;
   const stripeEnabled = !complimentary && isStripeEnabled();
@@ -1157,7 +1231,8 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
   const createdAt = new Date().toISOString();
   const order = {
     id: orderId,
-    locale: req.locale,
+    locale: acceptance.language,
+    agreement:agreements.accept(acceptance,snapshot,orderId,{offerId:offer.id,frenchDeliveredAt:new Date(offer.issuedAt).toISOString()}),
     userId: user?.id || null,
     checkoutMode: user ? 'account' : (checkoutMode === 'guest' ? 'guest' : 'guest'),
     customer: { name: customerName, email: customerEmail, phone: customerPhone },
@@ -1185,7 +1260,7 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
     taxLines: pricing.taxLines,
     taxProvince: pricing.taxProvince,
     taxRate: pricing.taxRate,
-    marketingAttribution: marketingCore.normalizeAttribution(req.body?.marketingAttribution),
+    marketingAttribution: privacyConsent.attribution(req,marketingCore,req.body?.marketingAttribution),
     total: pricing.total,
     status: 'en attente de paiement',
     statusHistory: [{ from: '', to: 'en attente de paiement', at: createdAt, by: 'client' }],
@@ -1263,12 +1338,31 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
         if (!persisted || persisted.paymentReference) return false;
         persisted.paymentSetup.lastErrorAt = new Date().toISOString();
       });
-      return res.status(500).json({ error: I18n.t('Paiement Stripe non disponible: ') + err.message });
+      return res.status(500).json({error:legal.t(req.locale,'Paiement Stripe non disponible. Votre commande est enregistrée.','Stripe payment is unavailable. Your order was recorded.')});
     }
   }
 
+  if(!stripeEnabled&&validEmail(customerEmail)){
+    try{
+      await sendTransactionalEmail({
+        to:customerEmail,subject:legal.t(acceptance.language,'Contrat de commande Arty','Arty order agreement'),
+        text:legal.t(acceptance.language,'Votre commande est enregistrée. Le paiement reste à faire. Votre contrat est joint.',
+          'Your order was recorded. Payment is still due. Your agreement is attached.'),
+        attachments:await contractAttachments(order.agreement),idempotencyKey:'order-agreement-'+order.id,replyTo:'orders'
+      });
+    }catch(error){console.error('Order agreement delivery failed:',error.name);}
+  }
   res.json({ success: true, order: { ...order, marketingOptIn: undefined }, payment });
 });
+app.get('/api/orders/:id/agreement.pdf',auth,async(req,res)=>{
+  const order=(readDB().orders||[]).find(row=>row.id===req.params.id && row.userId===req.session.userId);
+  if(!order?.agreement)return res.sendStatus(404);
+  try{
+    const attachment=await agreements.agreementPdf({...order.agreement,paidAt:order.paidAt});
+    res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}).type('application/pdf').attachment('arty-order-agreement.pdf').send(attachment);
+  }catch{res.sendStatus(500);}
+});
+
 function customerOrderView(order) {
   const { paymentReference, stripe, inventoryReserved, inventoryRestocked, marketingOptIn, marketingOptInProcessedAt, marketingOptInRecorded, userId, cancellation, ...safeOrder } = order;
   return {
@@ -1549,7 +1643,7 @@ function emailShell({ title, intro = '', content = '', ctaLabel = '', ctaUrl = '
 </body>
 </html>`;
 }
-function sendTransactionalEmail({ to, subject, html, text, idempotencyKey, replyTo = 'info' }) {
+function sendTransactionalEmail({ to, subject, html, text, attachments, idempotencyKey, replyTo = 'info' }) {
   const replyAddress = emailReplyToAddress(replyTo);
   return sendResendEmail({
     from:emailFromAddress(),
@@ -1557,6 +1651,7 @@ function sendTransactionalEmail({ to, subject, html, text, idempotencyKey, reply
     subject,
     html,
     ...(text ? { text } : {}),
+    ...(attachments?.length ? {attachments} : {}),
     ...(replyAddress ? { reply_to:replyAddress } : {})
   }, idempotencyKey);
 }
@@ -1992,11 +2087,20 @@ function orderDeliveryTarget(db, orderId, field, reconciling) {
   if (!order || (!reconciling && !stripeState.canFulfill(order))) return null;
   return {state:order.emailDelivery?.[field],context:order,save:state => { (order.emailDelivery ||= {})[field] = state; }};
 }
+async function contractAttachments(agreement,paidAt) {
+  if(!agreement)return [];
+  const languages=agreement.language==='en' ? ['fr','en'] : ['fr'];
+  return Promise.all(languages.map(async language=>({
+    filename:'arty-agreement-'+language+'.pdf',
+    content:(await agreements.agreementPdf({...agreement,paidAt},language)).toString('base64')
+  })));
+}
 function deliverOrderConfirmation(orderId) {
   return deliverPaymentEmail('order-confirmation-' + orderId, (db,reconciling) => orderDeliveryTarget(db,orderId,'confirmation',reconciling),
-    (order,key) => !validEmail(orderEmailRecipient(order)) ? {status:'invalid_email'} : withLocale(order.locale, () => sendTransactionalEmail({
+    (order,key) => !validEmail(orderEmailRecipient(order)) ? {status:'invalid_email'} : withLocale(order.locale, async () => sendTransactionalEmail({
       to:orderEmailRecipient(order),subject:I18n.msg`Commande ARTY ${order.id} confirmée`,
-      html:buildOrderConfirmationEmailHTML(order),idempotencyKey:key,replyTo:orderEmailChannel(order)
+      html:buildOrderConfirmationEmailHTML(order),attachments:await contractAttachments(order.agreement,order.paidAt),
+      idempotencyKey:key,replyTo:orderEmailChannel(order)
     })));
 }
 function orderStatusEmailCopy(status) {
@@ -2325,13 +2429,24 @@ function eventQuoteAddress(request,raw={}) {
   };
 }
 function eventQuotePricing(db,request,body={}) {
-  const subtotal=money(Math.max(0,Number(body.quoteSubtotal??request.quoteSubtotal??body.quoteAmount??request.quoteAmount)||0));
+  const supplied=Array.isArray(body.quoteLines) ? body.quoteLines : [];
+  const quoteLines=supplied.slice(0,30).map(line=>{
+    const name=legal.text(line?.description,250),en=legal.text(line?.descriptionEn,250);
+    const qty=Number(line?.quantity),unitPrice=Number(line?.unitPrice);
+    if(!name||!Number.isInteger(qty)||qty<1||qty>1000||!Number.isFinite(unitPrice)||unitPrice<0||unitPrice>10000)return null;
+    return {name,en,qty,unitPrice:money(unitPrice),lineTotal:money(qty*money(unitPrice))};
+  });
+  if(supplied.length>30||quoteLines.some(line=>!line))return {error:I18n.t('Vérifiez les lignes du devis.')};
+  const subtotal=quoteLines.length?money(quoteLines.reduce((sum,line)=>sum+line.lineTotal,0)):
+    money(Math.max(0,Number(body.quoteSubtotal??request.quoteSubtotal??body.quoteAmount??request.quoteAmount)||0));
+  const quoteDiscount=money(Math.min(subtotal,Math.max(0,Number(body.quoteDiscount||0)||0)));
   const shipping=money(Math.max(0,Number(body.quoteShipping??request.quoteShipping??0)||0));
   const address=eventQuoteAddress(request,body.quoteAddress||body.address||{});
-  const taxableBase=money(subtotal+shipping);
+  const taxableBase=money(subtotal-quoteDiscount+shipping);
+  if(!Number.isFinite(taxableBase)||taxableBase>999999.99)return {error:I18n.t('Prix invalide')};
   const taxes=commerceCore.calculateTaxes(db.commerceConfig,taxableBase,address);
   return {
-    quoteSubtotal:subtotal,quoteShipping:shipping,quoteTaxTotal:money(taxes.taxTotal||0),
+    quoteSubtotal:subtotal,quoteLines,quoteDiscount,quoteShipping:shipping,quoteTaxTotal:money(taxes.taxTotal||0),
     quoteTaxLines:Array.isArray(taxes.taxLines)?taxes.taxLines:[],quoteTaxProvince:taxes.taxProvince||'',
     quoteTaxRate:Number(taxes.taxRate||0),quoteAmount:money(taxableBase+Number(taxes.taxTotal||0)),quoteAddress:address
   };
@@ -2346,6 +2461,10 @@ function publicEventQuoteView(request) {
   const customKit = request.customKit || {};
   return {
     reference:request.reference,
+    revision:request.quoteRevision || null,
+    agreementStage:request.quoteStage || 'legacy',
+    acceptedAt:request.quoteAgreement?.acceptedAt || '',
+    confirmedAt:request.quoteConfirmedAt || '',
     eventName:request.eventType,
     preferredDate:request.preferredDate || '',
     eventTime:request.eventTime || '',
@@ -2417,6 +2536,7 @@ function syncEventRequestFromStripePaymentIntent(db, intent, source = 'stripe', 
     request.paymentAmountReceived = intent.amount_received / 100;
     const closed = request.status === 'fermée';
     request.quotePaymentStatus = 'paid';
+    if (request.quoteRevision) request.quoteStage='fully_paid';
     if (closed) request.paymentResolution = {required:true,reason:'event_closed',at:request.paymentLastSyncedAt};
     else {
       request.status = 'payée';
@@ -2443,19 +2563,23 @@ function eventQuoteEmailBreakdown(request) {
   return `${emailAmountSummary(I18n.t('Sous-total'),`${I18n.currency(subtotal.toFixed(2))} CAD`)}${shipping?emailAmountSummary(I18n.t('Livraison / déplacement'),`${I18n.currency(shipping.toFixed(2))} CAD`):''}${taxLines.map(line=>emailAmountSummary(`${line.label} ${line.rate}%`,`${I18n.currency(money(line.amount).toFixed(2))} CAD`)).join('')}${emailAmountSummary(I18n.t('Total à payer'),`${I18n.currency(money(request.quoteAmount).toFixed(2))} CAD`)}`;
 }
 function sendEventQuotePaymentLinkEmail(request) {
-  return withLocale(request.locale, () => {
+  return withLocale(request.locale, async () => {
 
   return sendTransactionalEmail({
     to:request.email,
-    subject:I18n.msg`Votre devis ARTY est prêt — ${request.reference}`,
+    subject:request.quoteRevision>1?
+      legal.t(request.locale,'Devis révisé — ','Revised quote — ')+request.reference+' · '+request.quoteRevision:
+      I18n.msg`Votre devis ARTY est prêt — ${request.reference}`,
+    attachments:request.quoteSnapshot?await contractAttachments({reference:request.reference,language:request.locale,snapshot:request.quoteSnapshot}):[],
     idempotencyKey:`event-quote-link-${request.id}-${hashToken(request.paymentLinkUrl || '').slice(0,16)}`,
     replyTo:'events',
     html:emailShell({
       title:I18n.t('Votre devis personnalisé est prêt'),
       intro:I18n.msg`Nous avons préparé votre proposition pour ${request.eventType}.`,
       preheader:I18n.msg`Votre devis ${request.reference} est prêt.`,
-      content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventRequestEmailSummary(request)}${request.quoteDescription ? emailTextPanel(request.quoteDescription,'neutral') : ''}${eventQuoteEmailBreakdown(request)}<p>Utilisez le bouton ci-dessous pour consulter le devis et effectuer le paiement sécurisé.</p>`,
-      ctaLabel:I18n.t('Consulter et payer le devis'),
+      content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventRequestEmailSummary(request)}${request.quoteDescription ? emailTextPanel(request.quoteDescription,'neutral') : ''}${eventQuoteEmailBreakdown(request)}<p>${legal.t(request.locale,'Consultez la proposition et ses modalités avant de l’accepter et de payer.',
+        'Review the proposal and its terms before accepting and paying.')}</p>`,
+      ctaLabel:legal.t(request.locale,'Consulter la proposition','Review the proposal'),
       ctaUrl:request.paymentLinkUrl,
       footer:I18n.msg`Référence ${request.reference}. Le lien est personnel et expire le ${new Date(request.paymentLinkExpiresAt).toLocaleDateString(I18n.locale())}.`
     })
@@ -2473,7 +2597,8 @@ function sendEventQuotePaidEmail(request) {
     replyTo:'events',
     html:emailShell({
       title:I18n.t('Paiement reçu'),
-      intro:I18n.t('Votre événement ARTY est maintenant confirmé pour la prochaine étape de préparation.'),
+      intro:legal.t(request.locale,'Votre paiement a été reçu. Notre équipe confirmera les détails de l’événement.',
+        'Your payment was received. Our team will confirm the event details.'),
       preheader:I18n.msg`Paiement confirmé pour ${request.reference}.`,
       content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventQuoteEmailBreakdown(request)}${emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22">${escapeEmailHTML(request.eventType)}</strong>Référence ${escapeEmailHTML(request.reference)}`,'success')}<p>Notre équipe communiquera avec vous pour finaliser la production, la livraison et les détails de l’événement.</p>`,
       ctaLabel:I18n.t('Visiter ARTY'),
@@ -2579,7 +2704,7 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
     expertBrief,
     message:String(body.notes || body.message || '').trim().slice(0, 3000),
     contactPreference:['email','phone'].includes(body.contactPreference) ? body.contactPreference : 'email',
-    marketingAttribution: marketingCore.normalizeAttribution(body.marketingAttribution),
+    marketingAttribution: privacyConsent.attribution(req,marketingCore,body.marketingAttribution),
     status:'nouvelle',
     adminNote:'',
     quoteAmount:0,
@@ -2620,24 +2745,152 @@ app.get('/api/event-requests/mine',auth,async(req,res)=>{
   res.json(rows);
 });
 
+function buildEventQuoteSnapshot(db,request) {
+  const details=request.quoteDetails || {};
+  return {
+    kind:'event',revision:request.quoteRevision,merchant:contractMerchant(db),
+    customer:{name:request.name,email:request.email,phone:request.phone,company:details.company||''},
+    address:eventQuoteAddress(request),issuedAt:request.paymentLinkCreatedAt,expiresAt:request.paymentLinkExpiresAt,
+    event:{name:request.eventType,
+      experience:details.experience||withLocale('fr',()=>eventRequestPathLabel(request.servicePath)),
+      experienceEn:details.experienceEn||details.experience||withLocale('en',()=>eventRequestPathLabel(request.servicePath)),
+      date:request.preferredDate,time:request.eventTime,duration:details.duration,venue:request.location,
+      participants:request.guests,facilitation:details.facilitation,conditions:details.conditions,conditionsEn:details.conditionsEn,
+      included:[details.included,...(request.inventoryItems||[]).map(row=>row.name+' × '+row.quantity),
+        request.customKit?.sizeLabel].filter(Boolean).join(' · ')},
+    items:request.quoteLines?.length?request.quoteLines:[{name:request.quoteDescription||request.eventType,
+      en:request.quoteDescription||request.eventType,qty:1,unitPrice:request.quoteSubtotal,lineTotal:request.quoteSubtotal}],
+    subtotal:request.quoteSubtotal,discount:request.quoteDiscount||0,shipping:request.quoteShipping,taxes:request.quoteTaxLines,
+    total:request.quoteAmount,paymentMethod:'Stripe',
+    policies:legal.policySet(db,['sales','privateEvents',...(request.servicePath==='custom'?['studio']:[])],legacySalesPolicy())
+  };
+}
+function eventProposalView(request) {
+  if(!request.quoteSnapshot)return {};
+  const snapshot=request.quoteAgreement?.snapshot || request.quoteSnapshot;
+  return {
+    proposal:{fr:agreements.agreementBody(snapshot,'fr',request.reference),en:agreements.agreementBody(snapshot,'en',request.reference)},
+    ...(!request.quoteAgreement?{offer:agreements.offer(snapshot)}:{})
+  };
+}
+async function emailAcceptedEventAgreement(request) {
+  const record=request.quoteAgreement;
+  if(!record||!validEmail(request.email))return;
+  const lang=record.language;
+  return sendTransactionalEmail({
+    to:request.email,replyTo:'events',
+    subject:legal.t(lang,'Contrat accepté — ','Accepted agreement — ')+request.reference,
+    text:legal.t(lang,'Votre contrat est joint. Le paiement et la confirmation de l’événement font l’objet de communications distinctes.',
+      'Your agreement is attached. Payment and event confirmation are handled separately.'),
+    attachments:await contractAttachments(record),idempotencyKey:'event-agreement-'+request.id+'-'+request.quoteRevision
+  });
+}
+app.get('/api/event-quotes/:token/proposal.pdf',async(req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  const request=findEventRequestByPaymentToken(readDB(),req.params.token);
+  if(!request||!eventQuoteTokenIsValid(request)||!request.quoteSnapshot)return res.sendStatus(404);
+  try{
+    const language=I18n.normalize(req.query.lang || request.quoteAgreement?.language || req.locale);
+    const bytes=await agreements.agreementPdf(request.quoteAgreement || {reference:request.reference,snapshot:request.quoteSnapshot},language);
+    res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
+      .type('application/pdf').attachment('arty-event-proposal.pdf').send(bytes);
+  }catch{res.sendStatus(500);}
+});
+app.post('/api/event-quotes/:token/respond',async(req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  const db=readDB(),request=findEventRequestByPaymentToken(db,req.params.token);
+  if(!request||!eventQuoteTokenIsValid(request)||!request.quoteSnapshot||request.status==='fermée')return res.sendStatus(404);
+  const input=req.body||{};
+  if(!['sent','viewed','modification_requested'].includes(request.quoteStage) || request.quoteAgreement ||
+    request.paymentReference || request.quotePaymentSetup || Number(input.revision)!==request.quoteRevision)return res.sendStatus(409);
+  if(input.action==='accept'){
+    const offer=agreements.verify(input.token,request.quoteSnapshot);
+    if(!offer||!agreements.acceptanceValid(input))return res.sendStatus(409);
+    request.quoteAgreement=agreements.accept(input,request.quoteSnapshot,request.reference,{
+      revision:request.quoteRevision,frenchDeliveredAt:new Date(offer.issuedAt).toISOString(),channel:'online'
+    });
+    request.quoteStage='accepted';
+    request.locale=input.language;
+  }else if(input.action==='decline'||input.action==='request_change'){
+    const message=legal.text(input.message,1400);
+    if(input.action==='request_change'&&!message)return res.sendStatus(400);
+    request.quoteStage=input.action==='decline'?'declined':'modification_requested';
+    request.quoteContactResponse={action:input.action,message,at:new Date().toISOString(),revision:request.quoteRevision};
+    (request.quoteResponses ||= []).push(request.quoteContactResponse);
+  }else{return res.sendStatus(400);}
+  request.updatedAt=new Date().toISOString();
+  writeDB(db);
+  if(input.action==='accept'){
+    try{await emailAcceptedEventAgreement(request);}catch(error){console.error('Quote agreement delivery failed:',error.name);}
+  }
+  res.set('Cache-Control','private, no-store').json({...publicEventQuoteView(request),...eventProposalView(request)});
+});
+app.post('/api/admin/event-requests/:id/agreement',fullAdminOnly,async(req,res)=>{
+  const db=readDB(),request=paymentTarget(db,'event',req.params.id);
+  const input=req.body||{},evidence=legal.text(input.evidence,1200);
+  if(!request?.quoteSnapshot)return res.sendStatus(404);
+  if(!evidence||!agreements.acceptanceValid(input)||request.quoteAgreement||
+    !['sent','viewed','modification_requested'].includes(request.quoteStage)||
+    Number(input.revision)!==request.quoteRevision||!eventQuoteTokenIsValid(request))return res.sendStatus(409);
+  request.quoteAgreement=agreements.accept(input,request.quoteSnapshot,request.reference,{
+    revision:request.quoteRevision,channel:'staff-evidence',actor:req.session.email,evidence
+  });
+  request.quoteStage='accepted';
+  request.locale=input.language;
+  legal.audit(db,'outside-quote-acceptance',req.session.email,{reference:request.reference,revision:request.quoteRevision});
+  writeDB(db);
+  try{await emailAcceptedEventAgreement(request);}catch(error){console.error('Quote agreement delivery failed:',error.name);}
+  res.json({success:true,request:publicEventQuoteView(request)});
+});
+app.post('/api/admin/event-requests/:id/agreement-confirmation',fullAdminOnly,async(req,res)=>{
+  const db=readDB(),request=paymentTarget(db,'event',req.params.id);
+  if(!request?.quoteAgreement || request.quotePaymentStatus!=='paid' || request.paymentResolution?.required ||
+    !request.preferredDate||!request.eventTime||!request.location)return res.sendStatus(409);
+  if(!request.quoteConfirmedAt){
+    request.quoteConfirmedAt=new Date().toISOString();
+    request.quoteStage='confirmed';
+    legal.audit(db,'event-confirmed',req.session.email,{reference:request.reference,revision:request.quoteRevision});
+    writeDB(db);
+    const lang=request.quoteAgreement.language;
+    try{
+      await sendTransactionalEmail({to:request.email,replyTo:'events',idempotencyKey:'event-confirmed-'+request.id+'-'+request.quoteRevision,
+        subject:legal.t(lang,'Événement confirmé — ','Event confirmed — ')+request.reference,
+        text:[request.eventType,request.preferredDate,request.eventTime,request.location].filter(Boolean).join(' · '),
+        attachments:await contractAttachments(request.quoteAgreement,request.quotePaidAt)});
+    }catch(error){console.error('Event confirmation delivery failed:',error.name);}
+  }
+  res.json(publicEventQuoteView(request));
+});
+
 app.get('/api/event-quotes/:token', (req, res) => {
   const db = readDB();
   const request = findEventRequestByPaymentToken(db, req.params.token);
   if (!request || !eventQuoteTokenIsValid(request)) return res.status(404).json({ error:I18n.t('Ce lien de paiement est invalide ou expiré') });
-  res.set('Cache-Control', 'private, no-store');
-  res.json(publicEventQuoteView(request));
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  if(request.quoteStage==='sent'){
+    request.quoteStage='viewed';request.quoteViewedAt=new Date().toISOString();writeDB(db);
+  }
+  res.json({...publicEventQuoteView(request),...eventProposalView(request)});
 });
 
 app.post('/api/event-quotes/:token/payment', async (req, res) => {
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  let release;
   try {
     if (!isStripeEnabled()) return res.status(503).json({error:I18n.t('Le paiement Stripe n’est pas disponible')});
     const initial = readDB();
     const request = findEventRequestByPaymentToken(initial,req.params.token);
     if (!request || !eventQuoteTokenIsValid(request) || request.status === 'fermée') return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
     if (request.quotePaidAt) return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
+    if (request.quoteRevision && !request.quoteAgreement) return res.status(409).json({
+      code:'agreement_required',error:I18n.t('Consultez et acceptez le devis en vigueur avant de payer.')
+    });
+    release=claimEventQuoteOperation(request.id);
+    if (!release) return res.status(409).json({error:I18n.t('Une opération de paiement est déjà en cours.')});
     if (money(request.quoteAmount) < 0.5) return res.status(400).json({error:I18n.t('Le montant du devis est invalide')});
     if (!request.paymentReference && !request.quotePaymentSetup) {
       request.quotePaymentSetup = { key:crypto.randomUUID(), createdAt:new Date().toISOString() };
+      if(request.quoteAgreement)request.quoteStage='payment_pending';
       writeDB(initial);
     }
     if (!request.paymentReference && !stripeState.canRetryOperation(request.quotePaymentSetup.createdAt)) {
@@ -2656,14 +2909,18 @@ app.post('/api/event-quotes/:token/payment', async (req, res) => {
       }
       return res.json({success:true,paid:true,quote:publicEventQuoteView(synced)});
     }
+    if(intent.status==='processing'||intent.status==='requires_capture')return res.json({success:true,processing:true,quote:publicEventQuoteView(synced)});
     if (!eventQuoteTokenIsValid(synced) || synced.status === 'fermée' || intent.status === 'canceled') return res.status(409).json({error:I18n.t('Contactez ARTY pour obtenir un nouveau lien de paiement.')});
     res.json({success:true,publishableKey:process.env.STRIPE_PUBLISHABLE_KEY || '',clientSecret:intent.client_secret || '',paymentIntentId:intent.id,quote:publicEventQuoteView(synced)});
   } catch (error) {
     console.error('Event quote payment error:',error.message);
     res.status(502).json({error:I18n.t('Impossible de préparer le paiement. Réessayez avec ce lien.')});
+  } finally {
+    release?.();
   }
 });
 app.post('/api/event-quotes/:token/confirm', async (req, res) => {
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
   try {
     let db = readDB();
     let request = findEventRequestByPaymentToken(db, req.params.token);
@@ -2683,7 +2940,7 @@ app.post('/api/event-quotes/:token/confirm', async (req, res) => {
     res.json({ success:true, paid:synced?.quotePaymentStatus === 'paid', quote:publicEventQuoteView(synced || request) });
   } catch (error) {
     console.error('Event quote confirmation error:', error);
-    res.status(500).json({ error:I18n.t('Impossible de confirmer le paiement: ') + error.message });
+    res.status(502).json({error:I18n.t('Impossible de confirmer le paiement. Réessayez avec ce lien.')});
   }
 });
 const CONTACT_CHANNELS = {
@@ -2746,7 +3003,7 @@ app.post('/api/contact', optionalAuth, async (req, res, next) => {
       if (previous.fingerprint !== normalized.fingerprint) return res.status(409).json({ error:I18n.language() === 'en' ? 'This submission has changed. Please send a new request.' : 'Cet envoi a été modifié. Veuillez créer une nouvelle demande.' });
       return res.json(receipt(previous));
     }
-    const { contact, ticket } = contactCore.create(normalized, db, req.session, req.locale, req.body?.marketingAttribution);
+    const { contact, ticket } = contactCore.create(normalized, db, req.session, req.locale, privacyConsent.attribution(req,marketingCore,req.body?.marketingAttribution));
     db.contactRequests.push(contact);
     db.supportRequests = Array.isArray(db.supportRequests) ? db.supportRequests : [];
     db.supportRequests.push(ticket);
@@ -3193,6 +3450,7 @@ async function uploadProductImage(req, res) {
 }
 app.post('/api/admin/product-images', adminOnly, uploadProductImage);
 app.post('/api/admin/site-content/about/photos', adminOnly, uploadProductImage);
+app.post('/api/privacy/preferences',privacyConsent.savePreferences);
 app.get('/api/site-content/about/teaser', (req, res) => {
   const sections = about.normalizeAboutSections(readDB().aboutPage?.sections);
   res.set('Cache-Control','no-cache').json({ html:about.renderTeaser(sections,req.locale) });
@@ -3466,27 +3724,34 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
   const i = (db.eventRequests || []).findIndex(r => r.id === parseInt(req.params.id));
   if (i === -1) return res.status(404).json({ error: I18n.t('Non trouvé') });
   const current = db.eventRequests[i];
-  const allowedStatuses = ['nouvelle','en étude','contactée','devis préparé','paiement prêt','payée','fermée'];
+  const permitted=req.session.role==='admin'||req.session.permissions?.includes('events')||
+    sessionHasCrmManagerAccess(req.session)||String(current.crm?.owner||'').toLowerCase()===req.session.email.toLowerCase();
+  if(!permitted)return res.sendStatus(403);
+  const allowedStatuses = ['nouvelle','en étude','contactée','devis préparé','paiement prêt','fermée'];
   const requestedStatus = allowedStatuses.includes(String(req.body.status || '')) ? String(req.body.status) : current.status;
   const nextStatus = current.quoteRefundStatus==='refunded'||current.quotePaymentStatus==='refunded' ? 'remboursée' : current.quotePaymentStatus==='paid'||current.quotePaymentStatus==='refund_pending' ? 'payée' : requestedStatus;
-  const financialLocked=Boolean(current.quotePaidAt || current.quotePaymentSetup || (current.paymentReference && current.quotePaymentStatus !== 'cancelled'))||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
+  if(requestedStatus==='fermée'&&current.status!=='fermée'&&(current.quoteRevision||current.paymentReference||current.quotePaymentSetup)){
+    return res.status(409).json({error:I18n.t('Résolvez la tentative de paiement avant de fermer le devis.')});
+  }
+  const financialLocked=Boolean(current.paymentTokenHash||current.quoteSnapshot||current.quotePaidAt||current.quotePaymentSetup||current.paymentReference)||['paid','refund_pending','refunded'].includes(String(current.quotePaymentStatus||''));
   const pricing=financialLocked?{
     quoteSubtotal:money(current.quoteSubtotal??current.quoteAmount??0),quoteShipping:money(current.quoteShipping||0),quoteTaxTotal:money(current.quoteTaxTotal||0),
     quoteTaxLines:Array.isArray(current.quoteTaxLines)?current.quoteTaxLines:[],quoteTaxProvince:current.quoteTaxProvince||'',quoteTaxRate:Number(current.quoteTaxRate||0),
     quoteAmount:money(current.quoteAmount||0),quoteAddress:eventQuoteAddress(current)
   }:eventQuotePricing(db,current,req.body||{});
+  if(pricing.error)return res.status(400).json({error:pricing.error});
   db.eventRequests[i] = {
     ...current,
     ...pricing,
     status:nextStatus,
     adminNote:String(req.body.adminNote ?? current.adminNote ?? '').trim().slice(0, 3000),
-    quoteDescription:String(req.body.quoteDescription ?? current.quoteDescription ?? '').trim().slice(0, 3000),
+    quoteDescription:financialLocked?current.quoteDescription:String(req.body.quoteDescription ?? current.quoteDescription ?? '').trim().slice(0, 3000),
+    quoteStage:current.quoteRevision&&requestedStatus==='fermée'?'cancelled':current.quoteStage,
     updatedAt:new Date().toISOString()
   };
   applyEventQuotePricing(db.eventRequests[i],pricing);
   const workflowRequest=db.eventRequests[i];
-  if (nextStatus === 'payée') crmCore.syncEventWorkflow(db, workflowRequest.id, 'manual_paid', req.session.email || 'admin');
-  else if (nextStatus === 'devis préparé' || pricing.quoteSubtotal > 0) crmCore.syncEventWorkflow(db, workflowRequest.id, 'quote_drafted', req.session.email || 'admin');
+  if (!financialLocked && (nextStatus === 'devis préparé' || pricing.quoteSubtotal > 0)) crmCore.syncEventWorkflow(db, workflowRequest.id, 'quote_drafted', req.session.email || 'admin');
   else if (nextStatus === 'contactée') crmCore.syncEventWorkflow(db, workflowRequest.id, 'contacted', req.session.email || 'admin');
   writeDB(db);
   if (nextStatus === 'payée') await syncEventRequestCalendar(workflowRequest.id);
@@ -3497,15 +3762,119 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
   const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
   if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase())return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
-  if ((request.paymentReference || request.quotePaymentSetup) && request.quotePaymentStatus !== 'cancelled') return res.status(409).json({error:I18n.t('Ce devis a déjà une tentative de paiement. Le lien actuel doit être utilisé.')});
   const pricing=eventQuotePricing(db,request,req.body||{});
+  if(pricing.error)return res.status(400).json({error:pricing.error});
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
   res.json({success:true,...pricing});
 });
+const eventQuoteOperations = new Set();
+
+function claimEventQuoteOperation(id) {
+  const key = String(id);
+  if (eventQuoteOperations.has(key)) return null;
+  eventQuoteOperations.add(key);
+  return () => eventQuoteOperations.delete(key);
+}
+
+function eventQuotePaymentKey(request) {
+  return JSON.stringify([request.paymentTokenHash,request.paymentReference,request.quotePaymentSetup?.key,request.quoteAmount]);
+}
+
+function preserveEventQuoteRevision(request) {
+  if (!request.paymentTokenHash && !request.quoteRevision && !request.quoteAgreement) return;
+  (request.quoteHistory ||= []).push({
+    revision:request.quoteRevision || 1,
+    stage:request.quoteStage || request.quotePaymentStatus,
+    supersededAt:new Date().toISOString(),
+    snapshot:publicEventQuoteView(request),
+    ...(request.quoteAgreement ? {agreement:request.quoteAgreement} : {}),
+    ...(request.quoteContactResponse ? {response:request.quoteContactResponse} : {})
+  });
+}
+
+async function retireEventQuoteAttempt(request) {
+  if (!request.paymentReference && !request.quotePaymentSetup) {
+    if (['pending','processing','paid','refund_pending','refunded'].includes(request.quotePaymentStatus)) {
+      return {blocked:true,error:I18n.t('Le statut de ce paiement doit être vérifié par ARTY.')};
+    }
+    return {};
+  }
+  if (!request.paymentReference && !stripeState.canRetryOperation(request.quotePaymentSetup?.createdAt)) {
+    return {blocked:true,error:I18n.t('Le statut de ce paiement doit être vérifié par ARTY.')};
+  }
+  let intent = request.paymentReference ? await retrieveStripePaymentIntent(request.paymentReference) :
+    await createStripePaymentIntentForEventQuote(request);
+  if (!eventMatchesIntent(request,intent)) return {blocked:true,error:I18n.t('Paiement non associé à ce devis')};
+
+  if (['requires_payment_method','requires_confirmation','requires_action'].includes(intent.status)) {
+    try {
+      intent = await stripeRequest('POST',`/v1/payment_intents/${encodeURIComponent(intent.id)}/cancel`,{
+        cancellation_reason:'abandoned'
+      },{'Idempotency-Key':'arty-retire-event-intent-'+intent.id});
+    } catch {
+      // Payment confirmation can win the race against cancellation at Stripe.
+      // Resolve the current provider state before deciding whether to rotate.
+      intent = await retrieveStripePaymentIntent(intent.id);
+    }
+  }
+  if (!eventMatchesIntent(request,intent)) return {blocked:true,error:I18n.t('Paiement non associé à ce devis')};
+  if (intent.status === 'canceled') return {intentId:intent.id};
+  if (['succeeded','processing','requires_capture'].includes(intent.status)) {
+    const db = readDB();
+    const latest = paymentTarget(db,'event',request.id);
+    if (latest && eventQuotePaymentKey(latest) === eventQuotePaymentKey(request)) {
+      const synced = syncEventRequestFromStripePaymentIntent(db,intent,'quote-replacement');
+      if (synced) writeDB(db);
+      if (synced?.quotePaidAt && !synced.paymentResolution?.required) {
+        await syncEventRequestCalendar(synced.id);
+        await deliverEventQuotePaidEmail(synced.id);
+      }
+    }
+  }
+  return {blocked:true,error:I18n.t('Le paiement de ce devis doit être résolu avant de le remplacer.')};
+}
+
+app.post('/api/admin/event-requests/:id/agreement-cancellation',fullAdminOnly,async(req,res)=>{
+  const initial=paymentTarget(readDB(),'event',req.params.id);
+  const reason=legal.text(req.body?.reason,600);
+  if(!initial?.quoteRevision||!reason)return res.sendStatus(400);
+  if(initial.quotePaidAt||initial.quoteStage==='cancelled')return res.sendStatus(409);
+  const release=claimEventQuoteOperation(initial.id);
+  if(!release)return res.sendStatus(409);
+  try{
+    const retired=await retireEventQuoteAttempt(initial);
+    if(retired.blocked)return res.status(409).json({error:retired.error});
+    const session=getSession(req),db=readDB(),request=paymentTarget(db,'event',initial.id);
+    if(session?.role!=='admin')return res.sendStatus(403);
+    if(!request||request.quotePaidAt||eventQuotePaymentKey(request)!==eventQuotePaymentKey(initial))return res.sendStatus(409);
+    if(retired.intentId){
+      request.paymentReference=retired.intentId;
+      request.quotePaymentStatus='cancelled';
+    }
+    request.status='fermée';
+    request.quoteStage='cancelled';
+    request.updatedAt=new Date().toISOString();
+    legal.audit(db,'event-proposal-cancelled',session.email,{reference:request.reference,revision:request.quoteRevision,reason});
+    writeDB(db);
+    try{
+      const lang=request.quoteAgreement?.language||request.locale;
+      await sendTransactionalEmail({to:request.email,replyTo:'events',idempotencyKey:'event-cancelled-'+request.id+'-'+request.quoteRevision,
+        subject:legal.t(lang,'Proposition annulée — ','Proposal cancelled — ')+request.reference,
+        text:legal.t(lang,'Cette proposition a été annulée. Communiquez avec nous pour toute question.',
+          'This proposal has been cancelled. Contact us with any questions.'),
+        attachments:await contractAttachments(request.quoteAgreement)});
+    }catch(error){console.error('Quote cancellation delivery failed:',error.name);}
+    res.json(publicEventQuoteView(request));
+  }catch(error){
+    console.error('Quote cancellation verification failed:',error.name);
+    res.sendStatus(502);
+  }finally{release();}
+});
+
 app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, res) => {
-  const db = readDB();
-  const request = (db.eventRequests || []).find(item => item.id === parseInt(req.params.id));
+  let db = readDB();
+  let request = (db.eventRequests || []).find(item => item.id === parseInt(req.params.id));
   if (!request) return res.status(404).json({ error:I18n.t('Demande non trouvée') });
   const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
   if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase()){
@@ -3514,31 +3883,75 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });
   if(['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||'')))return res.status(409).json({error:I18n.t('Ce devis est déjà payé ou en cours de remboursement')});
   const pricing=eventQuotePricing(db,request,req.body||{});
-  if (pricing.quoteSubtotal < 0.5) return res.status(400).json({ error:I18n.t('Entrez un montant de devis valide') });
+  if (pricing.error) return res.status(400).json({error:pricing.error});
+  if (pricing.quoteSubtotal < 0.5 || pricing.quoteAmount < 0.5) return res.status(400).json({ error:I18n.t('Entrez un montant de devis valide') });
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
-  applyEventQuotePricing(request,pricing);
-  request.quoteDescription = String(req.body.quoteDescription ?? request.quoteDescription ?? '').trim().slice(0, 3000);
-  request.adminNote = String(req.body.adminNote ?? request.adminNote ?? '').trim().slice(0, 3000);
-  const rawToken = crypto.randomBytes(30).toString('hex');
-  request.paymentTokenHash = hashToken(rawToken);
-  request.paymentLinkCreatedAt = new Date().toISOString();
-  request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${I18n.language()}#/event-quote/${rawToken}`;
-  request.paymentReference = '';
-  delete request.quotePaymentSetup;
-  request.quotePaymentStatus = 'ready';
-  request.status = 'paiement prêt';
-  request.updatedAt = new Date().toISOString();
-  writeDB(db);
-  const emailResult = await sendEventQuotePaymentLinkEmail(request);
-  const latest = readDB();
-  const saved = (latest.eventRequests || []).find(item => item.id === request.id);
-  if (saved && saved.paymentTokenHash === request.paymentTokenHash) {
-    saved.quoteEmailDelivery = { status:emailResult.status, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
-    if (emailResult.status === 'sent') crmCore.syncEventWorkflow(latest, saved.id, 'quote_sent', req.session.email || 'admin', { reopen:true });
-    writeDB(latest);
+  const operation = claimEventQuoteOperation(request.id);
+  if (!operation) return res.status(409).json({error:I18n.t('Une opération de paiement est déjà en cours.')});
+  try {
+    const retired = await retireEventQuoteAttempt(request);
+    if (retired.blocked) return res.status(409).json({error:retired.error});
+    const latestSession=getSession(req);
+    if(!latestSession)return res.sendStatus(401);
+    db = readDB();
+    const latestRequest = paymentTarget(db,'event',request.id);
+    if (!latestRequest || latestRequest.quotePaidAt || eventQuotePaymentKey(latestRequest) !== eventQuotePaymentKey(request)) {
+      return res.status(409).json({error:I18n.t('Le paiement du devis a changé. Actualisez la demande.')});
+    }
+    if(latestSession.role!=='admin'&&!latestSession.permissions?.includes('events')&&
+      !sessionHasCrmManagerAccess(latestSession)&&String(latestRequest.crm?.owner||'').trim().toLowerCase()!==String(latestSession.email||'').trim().toLowerCase()){
+      return res.sendStatus(403);
+    }
+    request = latestRequest;
+    if (retired.intentId) (request.quotePaymentAttempts ||= []).push({
+      reference:retired.intentId, amount:request.quoteAmount, status:'canceled',
+      revision:request.quoteRevision || 1, retiredAt:new Date().toISOString()
+    });
+    preserveEventQuoteRevision(request);
+    applyEventQuotePricing(request,pricing);
+    request.quoteDescription = String(req.body.quoteDescription ?? request.quoteDescription ?? '').trim().slice(0, 3000);
+    request.adminNote = String(req.body.adminNote ?? request.adminNote ?? '').trim().slice(0, 3000);
+    const rawToken = crypto.randomBytes(30).toString('hex');
+    request.paymentTokenHash = hashToken(rawToken);
+    request.paymentLinkCreatedAt = new Date().toISOString();
+    request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${I18n.language()}#/event-quote/${rawToken}`;
+    request.quoteRevision = (Number(request.quoteRevision) || (request.quoteHistory?.length ? 1 : 0)) + 1;
+    request.quoteStage = 'sent';
+    delete request.quoteConfirmedAt;
+    delete request.quoteViewedAt;
+    delete request.quoteAgreement;
+    delete request.quoteContactResponse;
+    request.paymentReference = '';
+    delete request.paymentLastEventCreated;
+    delete request.paymentLastSyncedAt;
+    delete request.paymentLastSource;
+    delete request.paymentResolution;
+    delete request.quotePaymentSetup;
+    request.quotePaymentStatus = 'ready';
+    request.status = 'paiement prêt';
+    request.updatedAt = new Date().toISOString();
+    request.quoteDetails = ['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn'].reduce((result,key)=>{
+      result[key]=legal.text(req.body?.quoteDetails?.[key],key.startsWith('conditions')?2800:500);
+      return result;
+    },{});
+    request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
+    writeDB(db);
+    const emailResult = await sendEventQuotePaymentLinkEmail(request);
+    const latest = readDB();
+    const saved = (latest.eventRequests || []).find(item => item.id === request.id);
+    if (saved && saved.paymentTokenHash === request.paymentTokenHash) {
+      saved.quoteEmailDelivery = { status:emailResult.status, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
+      if (emailResult.status === 'sent') crmCore.syncEventWorkflow(latest, saved.id, 'quote_sent', req.session.email || 'admin', { reopen:true });
+      writeDB(latest);
+    }
+    res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, emailStatus:emailResult.status });
+  } catch (error) {
+    console.error('Event quote replacement failed:',error.code || error.type || error.name);
+    return res.status(502).json({error:I18n.t('Impossible de vérifier le paiement précédent. Le devis actuel est conservé.')});
+  } finally {
+    operation();
   }
-  res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, emailStatus:emailResult.status });
 });
 app.post('/api/admin/event-requests/:id/refund',adminOnly,(req,res)=>refundPayment('event',req,res));
 app.delete('/api/admin/event-requests/:id', adminOnly, (req, res) => {
@@ -4288,6 +4701,7 @@ function recomputeEventQuoteRefundState(request,actor='system:refund'){
   }else if(paidTotal>0&&refunded>=paidTotal-0.001){
     request.quoteRefundStatus='refunded';
     request.quotePaymentStatus='refunded';
+    if(request.quoteRevision)request.quoteStage='refunded';
     request.status='remboursée';
     request.paymentLinkExpiresAt=new Date().toISOString();
   }else if(refunded>0){
@@ -4830,6 +5244,9 @@ require('./post-event-routes').install({
     writeDB(db);
   }
 });
+
+legalRoutes.install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL:normalizePublicUrl,
+  rateLimit:createRateLimiter({windowMs:15*60*1000,max:8,scope:'privacy-request'})});
 
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 if (require.main === module) {

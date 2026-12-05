@@ -181,7 +181,7 @@ test('late success can reacquire available stock once and waits for a deliberate
 test('a lost checkout-setup response keeps stock held until the same provider attempt is cancelled',async () => {
   h.seed({kits:[h.kit(1,1)]});
   h.provider.extras.loseSetupResponse=true;
-  const unavailable=await h.api('/orders',{headers:{'X-Arty-Language':'en'},body:{items:[product],customer:h.customer,address:h.address}});
+  const unavailable=await h.checkout([product],{},{headers:{'X-Arty-Language':'en'}});
   assert.equal(unavailable.status,500);
   assert.equal(stored().kits[0].stockQty,0);
   assert.equal(stored().orders[0].paymentReference,'');
