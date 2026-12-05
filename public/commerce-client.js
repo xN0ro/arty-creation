@@ -114,7 +114,26 @@
       }catch{if(sequence===cartQuoteSequence)host.textContent=I18n.t('Impossible d’estimer la livraison. Le montant sera calculé au paiement.');}
     },150);
   }
-  function renderCheckoutCommerce(){const host=document.getElementById('checkoutCommerceTotals');if(!host)return;host.innerHTML=commerceRowsHTML(checkoutQuote)+freeShippingMessage(checkoutQuote);try{window.ARTYDiscountCheckout?.renderQuote?.(checkoutQuote)}catch{}}
+  function renderCheckoutCommerce(){
+    const host=document.getElementById('checkoutCommerceTotals');
+    if(!host)return;
+    const subtotal=document.querySelector('.checkout-summary-card .checkout-total-row strong');
+    if(subtotal&&checkoutQuote)subtotal.textContent=currency(checkoutQuote.subtotal);
+    host.innerHTML=commerceRowsHTML(checkoutQuote)+freeShippingMessage(checkoutQuote);
+    try{window.ARTYDiscountCheckout?.renderQuote?.(checkoutQuote)}catch{}
+  }
+  window.ArtyConfirmCheckoutQuote=function(pricing){
+    if(!pricing)return false;
+    const fields=['subtotal','discountTotal','shippingTotal','taxTotal','total','promoCode'];
+    const matches=checkoutQuote&&fields.every(key=>checkoutQuote[key]===pricing[key])&&
+      JSON.stringify(checkoutQuote.taxLines)===JSON.stringify(pricing.taxLines)&&
+      JSON.stringify(checkoutQuote.policyVersions)===JSON.stringify(pricing.policyVersions);
+    ++quoteSequence;
+    clearTimeout(quoteTimer);
+    checkoutQuote=pricing;
+    renderCheckoutCommerce();
+    return Boolean(matches);
+  };
   async function requestCheckoutQuote(){
     if((location.hash||'')!=='#/checkout'||!Array.isArray(cart)||!cart.length)return;
     const seq=++quoteSequence;const host=document.getElementById('checkoutCommerceTotals');if(host&&!checkoutQuote)renderCheckoutCommerce();

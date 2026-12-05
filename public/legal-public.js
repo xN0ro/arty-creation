@@ -3,7 +3,7 @@
   'use strict';
   const en=()=>window.I18n?.language?.()==='en'||document.documentElement.lang.startsWith('en');
   const copy=(fr,english)=>en()?english:fr;
-  const titles={'centre':['Centre juridique','Legal centre'],'privacy':['Confidentialité','Privacy Policy'],
+  const titles={'centre':['Toutes les politiques','All policies'],'privacy':['Confidentialité','Privacy Policy'],
     'sales':['Conditions de vente','Terms of Sale'],'privacy-request':['Demande de confidentialité','Privacy request']};
   function update(){
     for(const node of document.querySelectorAll('[data-legal-link]')){
@@ -11,6 +11,8 @@
       node.href=(en()?'/en':'')+'/legal'+path;
       node.textContent=copy(...titles[key]);
     }
+    const footer=document.querySelector('[data-legal-footer-heading]');
+    if(footer)footer.textContent=copy('Politiques','Policies');
     const tab=document.querySelector('[data-admin-tab-key="legal"]');
     if(tab)tab.textContent=copy('Documents juridiques','Legal & Compliance');
     for(const node of document.querySelectorAll('#mainFooter [data-privacy-preferences]')){
@@ -18,7 +20,6 @@
     }
   }
   document.addEventListener('click',event=>{
-    if(event.target.closest('[data-legal-print]'))window.print();
     if(event.target.closest('[data-privacy-preferences]')){
       if(window.ARTYMarketing)window.ARTYMarketing.openConsent();
       else location.assign((en()?'/en/':'/')+'#privacy-preferences');

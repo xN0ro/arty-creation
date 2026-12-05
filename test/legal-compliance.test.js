@@ -41,6 +41,8 @@ test('checkout requires the current reviewed contract and records a single accep
   assert.equal(review.status,200);
   assert.match(review.data.fr,/Sommaire de la commande/);
   assert.match(review.data.en,/Order summary/);
+  const pricing=await h.api('/checkout-quote',{body});
+  assert.deepEqual(review.data.pricing,pricing.data);
   assert.equal((await h.api('/orders',orderBody(body,{...proof(review.data.token,'en'),englishChoice:false}))).status,409);
   assert.equal((await h.api('/orders',orderBody({...body,customer:{...body.customer,email:'changed@example.test'}},proof(review.data.token)))).status,409);
   assert.equal(h.provider.created.size,0);
@@ -84,6 +86,38 @@ test('owner drafts remain private, approval protects versions, and case exports 
   assert.equal((await h.api(path+'/export',{...owner,body:{}})).status,400);
   assert.equal((await h.api(path,{...owner,method:'PATCH',body:{status:'verified',note:'Verified in controlled fixture.'}})).status,200);
   assert.equal((await h.api(path+'/export',{...owner,body:{}})).data.reviewRequired,true);
+});
+
+test('the policy centre searches live translations and links directly to browser-readable sections',async()=>{
+  const page=(url)=>h.api(url,{prefix:''});
+  const privacy=await page('/en/legal/privacy');
+  assert.equal(privacy.status,200);
+  assert.match(privacy.data,/Stripe processes card payments/);
+  assert.match(privacy.data,/Analytics and advertising/);
+  assert.doesNotMatch(privacy.data,/Download PDF/);
+  const fr=await page('/legal?q=expedier');
+  assert.match(fr.data,/<html lang="fr">/);
+  assert.match(fr.data,/\/legal\/sales#section-2/);
+  const sales=await page('/en/legal?q=shipping');
+  assert.match(sales.data,/\/en\/legal\/sales#section-2/);
+  const noMatch=await page('/en/legal?q=sensitive-fictional-term');
+  assert.match(noMatch.data,/0 results/);
+  const root=await page('/en/legal');
+  assert.match(root.data,/role="search"/);
+  assert.match(root.data,/\/en\/legal\/privacy#section-1/);
+  const draft=await h.api('/admin/legal/drafts/studio',{...owner,method:'PUT',body:{locales:locales('private-marker')}});
+  assert.equal(draft.status,200);
+  assert.equal((await page('/en/legal/studio')).status,404);
+  assert.doesNotMatch((await page('/en/legal?q=private-marker')).data,/Test summary private-marker/);
+  await h.api('/admin/legal/business',{...owner,method:'PUT',body:legalBusiness});
+  const publish=await h.api('/admin/legal/publish/studio',{...owner,body:{approve:true,reviewReference:'Test approval',
+    effectiveDate:publicationDate(),revision:draft.data.revision}});
+  assert.equal(publish.status,200);
+  assert.match((await page('/en/legal?q=private-marker')).data,/\/en\/legal\/studio/);
+  const published=await page('/en/legal/studio');
+  assert.match(published.data,/Test summary private-marker/);
+  assert.match(published.data,/Effective date/);
+  assert.doesNotMatch(published.data,/Download PDF/);
 });
 
 test('private quote replacement cancels the previous attempt and archives its accepted revision',async()=>{
