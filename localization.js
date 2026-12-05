@@ -3,14 +3,14 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const I18n = require('./public/i18n-core');
 const context = new AsyncLocalStorage();
 I18n.setLanguageProvider(() => context.getStore() || 'fr');
-const fields = ['name','title','subtitle','shortDesc','description','imageAlt','includes','duration','hostNote','note','label','message','discountLabel','productLabel','sizeLabel','eventType','videoTitle','videoUrl','customerLabel','keywords','tags','materials','steps'];
+const fields = ['name','title','subtitle','shortDesc','description','imageAlt','includes','duration','hostNote','note','label','message','discountLabel','productLabel','sizeLabel','addOnLabels','selectionLabel','eventType','videoTitle','videoUrl','customerLabel','keywords','tags','materials','steps'];
 const translationLimits = { description:12000, materials:4000, steps:12000 };
 
 function translations(raw, existing = {}) {
   const input = { ...(existing.en || {}), ...(raw?.en && typeof raw.en === 'object' ? raw.en : {}) };
   const en = {};
   for (const field of fields) {
-    if (field === 'includes' && Array.isArray(input[field])) en[field] = input[field].slice(0,24).map(value => String(value).trim().slice(0,240));
+    if (['includes','addOnLabels'].includes(field) && Array.isArray(input[field])) en[field] = input[field].slice(0,24).map(value => String(value).trim().slice(0,240));
     else if (typeof input[field] === 'string') en[field] = input[field].trim().slice(0,translationLimits[field] || 2000);
   }
   return { en };

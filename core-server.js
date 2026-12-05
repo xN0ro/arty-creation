@@ -27,6 +27,7 @@ const orderCancellation = require('./order-cancellation');
 const marketingCore = require('./marketing-core');
 const { installStorefrontPages, eventPlace, withProductTutorials } = require('./storefront-pages');
 const productStorefront = require('./public/product-storefront');
+const productOptions = require('./product-options');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
@@ -299,6 +300,7 @@ function normalizeDB(db = {}) {
     inventoryMovements: Array.isArray(db.inventoryMovements) ? db.inventoryMovements : [],
     bundleDealRules: Array.isArray(db.bundleDealRules) ? db.bundleDealRules : [],
     productTemplates: Array.isArray(db.productTemplates) ? db.productTemplates : [],
+    productOptionsVersion: Math.max(productOptions.VERSION, Number(db.productOptionsVersion) || 0),
     counters: db.counters && typeof db.counters === 'object'
       ? { ...db.counters, eventId: Math.max(0, Number(db.counters.eventId) || 0) }
       : { eventId: 0 },
@@ -386,14 +388,13 @@ function initializeDB() {
   ensureDBDir();
 
   if (fs.existsSync(DB_PATH)) {
+    let db;
     try {
-      const db = readDB();
-      ensureEventIdentityState(db);
-      writeDB(db);
-      return;
+      db = readDB();
     } catch (err) {
       console.error('DB file is unreadable. Trying backup...', err.message);
       if (fs.existsSync(DB_BACKUP_PATH)) {
+        productOptions.backupBeforeMigration(DB_BACKUP_PATH);
         const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
         ensureEventIdentityState(backup);
         database.replace(backup, { preserveBackup: true });
@@ -401,9 +402,14 @@ function initializeDB() {
       }
       throw err;
     }
+    productOptions.backupBeforeMigration(DB_PATH);
+    ensureEventIdentityState(db);
+    writeDB(db);
+    return;
   }
 
   if (fs.existsSync(DB_BACKUP_PATH)) {
+    productOptions.backupBeforeMigration(DB_BACKUP_PATH);
     const backup = normalizeDB(safeReadJSON(DB_BACKUP_PATH));
     ensureEventIdentityState(backup);
     console.warn('Primary database is missing. Recovering the existing backup.');
@@ -1952,7 +1958,11 @@ function orderEmailItemsHTML(order) {
     const qty = Math.max(1, Number(item.qty) || 1);
     const lineTotal = Number(item.lineTotal ?? ((Number(item.price) || 0) * qty));
     const quantityLabel = item.type === 'event-ticket' ? I18n.msg`Accès pour ${qty} personne${qty > 1 ? 's' : ''}` : I18n.msg`Quantité : ${qty}`;
-    return `<tr><td style="padding:14px 0;border-bottom:1px solid #ece4da;color:#332b22;font-size:14px;line-height:1.5"><strong>${escapeEmailHTML(item.name || I18n.t('Article ARTY'))}</strong><br><span style="color:#7a6e62;font-size:12px">${escapeEmailHTML(quantityLabel)}</span></td><td align="right" valign="top" style="padding:14px 0 14px 16px;border-bottom:1px solid #ece4da;color:#332b22;font-size:14px;font-weight:800;white-space:nowrap">${I18n.currency(money(lineTotal).toFixed(2))}</td></tr>`;
+    const detail = item.customData?.kind === 'configured-kit' ? item.customData.selectionLabel :
+      (item.customData?.items || []).filter(product => product.canvasTracing).map(product =>
+        `${product.name} × ${product.qty} · ${productStorefront.canvasLabel(product.canvasTracing,I18n.language())}`
+      ).join(' / ');
+    return `<tr><td style="padding:14px 0;border-bottom:1px solid #ece4da;color:#332b22;font-size:14px;line-height:1.5"><strong>${escapeEmailHTML(item.name || I18n.t('Article ARTY'))}</strong><br><span style="color:#7a6e62;font-size:12px">${escapeEmailHTML(quantityLabel)}${detail?` · ${escapeEmailHTML(detail)}`:''}</span></td><td align="right" valign="top" style="padding:14px 0 14px 16px;border-bottom:1px solid #ece4da;color:#332b22;font-size:14px;font-weight:800;white-space:nowrap">${I18n.currency(money(lineTotal).toFixed(2))}</td></tr>`;
   }).join('');
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">${rows}</table>`;
 }
@@ -2831,7 +2841,8 @@ app.get('/api/admin/kits', adminOnly, (req, res) => {
   const db=readDB(),canInventory=req.session?.role==='admin'||(req.session?.permissions||[]).includes('inventory');
   const rows=(db.kits||[]).map(k=>{
     const kit = req.session?.role === 'admin' ? k : suppressLegacyPlayback(k, db);
-    const enriched=enrichPublicKit(kit,db);
+    const enriched=enrichPublicKit(productOptions.resolveKit(db,kit),db);
+    enriched.manualInStock=k.inStock!==false;
     if(canInventory)return enriched;
     const {stockQty,lowStockThreshold,trackInventory,isLowStock,...withoutInventory}=enriched;
     return withoutInventory;
@@ -3182,14 +3193,24 @@ async function uploadProductImage(req, res) {
 app.post('/api/admin/product-images', adminOnly, uploadProductImage);
 installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
 
+function productOptionError(fr, en) {
+  invalidProduct(I18n.language()==='en' ? en : fr);
+}
+
 function normalizeProductTemplatePayload(body, existing = {}) {
+  const canvasTracingDefault=body.canvasTracingDefault ?? existing.canvasTracingDefault ?? 'pretraced';
+  productOptions.validateTracing(canvasTracingDefault,productOptionError);
+  for (const field of ['sizeOptions','addOns']) {
+    if (body[field] !== undefined) productOptions.validateChoices(body[field],productOptionError,field);
+  }
   return {
+    canvasTracingDefault,
     translations: normalizeTranslations(body.translations,existing.translations),
     name: String(body.name ?? existing.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
     includes: normalizeProductIncludes(body.includes ?? existing.includes),
     ...(body.includedItems===undefined?{}:{includedItems:validateIncludedItems(body.includedItems)}),
-    sizeOptions: normalizeProductChoices(body.sizeOptions ?? existing.sizeOptions, 'size'),
-    addOns: normalizeProductChoices(body.addOns ?? existing.addOns, 'addon')
+    sizeOptions: normalizeProductChoices(body.sizeOptions ?? existing.sizeOptions, 'size', existing.sizeOptions),
+    addOns: normalizeProductChoices(body.addOns ?? existing.addOns, 'addon', existing.addOns)
   };
 }
 app.get('/api/admin/product-templates', adminOnly, (req, res) => {
@@ -3207,11 +3228,30 @@ app.post('/api/admin/product-templates', adminOnly, (req, res) => {
   writeDB(db);
   res.json({ success: true, template });
 });
+app.put('/api/admin/product-templates/:id', adminOnly, (req, res) => {
+  const db = readDB();
+  const index = db.productTemplates.findIndex(template => String(template.id) === req.params.id);
+  if (index < 0) return res.status(404).json({ error:I18n.t('Modèle non trouvé') });
+  const previous = db.productTemplates[index];
+  let template;
+  try {
+    template = { ...previous, ...normalizeProductTemplatePayload(req.body, previous), updatedAt:new Date().toISOString() };
+  } catch (error) {
+    if (error.productValidation) return res.status(400).json({ error:error.message });
+    throw error;
+  }
+  if (!template.name) return res.status(400).json({ error:I18n.t('Nom du modèle requis') });
+  db.productTemplates[index] = template;
+  writeDB(db);
+  res.json({ success:true, template });
+});
 app.delete('/api/admin/product-templates/:id', adminOnly, (req, res) => {
   const db = readDB();
-  const before = (db.productTemplates || []).length;
-  db.productTemplates = (db.productTemplates || []).filter(template => String(template.id) !== String(req.params.id));
-  if (db.productTemplates.length === before) return res.status(404).json({ error: I18n.t('Modèle non trouvé') });
+  const id = req.params.id;
+  if (!db.productTemplates.some(template => String(template.id) === id)) return res.status(404).json({ error:I18n.t('Modèle non trouvé') });
+  db.kits = db.kits.map(kit => String(kit.optionTemplateId) === id ?
+    productOptions.applyLink(db, kit, {optionTemplateId:null}, productOptionError) : kit);
+  db.productTemplates = db.productTemplates.filter(template => String(template.id) !== id);
   writeDB(db);
   res.json({ success: true });
 });
@@ -3234,15 +3274,65 @@ function saveAdminKit(req,res) {
   if (editing && index<0) return res.status(404).json({error:I18n.t('Non trouvé')});
   const previous=db.kits[index] || {};
   if (!editing && (!String(req.body.name || '').trim() || req.body.price == null || req.body.price === '')) return res.status(400).json({error:I18n.t('Nom et prix requis')});
-  let payload;
-  try { payload=adminKitPayload(req,previous); }
+  let payload, linked;
+  try {
+    const {optionTemplateId, optionOverrides, canvasOptionsEnabled, optionTemplateName, manualInStock, ...fields} = req.body || {};
+    linked=productOptions.applyLink(db, previous, req.body, productOptionError);
+    if (fields.canvasTracingDefault !== undefined) productOptions.validateTracing(fields.canvasTracingDefault, productOptionError);
+    if (fields.price !== undefined && (fields.price === '' || fields.price === null || !validPrice(fields.price))) productOptionError('Prix invalide', 'Invalid price');
+    for (const field of ['active','visible']) {
+      if (fields[field] !== undefined && typeof fields[field] !== 'boolean') productOptionError('Statut invalide','Invalid status');
+    }
+    if (linked.optionTemplateId) {
+      for (const field of ['sizeOptions','addOns','canvasTracingDefault']) {
+        if (!linked.optionOverrides.includes(field)) delete fields[field];
+      }
+      if (!linked.optionOverrides.includes('sizeOptions')) delete fields.defaultSizeId;
+    }
+    for (const field of ['sizeOptions','addOns']) {
+      if (fields[field] !== undefined) productOptions.validateChoices(fields[field],productOptionError,field);
+    }
+    if (fields.active !== undefined && Object.hasOwn(linked,'enabled')) fields.enabled=fields.active;
+    payload=adminKitPayload({body:fields,session:req.session},linked);
+    if (fields.defaultSizeId === undefined && linked.defaultSizeId) payload.defaultSizeId=linked.defaultSizeId;
+  }
   catch (error) { if (error.productValidation) return res.status(400).json({error:error.message}); throw error; }
   const id=previous.id ?? (Math.max(0,...db.kits.map(kit=>kit.id))+1);
-  const kit={...previous,...payload,id,createdAt:previous.createdAt || new Date().toISOString(),updatedAt:new Date().toISOString()};
+  const kit={...linked,...payload,id,createdAt:previous.createdAt || new Date().toISOString(),updatedAt:new Date().toISOString()};
   if (editing) db.kits[index]=kit; else db.kits.push(kit);
   writeDB(db);
-  res.json({success:true,kit});
+  res.json({success:true,kit:productOptions.resolveKit(db,kit)});
 }
+function bulkProductRequest(req, res, applying) {
+  try {
+    const {ids, patch, token} = req.body || {};
+    const db = readDB();
+    const plan = productOptions.planBulk(db, ids, patch, normalizeProductChoices, productOptionError);
+    const preview = productOptions.previewToken(plan, patch, req.session.email);
+    if (!applying) return res.json({
+      token:preview,
+      products:plan.map(({kit,changes}) => ({id:kit.id,name:I18n.field(kit,'name'),changes}))
+    });
+    if (token !== preview) return res.status(409).json({
+      error:I18n.language()==='en' ? 'The catalog or selection changed. Preview the edit again.' : 'Le catalogue ou la sélection a changé. Actualisez l’aperçu.'
+    });
+    const updates = new Map(plan.filter(row => row.changes.length).map(({next}) =>
+      [next.id, {...next,updatedAt:new Date().toISOString()}]));
+    if (updates.size) {
+      db.kits = db.kits.map(kit => updates.get(kit.id) || kit);
+      writeDB(db);
+    }
+    return res.json({updated:updates.size});
+  } catch (error) {
+    if (error.productValidation) return res.status(400).json({error:error.message});
+    if (error.code === 'DB_CONFLICT') return res.status(409).json({
+      error:I18n.language()==='en' ? 'The catalog changed. Preview the edit again.' : 'Le catalogue a changé. Actualisez l’aperçu.'
+    });
+    throw error;
+  }
+}
+app.post('/api/admin/kits/bulk/preview', adminOnly, (req, res) => bulkProductRequest(req, res, false));
+app.post('/api/admin/kits/bulk/apply', adminOnly, (req, res) => bulkProductRequest(req, res, true));
 app.post('/api/admin/kits', adminOnly, saveAdminKit);
 app.put('/api/admin/kits/:id', adminOnly, saveAdminKit);
 app.delete('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); db.kits=db.kits.filter(k=>k.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
@@ -3495,7 +3585,7 @@ function getStockQty(kit) {
 }
 function isKitAvailable(kit) {
   const stock = getStockQty(kit);
-  return kit.active !== false && kit.enabled !== false && !kit.deletedAt && !kit.archivedAt && kit.inStock !== false && (stock === null || stock > 0);
+  return kit.visible !== false && kit.active !== false && kit.enabled !== false && !kit.deletedAt && !kit.archivedAt && kit.inStock !== false && (stock === null || stock > 0);
 }
 function invalidProduct(message) { throw Object.assign(new Error(message),{productValidation:true}); }
 
@@ -3698,9 +3788,9 @@ function enrichPublicKit(kit, db) {
 }
 function getPublicKits(db) {
   const config = marketingCore.normalizeMarketingConfig(db.marketingConfig);
-  return (db.kits || []).map(k => {
-    const enriched = enrichPublicKit(k, db);
-    const { stockQty, lowStockThreshold, trackInventory, ...publicKit } = enriched;
+  return (db.kits || []).filter(kit => kit.visible !== false).map(k => {
+    const enriched = enrichPublicKit(productOptions.resolveKit(db,k), db);
+    const { stockQty, lowStockThreshold, trackInventory, optionTemplateId, optionTemplateName, optionOverrides, ...publicKit } = enriched;
     publicKit.includedItems=productStorefront.inclusions(k);
     const publicPath = marketingCore.pathFor('product', marketingCore.entitySlug(config, 'product', k));
     return { ...suppressLegacyPlayback(withCatalogCopy(publicKit), db), publicPath };
@@ -4744,7 +4834,8 @@ function calculateCustomPackageItem(db, raw, type) {
     if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
     if (!validPrice(kit.price)) return { error: I18n.t('Prix invalide') };
     const unitPrice = effectiveKitUnitPriceForPackage(db, kit);
-    cleanItems.push({ kitId: kit.id, name: kit.name,
+    const canvas = packageCanvas(db,kit);
+    cleanItems.push({ kitId: kit.id, name: kit.name, ...canvas,
       translations:kit.translations, qty, unitPrice, lineTotal: money(unitPrice * qty) });
   }
   const totalQty = cleanItems.reduce((s,i)=>s+i.qty,0);
@@ -4780,6 +4871,13 @@ function calculateCustomPackageItem(db, raw, type) {
     }
   };
 }
+function packageCanvas(db, kit) {
+  const effective = productOptions.resolveKit(db,kit);
+  const includedSize = productStorefront.startingVariant(effective);
+  const canvasTracing = productStorefront.tracingChoices(effective,includedSize)[0];
+  return canvasTracing ? {canvasTracing, sizeLabel:includedSize.label} : {};
+}
+
 function resolveProductConfiguration(kit, raw) {
   const input = raw.customData && typeof raw.customData === 'object' ? raw.customData : {};
   const sizeOptions = Array.isArray(kit.sizeOptions) ? kit.sizeOptions : [];
@@ -4792,22 +4890,39 @@ function resolveProductConfiguration(kit, raw) {
     selectedSize = sizeOptions.find(option => String(option.id) === requestedSizeId && option.active !== false);
     if (!selectedSize) return { error: I18n.msg`Choisissez un format valide pour ${kit.name}` };
   } else if (requestedSizeId) return { error: I18n.t('Format indisponible') };
+  const choices = productStorefront.tracingChoices(kit, selectedSize);
+  const requestedTracing = input.canvasTracing;
+  if (requestedTracing !== undefined && !choices.includes(requestedTracing)) return {
+    error:I18n.language()==='en' ? 'This canvas tracing choice is unavailable for the selected size.' : 'Ce choix de traçage est indisponible pour le format sélectionné.'
+  };
+  // Existing saved carts omit this field. Keep a deterministic fulfillment choice for them.
+  const canvasTracing = requestedTracing ?? choices[0];
   const selectedAddOns = requestedAddOnIds.map(id => addOns.find(option => String(option.id) === id && option.active !== false));
   if (selectedAddOns.some(option => !option)) return { error: I18n.msg`Une option choisie pour ${kit.name} n’est plus disponible` };
   if ([selectedSize, ...selectedAddOns].some(option => option && !validPrice(option.priceDelta ?? 0))) return { error: I18n.t('Prix invalide') };
   const sizePrice = Math.max(0, Number(selectedSize?.priceDelta) || 0);
   const addOnPrice = selectedAddOns.reduce((sum, option) => sum + Math.max(0, Number(option.priceDelta) || 0), 0);
-  const configured = Boolean(selectedSize || selectedAddOns.length);
+  const configured = Boolean(selectedSize || selectedAddOns.length || canvasTracing);
+  const sizeLabel = selectedSize?.label || '';
+  const addOnLabels = selectedAddOns.map(option => option.label);
+  const sizeLabelEn = selectedSize ? localizeCatalog(selectedSize,'en').label : '';
+  const addOnLabelsEn = selectedAddOns.map(option => localizeCatalog(option,'en').label);
   return {
     extraPrice: money(sizePrice + addOnPrice),
     customData: configured ? {
       kind: 'configured-kit',
       kitId: kit.id,
       sizeId: selectedSize?.id || '',
-      sizeLabel: selectedSize?.label || '',
+      sizeLabel,
       addOnIds: selectedAddOns.map(option => option.id),
-      addOnLabels: selectedAddOns.map(option => option.label),
-      selectionLabel: [selectedSize?.label, ...selectedAddOns.map(option => option.label)].filter(Boolean).join(' · ')
+      addOnLabels,
+      ...(canvasTracing ? {canvasTracing} : {}),
+      selectionLabel: [sizeLabel, productStorefront.canvasLabel(canvasTracing,'fr'), ...addOnLabels].filter(Boolean).join(' · '),
+      translations:{en:{
+        sizeLabel:sizeLabelEn,
+        addOnLabels:addOnLabelsEn,
+        selectionLabel:[sizeLabelEn, productStorefront.canvasLabel(canvasTracing,'en'), ...addOnLabelsEn].filter(Boolean).join(' · ')
+      }}
     } : null
   };
 }
@@ -4957,7 +5072,10 @@ function buildOrderItems(db, rawItems = []) {
       const bundleId = positiveInteger(rawId.slice('bundle-'.length));
       const bundle = (db.bundles || []).find(b => Number(b.id) === Number(bundleId));
       if (!bundle || bundle.active === false || bundle.enabled === false || bundle.deletedAt || !validPrice(bundle.price) || !Array.isArray(bundle.kitIds) || !bundle.kitIds.length || bundle.kitIds.some(id => !positiveInteger(id))) return { error: I18n.msg`Ensemble non trouvé: ${rawId}` };
-      items.push({ id: rawId, bundleId, type: 'bundle', name: bundle.name, translations:bundle.translations, unitPrice: money(parseFloat(bundle.price) || 0), price: money(parseFloat(bundle.price) || 0), image: bundle.image || '', qty, kitIds: bundle.kitIds || [] });
+      const configurations = bundle.kitIds.map(id => db.kits.find(kit => Number(kit.id) === Number(id))).filter(Boolean)
+        .map(kit => ({kitId:kit.id,name:kit.name,qty:1,...packageCanvas(db,kit)})).filter(kit => kit.canvasTracing);
+      items.push({ id: rawId, bundleId, type: 'bundle', name: bundle.name, translations:bundle.translations, unitPrice: money(parseFloat(bundle.price) || 0), price: money(parseFloat(bundle.price) || 0), image: bundle.image || '', qty, kitIds: bundle.kitIds || [],
+        ...(configurations.length ? {customData:{items:configurations}} : {}) });
       continue;
     }
     const configuredKitId = raw.customData && typeof raw.customData === 'object' ? raw.customData.kitId : null;
@@ -4969,7 +5087,7 @@ function buildOrderItems(db, rawItems = []) {
     if (!isKitAvailable(kit)) return { error: I18n.msg`${kit.name} est épuisé` };
     const stock = getStockQty(kit);
     if (stock !== null && qty > stock) return { error: I18n.msg`Il reste seulement ${stock} ${kit.name}` };
-    const configured = resolveProductConfiguration(kit, raw);
+    const configured = resolveProductConfiguration(productOptions.resolveKit(db,kit), raw);
     if (configured.error) return configured;
     if (!validPrice(kit.price)) return { error: I18n.t('Prix invalide') };
     const basePrice = money(kit.price);
