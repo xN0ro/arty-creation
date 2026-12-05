@@ -20,8 +20,8 @@ const admin = (url = '', options = {}) => h.api('/admin/site-content/about' + ur
 test('About has localized server-rendered routes, navigation, SEO, and a footer link on the homepage',async () => {
   h.seed({marketingConfig:{siteUrl:'https://test.example.test'}});
   const locales = [
-    {url:'/a-propos',other:'/en/about',lang:'fr',title:'La créativité se partage.',nav:'Découvrir Arty'},
-    {url:'/en/about',other:'/a-propos',lang:'en',title:'Creativity is better shared.',nav:'Discover Arty'}
+    {url:'/a-propos',other:'/en/about',lang:'fr',title:'L’histoire de Création Arty',nav:'Découvrir Arty'},
+    {url:'/en/about',other:'/a-propos',lang:'en',title:'The story behind Creation Arty',nav:'Discover Arty'}
   ];
   for (const locale of locales) {
     const response = await fetch(origin + locale.url);
@@ -31,6 +31,10 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
     assert.ok(html.includes('<h1>'+locale.title+'</h1>'));
     assert.ok(html.includes('class="page active" id="page-about"'));
     assert.ok(html.includes(locale.nav));
+    for (const heading of locale.lang === 'en' ? ['Our mission','Our vision','Our philosophy','Your Imagination. Your Choice. Your Creation.'] :
+      ['Notre mission','Notre vision','Notre philosophie','Votre imagination. Votre choix. Votre création.']) {
+      assert.ok(html.includes('<h2>'+heading+'</h2>'),heading);
+    }
     assert.ok(html.includes('href="https://test.example.test'+locale.url+'"'));
     assert.ok(html.includes('hreflang="'+(locale.lang==='en'?'fr-CA':'en-CA')+'" href="https://test.example.test'+locale.other+'"'));
     assert.match(html,/og:image" content="https:\/\/test\.example\.test\/about-media\/share-workshop\.webp"/);
@@ -87,7 +91,7 @@ test('About editor is settings-scoped and safely publishes copy, links, pictures
   assert.doesNotMatch(en,/class="about-story about-wrap"/);
   assert.ok(en.includes(upload.data.url));
   const fr=await (await fetch(origin+'/a-propos')).text();
-  assert.match(fr,/<h1>La créativité se partage\.<\/h1>/);
+  assert.match(fr,/<h1>L’histoire de Création Arty<\/h1>/);
   const teaser=await h.api('/site-content/about/teaser',{headers:{'X-Arty-Language':'en'}});
   assert.match(teaser.data.html,/Meet the team/);
   assert.match(teaser.data.html,/href="\/en\/about\?from=home"/);
@@ -106,7 +110,7 @@ test('About remains navigable without a hero or visible homepage teaser',async (
   assert.equal((await admin('',{method:'PUT',body:data})).status,200);
   const page=await (await fetch(origin+'/en/about')).text();
   assert.match(page,/<h1 class="about-wrap about-short-heading">About us<\/h1>/);
-  assert.match(page,/<h2>Our story<\/h2>/);
+  assert.match(page,/<h2>Where the idea began<\/h2>/);
   const home=await (await fetch(origin+'/en/')).text();
   assert.doesNotMatch(home,/homeAboutTeaser|aboutTeasers|class="about-teaser"/);
 });

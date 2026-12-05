@@ -5,10 +5,10 @@
   const e = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const endpoint = '/api/admin/site-content/about';
   const labels = {
-    hero:['En-tête','Hero'],story:['Notre histoire','Our story'],mission:['Notre mission','Our mission'],
+    hero:['En-tête','Hero'],story:['Notre histoire','Our story'],mission:['Notre mission','Our mission'],vision:['Notre vision','Our vision'],
     experiences:['L’expérience Arty','The Arty experience'],kits:['Kits de peinture','Painting kits'],
     studio:['Studio Arty','Arty Studio'],workshops:['Ateliers publics','Public workshops'],
-    privateEvents:['Événements privés','Private events'],behind:['Dans les coulisses','Behind Arty'],
+    privateEvents:['Événements privés','Private events'],behind:['Notre philosophie','Our philosophy'],
     closing:['Invitation finale','Closing invitation']
   };
   let entry;

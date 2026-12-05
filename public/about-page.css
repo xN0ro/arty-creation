@@ -51,10 +51,9 @@
   background:var(--teal-pale); padding-block:clamp(2.6rem,6vw,4.9rem);
   border-block:1px solid #d3edf0;
 }
-.about-mission .about-wrap { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.6rem clamp(2rem,7vw,6rem); align-items:center; }
-.about-mission .about-eyebrow { grid-column:1/-1; margin-bottom:.25rem; }
-.about-mission h2 { color:var(--about-deep); max-width:17ch; }
-.about-mission h2 + p { margin:0; max-width:42ch; color:#294c53; }
+.about-mission .about-wrap { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap:2rem clamp(2rem,7vw,6rem); }
+.about-mission h2 { color:var(--about-deep); }
+.about-mission p { max-width:45ch; }
 .about-experiences { padding-block:clamp(3rem,7vw,6rem); }
 .about-experiences > header { padding-bottom:1.6rem; }
 .about-experiences > header p { max-width:56ch; }

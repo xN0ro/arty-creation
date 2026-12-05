@@ -4,15 +4,15 @@
       "/about-media/painting-workshop.webp"
     ],
     "fr": {
-      "title": "La créativité se partage.",
-      "description": "Arty crée des occasions de peindre, de personnaliser et de se retrouver. Un pinceau, quelques couleurs et un moment à soi ou à partager.",
+      "title": "L’histoire de Création Arty",
+      "description": "J’ai toujours aimé peindre. Avec Création Arty, j’ai voulu partager ce plaisir tout simple : prendre un pinceau et voir où une idée nous mène.",
       "alt": [
         "Une personne tient une palette devant son chevalet pendant un atelier de peinture."
       ]
     },
     "en": {
-      "title": "Creativity is better shared.",
-      "description": "Arty makes space to paint, make something personal and get together. A brush, a few colours and a moment to enjoy on your own or share.",
+      "title": "The story behind Creation Arty",
+      "description": "Painting has been part of my life for as long as I can remember. I started Creation Arty to share the pleasure of picking up a brush and seeing where an idea takes you.",
       "alt": [
         "A painter holds a palette in front of an easel during a painting workshop."
       ]
@@ -23,15 +23,15 @@
       "/about-media/sunflower-kit.webp"
     ],
     "fr": {
-      "title": "Notre histoire",
-      "description": "L’idée derrière Arty vient du plaisir de créer de ses mains et de partager ce moment avec d’autres. Une soirée à peindre à la maison et un atelier autour d’une même table ont quelque chose en commun : le plaisir de voir une idée prendre forme.\n\nNos kits, nos ateliers et le Studio Arty donnent chacun une façon différente de vivre ce moment.",
+      "title": "D’où vient l’idée",
+      "description": "Mon baccalauréat en arts et lettres et mon parcours en éducation ont nourri ma curiosité pour les différentes façons de créer et de s’exprimer. Je rêvais d’un endroit où chacun pourrait essayer la peinture à sa façon, même pour la toute première fois. C’est de cette envie qu’est née Création Arty.\n\nCe que j’aime aujourd’hui, c’est ce qui se passe autour de la table. On échange une idée, on essaie une couleur, on se montre ce qu’on vient de peindre. On repart avec une toile bien à soi et le souvenir d’un moment partagé.",
       "alt": [
         "Un kit Arty, une toile de tournesols et du matériel de peinture."
       ]
     },
     "en": {
-      "title": "Our story",
-      "description": "The idea behind Arty comes from the joy of making something by hand and sharing the experience. An evening painting at home and a workshop around a shared table have something in common: the pleasure of seeing an idea take shape.\n\nOur kits, workshops and Arty Studio each give you a different way to enjoy that moment.",
+      "title": "Where the idea began",
+      "description": "My bachelor’s degree in Arts and Literature and my background in education shaped my curiosity about the ways we express ourselves. I dreamed of a space where anyone could try painting freely, even if they’d never held a brush. That dream became Creation Arty.\n\nWhat I love most is what happens around the table. Someone shares an idea, tries a colour or holds up a canvas for a friend to see. You leave with a painting that’s yours and a memory you share.",
       "alt": [
         "An Arty kit, a sunflower canvas and painting supplies."
       ]
@@ -40,12 +40,23 @@
   "mission": {
     "images": [],
     "fr": {
-      "title": "Faire une place à la créativité.",
-      "description": "Peu importe votre âge ou votre expérience, vous avez votre place devant la toile. Nous rendons la peinture accessible avec du matériel prêt à utiliser, des étapes claires et la liberté de créer à votre rythme."
+      "title": "Notre mission",
+      "description": "Rendre la création accessible à tous. À la maison comme en atelier, enfants et adultes trouvent le matériel, les conseils et la liberté d’explorer à leur rythme."
     },
     "en": {
-      "title": "Make room for creativity.",
-      "description": "There’s a place at the easel for every age and skill level. We make painting accessible with ready-to-use materials, clear guidance and room to create at your own pace."
+      "title": "Our mission",
+      "description": "To make creativity accessible to everyone. At home or in a workshop, children and adults have the materials, guidance and freedom to explore at their own pace."
+    }
+  },
+  "vision": {
+    "images": [],
+    "en": {
+      "title": "Our vision",
+      "description": "To build a welcoming community where art brings people together, a shared idea sparks someone’s imagination and an ordinary afternoon becomes a memory worth keeping."
+    },
+    "fr": {
+      "title": "Notre vision",
+      "description": "Bâtir une communauté accueillante où l’on se retrouve pour créer. Nous voulons que ces moments tout simples, passés à imaginer et à peindre ensemble, deviennent de beaux souvenirs."
     }
   },
   "experiences": {
@@ -54,16 +65,16 @@
       "/about-media/workshop-table.webp"
     ],
     "fr": {
-      "title": "Découvrez l’expérience Arty",
-      "description": "Choisissez comment vous voulez créer et avec qui vous voulez partager le moment.",
+      "title": "À chacun sa façon de créer",
+      "description": "Un motif de notre collection, une photo qui vous est chère ou une idée à explorer : choisissez votre point de départ et faites-en une création qui vous ressemble.",
       "alt": [
         "Matériel et toile présentés dans un kit de peinture Arty.",
         "Une rangée de chevalets et de toiles préparés pour un atelier."
       ]
     },
     "en": {
-      "title": "Discover the Arty experience",
-      "description": "Choose what you’d like to make and who you’d like to share the moment with.",
+      "title": "Find your own way to create",
+      "description": "Choose a design from our collection, bring a photo you love or start with an idea of your own. Each is a different starting point for a piece that feels like you.",
       "alt": [
         "Materials and a canvas laid out in an Arty painting kit.",
         "A row of easels and canvases set up for a painting workshop."
@@ -119,8 +130,8 @@
   "workshops": {
     "images": [],
     "fr": {
-      "title": "Ateliers de peinture",
-      "description": "Retrouvez-nous pour un atelier guidé à Ottawa ou à Gatineau, en solo ou avec des proches.",
+      "title": "Ateliers et brunchs créatifs",
+      "description": "Venez peindre avec nous à Ottawa ou à Gatineau lors d’un atelier guidé ou d’un brunch créatif. Venez en solo ou invitez quelqu’un à partager la table.",
       "actions": [
         {
           "label": "Voir les ateliers",
@@ -129,8 +140,8 @@
       ]
     },
     "en": {
-      "title": "Public painting workshops",
-      "description": "Join us for a guided workshop in Ottawa or Gatineau, on your own or with friends.",
+      "title": "Workshops and Art Brunches",
+      "description": "Pull up a chair at a guided painting workshop or an Art Brunch in Ottawa or Gatineau. Come on your own or bring someone to paint alongside you.",
       "actions": [
         {
           "label": "See upcoming workshops",
@@ -168,16 +179,16 @@
       "/about-media/brushwork.webp"
     ],
     "fr": {
-      "title": "Dans les coulisses d’Arty",
-      "description": "Un motif commence par un croquis. Les couleurs, les pinceaux et les instructions prennent ensuite leur place dans le kit. En atelier, on prépare les tables et les chevalets pour que vous puissiez vous installer et peindre.",
+      "title": "Notre philosophie",
+      "description": "Je crois que chacun porte en soi une part de créativité. Vous pouvez commencer par une couleur qui vous plaît, changer d’idée en chemin et laisser votre toile vous surprendre.\n\nNous préparons la toile et le matériel, puis nous vous accompagnons. À vous de choisir la suite. Il y a autant de façons de peindre que de personnes autour de la table, et le plaisir d’essayer compte plus que la perfection.",
       "alt": [
         "Une main dessine au crayon le motif qui sera peint sur la toile.",
         "Un pinceau ajoute une touche de couleur à un portrait en cours."
       ]
     },
     "en": {
-      "title": "Behind Arty",
-      "description": "A design starts with a sketch. Paint, brushes and instructions then come together in the kit. At a workshop, the tables and easels are set so you can sit down and get painting.",
+      "title": "Our philosophy",
+      "description": "I believe everyone has creativity in them. You can start with a colour you love, change your mind halfway through and let the canvas surprise you.\n\nWe prepare the canvas, lay out the materials and guide you along the way. The choices are yours. There are as many ways to paint as there are people at the table, and the fun of trying matters more than getting it perfect.",
       "alt": [
         "A hand sketches the design in pencil before painting.",
         "A brush adds colour to a portrait in progress."
@@ -187,8 +198,8 @@
   "closing": {
     "images": [],
     "fr": {
-      "title": "À vous de jouer avec les couleurs.",
-      "description": "Prenez un moment pour peindre chez vous ou venez créer avec nous autour d’une table.",
+      "title": "Votre imagination. Votre choix. Votre création.",
+      "description": "Nous préparons la toile. Vous lui donnez vie.",
       "actions": [
         {
           "label": "Explorer nos kits de peinture",
@@ -201,8 +212,8 @@
       ]
     },
     "en": {
-      "title": "See where a little colour takes you.",
-      "description": "Make time to paint at home or pull up a chair and create with us.",
+      "title": "Your Imagination. Your Choice. Your Creation.",
+      "description": "We prepare the canvas. You bring it to life.",
       "actions": [
         {
           "label": "Explore our painting kits",
