@@ -23,7 +23,7 @@
 .lc-skip:focus{transform:none;z-index:1}
 .footer-privacy-choices{font:inherit;color:inherit;text-decoration:underline;background:none;border:0;padding:.4rem 0;cursor:pointer}
 .legal-centre :focus-visible,.agreement-dialog :focus-visible,.agreement-proposal :focus-visible,.legal-admin-section :focus-visible,.footer-privacy-choices:focus-visible{outline:3px solid #177e8b;outline-offset:3px}
-.agreement-dialog{width:min(54rem,calc(100vw - 1.6rem));max-height:calc(100dvh - 1.4rem);padding:0;border:1px solid #b3a69a;border-radius:16px;background:#fffdf9;color:#30291f}
+.agreement-dialog{width:min(54rem,calc(100vw - 1.6rem));max-height:calc(100dvh - 1.4rem);margin:auto;padding:0;border:1px solid #b3a69a;border-radius:16px;background:#fffdf9;color:#30291f}
 .agreement-dialog::backdrop{background:rgba(29,24,18,.58)}
 .agreement-dialog form{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100dvh - 1.5rem)}
 .agreement-dialog header,.agreement-dialog footer{background:#faf6ef;padding:.65rem clamp(.7rem,3vw,1.3rem);border-bottom:1px solid #e9ded0}
