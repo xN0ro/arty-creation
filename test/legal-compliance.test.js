@@ -3,6 +3,12 @@
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const {harness,deferred}=require('./helpers/phase-one');
+const {gzipSync}=require('node:zlib');
+const fixtureKeys=['privacy','sales','shipping','returns','publicEvents','privateEvents','cookies','studio'];
+const fixtureCopy=Object.fromEntries(fixtureKeys.map(key=>[key,Object.fromEntries(['fr','en'].map(lang=>[lang,
+  Array.from({length:3},(_,i)=>({heading:key+' '+lang+' '+i,body:'Synthetic document text '+i}))
+]))]));
+process.env.ARTY_LEGAL_DRAFTS_GZIP=gzipSync(JSON.stringify(fixtureCopy)).toString('base64');
 const h=harness();
 const owner={token:h.ownerToken};
 const proof=(token,language='fr')=>({token,accepted:true,frenchVersionPresented:true,language,englishChoice:language==='en'});
@@ -107,7 +113,8 @@ test('the policy centre searches live translations and links directly to browser
   assert.match(root.data,/\/en\/legal\/privacy#section-1/);
   const draft=await h.api('/admin/legal/drafts/studio',{...owner,method:'PUT',body:{locales:locales('private-marker')}});
   assert.equal(draft.status,200);
-  assert.equal((await page('/en/legal/studio')).status,404);
+  assert.match((await page('/en/legal/studio')).data,/Using Arty Studio/);
+  assert.equal((await page('/en/legal/studio?version='+draft.data.revision)).status,404);
   assert.doesNotMatch((await page('/en/legal?q=private-marker')).data,/Test summary private-marker/);
   await h.api('/admin/legal/business',{...owner,method:'PUT',body:legalBusiness});
   const publish=await h.api('/admin/legal/publish/studio',{...owner,body:{approve:true,reviewReference:'Test approval',
@@ -118,6 +125,56 @@ test('the policy centre searches live translations and links directly to browser
   assert.match(published.data,/Test summary private-marker/);
   assert.match(published.data,/Effective date/);
   assert.doesNotMatch(published.data,/Download PDF/);
+});
+
+test('prepared bilingual policies and verified details use the existing publication register',async()=>{
+  const register=await h.api('/admin/legal',owner);
+  assert.equal(Object.keys(register.data.drafts).length,8);
+  assert.ok(Object.values(register.data.drafts).every(draft=>draft.prepared&&
+    draft.locales.fr.sections.length>=3&&draft.locales.en.sections.length===draft.locales.fr.sections.length));
+  assert.equal(h.server.readDB().legal?.drafts?.privacy,undefined);
+  const publish=(draft,details={})=>h.api('/admin/legal/publish/privacy',{...owner,body:{
+    revision:draft.revision,effectiveDate:publicationDate(),approve:true,reviewReference:'Fixture review',...details}});
+  const draft=register.data.drafts.privacy;
+  assert.equal((await publish(draft)).data.code,'missingBusiness');
+  await h.api('/admin/legal/business',{...owner,method:'PUT',body:legalBusiness});
+  assert.equal((await publish(draft)).data.code,'missingPublicationDetails');
+  await h.api('/admin/legal/business',{...owner,method:'PUT',body:{...legalBusiness,privacyOfficerTitleEn:'Privacy officer',
+    retentionFr:'Texte de conservation vérifié.',retentionEn:'Verified retention information.'}});
+  const ready=(await h.api('/admin/legal',owner)).data;
+  assert.deepEqual(ready.readiness.privacy.missing,[]);
+  assert.equal((await publish(draft)).data.code,'staleBusiness');
+  const done=await publish(draft,{businessRevision:ready.readiness.privacy.businessRevision});
+  assert.equal(done.status,200);
+  assert.match(JSON.stringify(done.data.locales.en),/Verified retention information/);
+  const page=await h.api('/en/legal/privacy?version='+done.data.id,{prefix:''});
+  assert.match(page.data,/Privacy officer and contact details/);
+  assert.match(page.data,/Last updated/);
+  assert.match(page.data,/Request access/);
+  assert.match(page.data,/Change privacy preferences/);
+});
+
+test('legal service forms route to the existing service queue and send acknowledgments',async()=>{
+  const types={refund:'orders',damaged:'orders',cancel:'events'};
+  for(const [requestKind,channel] of Object.entries(types)){
+    const form=await h.api('/en/legal/help?type='+requestKind,{prefix:''});
+    assert.match(form.data,new RegExp('data-kind="'+requestKind+'"'));
+    const response=await h.api('/contact',{body:{requestKind,name:'Synthetic Customer',email:'service@example.test',
+      orderReference:'EVENT-OR-ORDER-123',message:'Please help me with this synthetic request.'}});
+    assert.equal(response.status,200);
+    const ticket=h.server.readDB().supportRequests.find(row=>row.id===response.data.reference);
+    assert.equal(ticket.channel,channel);
+    assert.equal(ticket.orderReference,'EVENT-OR-ORDER-123');
+  }
+  const access=await h.api('/en/legal/privacy-request?type=access',{prefix:''});
+  assert.match(access.data,/value="access" selected/);
+  const privacy=await h.api('/privacy/requests',{body:{email:'privacy@example.test',type:'complaint',message:'Synthetic privacy complaint'}});
+  assert.equal(privacy.data.emailStatus,'sent');
+  const record=h.server.readDB().legal.requests[0];
+  assert.equal(record.assignedQueue,'privacy');
+  assert.equal(record.emailStatus,'sent');
+  assert.ok([...h.provider.emails.values()].some(email=>email.text?.includes(privacy.data.reference)&&
+    !email.text.includes(record.message)));
 });
 
 test('private quote replacement cancels the previous attempt and archives its accepted revision',async()=>{

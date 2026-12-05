@@ -120,6 +120,7 @@
     const subtotal=document.querySelector('.checkout-summary-card .checkout-total-row strong');
     if(subtotal&&checkoutQuote)subtotal.textContent=currency(checkoutQuote.subtotal);
     host.innerHTML=commerceRowsHTML(checkoutQuote)+freeShippingMessage(checkoutQuote);
+    window.ArtyLegalLinks?.applyCheckoutPolicies(checkoutQuote?.documents);
     try{window.ARTYDiscountCheckout?.renderQuote?.(checkoutQuote)}catch{}
   }
   window.ArtyConfirmCheckoutQuote=function(pricing){

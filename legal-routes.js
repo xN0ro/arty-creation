@@ -1,6 +1,7 @@
 'use strict';
 const { randomUUID }=require('node:crypto');
 const legal=require('./legal-register');
+const {publicGuide}=require('./legal-public-guides');
 const {agreementPdf}=require('./agreement-documents');
 const {I18n}=require('./localization');
 const {e,t,text,validate,Validation}=legal;
@@ -8,6 +9,8 @@ const {e,t,text,validate,Validation}=legal;
 const errorText={
   invalidEmail:['Courriel invalide.','Enter a valid email address.'],
   missingBusiness:['Confirmez les coordonnées légales et la personne responsable de la vie privée.','Confirm the legal business details and privacy officer before publishing.'],
+  missingPublicationDetails:['Complétez les renseignements requis pour ce document.','Complete the required information for this document.'],
+  staleBusiness:['Les renseignements d’entreprise ont changé. Rechargez et examinez le document.','Business information changed. Reload and review the document.'],
   missingEvidence:['Indiquez une référence de vérification.','Enter the verification reference.'],
   unknownDocument:['Document introuvable.','Unknown document.'],
   stale:['Ce document a changé. Rechargez-le.','This document changed. Reload it.'],
@@ -27,7 +30,7 @@ const routeLink=(lang,key='')=>(lang==='en'?'/en':'')+'/legal'+(key?'/'+key:'');
 const slugKey=slug=>Object.keys(legal.names).find(key=>legal.names[key]===slug);
 const langFrom=path=>path.startsWith('/en/')||path==='/en/legal'?'en':'fr';
 
-function layout(lang,title,main,baseURL,current) {
+function layout(lang,title,main,baseURL,current,query='') {
   const site=lang==='en'?'/en/':'/';
   const other=lang==='en'?'fr':'en';
   const centreTitle=t(lang,'Politiques et confidentialité','Policies & privacy');
@@ -35,20 +38,52 @@ function layout(lang,title,main,baseURL,current) {
     '<link rel="alternate" hreflang="fr-CA" href="'+e(baseURL()+routeLink('fr',current))+'">'+
     '<link rel="alternate" hreflang="en-CA" href="'+e(baseURL()+routeLink('en',current))+'">';
   return '<!doctype html><html lang="'+lang+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+e(title)+' | Arty Création</title>'+
-    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261205-policies"><script defer src="/legal-public.js?v=20261205-policies"></script></head>'+
+    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261205-publish"><script defer src="/legal-public.js?v=20261205-publish"></script></head>'+
     '<body class="legal-centre"><a class="lc-skip" href="#lcMain">'+t(lang,'Aller au contenu','Skip to content')+'</a>'+
     '<header class="lc-header"><a class="lc-brand" href="'+site+'"><img width="76" height="48" src="/logoarty.png" alt="Arty Création"></a>'+
     '<nav aria-label="'+t(lang,'Navigation du centre juridique','Policy centre navigation')+'"><a href="'+routeLink(lang)+'"'+
-    (!current?' aria-current="page"':'')+'>'+e(centreTitle)+'</a><a class="lc-language" href="'+routeLink(other,current)+'" lang="'+other+
+    (!current?' aria-current="page"':'')+'>'+e(centreTitle)+'</a><a class="lc-language" href="'+routeLink(other,current)+e(query)+'" lang="'+other+
     '" hreflang="'+other+'">'+t(lang,'English','Français')+'</a></nav></header><main id="lcMain" class="lc-main" tabindex="-1">'+main+
     '</main><footer class="lc-footer"><a href="'+site+'">'+t(lang,'Retour à la boutique Arty','Back to the Arty shop')+'</a>'+
     '<a href="'+(lang==='en'?'/en/contact':'/contact')+'">'+t(lang,'Nous joindre','Contact us')+'</a></footer></body></html>';
 }
 
 const policyGroups=[
-  {name:['Achats et événements','Shopping and events'],keys:['sales','shipping','returns','publicEvents','privateEvents','studio']},
+  {name:['Achats et commandes','Shopping and orders'],keys:['sales','shipping','returns']},
+  {name:['Événements et création','Events and creative services'],keys:['publicEvents','privateEvents','studio']},
   {name:['Renseignements personnels','Personal information'],keys:['privacy','cookies']}
 ];
+const helpTypes={
+  refund:{fr:'Demander un retour ou un remboursement',en:'Request a return or refund'},
+  damaged:{fr:'Signaler un article endommagé ou incorrect',en:'Report a damaged or incorrect item'},
+  cancel:{fr:'Demander une annulation d’événement',en:'Request an event cancellation'}
+};
+const relatedPolicies={
+  sales:['shipping','returns','studio'],shipping:['sales','returns'],returns:['sales','shipping','publicEvents'],
+  studio:['privacy','returns'],publicEvents:['returns','privateEvents'],privateEvents:['publicEvents','studio','returns'],
+  privacy:['cookies','studio'],cookies:['privacy']
+};
+const privacyActions={
+  access:['Demander l’accès','Request access'],correction:['Demander une correction','Request a correction'],
+  deletion:['Demander la suppression','Request deletion'],withdrawal:['Retirer un consentement','Withdraw consent'],
+  complaint:['Déposer une plainte','Submit a privacy complaint']
+};
+
+function customerActions(lang,key,findPolicy,supportEmail){
+  const privacy=key==='privacy'||key==='cookies';
+  const actions=privacy?
+    Object.entries(privacyActions).map(([type,labels])=>'<a href="'+routeLink(lang,'privacy-request')+'?type='+type+'">'+t(lang,...labels)+'</a>').concat(
+      '<button type="button" data-privacy-preferences>'+t(lang,'Modifier les préférences de confidentialité','Change privacy preferences')+'</button>'):
+    (key==='publicEvents'||key==='privateEvents'?['cancel']:['refund','damaged']).map(kind=>
+      '<a href="'+routeLink(lang,'help')+'?type='+kind+'">'+helpTypes[kind][lang]+'</a>');
+  const related=(relatedPolicies[key]||[]).filter(findPolicy).map(other=>
+    '<a href="'+routeLink(lang,legal.names[other])+'">'+e(findPolicy(other).locales[lang].title)+'</a>');
+  return '<aside class="lc-resource"><div><h2>'+t(lang,'Obtenir de l’aide','Get help')+'</h2>'+actions.join('')+
+    '<a href="'+(lang==='en'?'/en/contact':'/contact')+'">'+t(lang,'Service à la clientèle','Customer service')+'</a>'+
+    '<a href="mailto:'+e(supportEmail)+'">'+e(supportEmail)+'</a></div><div><h2>'+
+    t(lang,'Documents connexes','Related policies')+'</h2>'+related.join('')+'</div></aside>';
+}
+
 const searchable=value=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
 function policySearch(lang,query='') {
@@ -112,8 +147,8 @@ function exportCandidate(db,email) {
   return {email,users,orders,events,reviewRequired:true,generatedAt:time()};
 }
 
-function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPublicPolicy,rateLimit}) {
-  const findPolicy=(db,key)=>legal.activeVersion(db,key)||legacyPublicPolicy(key);
+function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPublicPolicy,rateLimit,sendPrivacyReceipt,supportEmail,configuredContact}) {
+  const findPolicy=(db,key)=>legal.activeVersion(db,key)||legacyPublicPolicy(key)||publicGuide(key);
   function owner(action) {
     return (req,res)=>{
       privateHeaders(res);
@@ -128,7 +163,7 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPu
   const actor=req=>req.session.email;
   app.get('/api/admin/legal',fullAdminOnly,owner((req,res)=>{
     const db=readDB();
-    res.json({documents:legal.documents,...legal.state(db)});
+    res.json({documents:legal.documents,...legal.adminRegister(db),configuredContact:configuredContact()});
   }));
   app.put('/api/admin/legal/business',fullAdminOnly,owner((req,res)=>{
     const db=readDB(),record=legal.saveBusiness(db,req.body || {},actor(req));
@@ -167,17 +202,21 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPu
       privateHeaders(res).type('application/pdf').attachment('arty-agreement.pdf').send(pdf);
     }catch{res.sendStatus(500);}
   });
-  app.post('/api/privacy/requests',rateLimit,optionalAuth,(req,res)=>{
+  app.post('/api/privacy/requests',rateLimit,optionalAuth,async(req,res)=>{
     const body=req.body||{},db=readDB(),user=(db.users||[]).find(row=>row.id===req.session?.userId);
     const email=text(user?.email||body.email,180).toLowerCase();
     const message=text(body.message,1800),type=text(body.type,25);
     if(!legal.email(email)||!requestTypes.includes(type)||message.length<4)
       return res.status(400).json({error:t(req.locale,...errorText.invalidRequest)});
-    const record={id:randomUUID(),type,email,message,userId:user?.id||null,at:time(),status:'open',history:[]};
+    const record={id:randomUUID(),type,email,message,userId:user?.id||null,at:time(),status:'open',
+      assignedQueue:'privacy',emailStatus:'pending',history:[]};
     legal.state(db).requests.unshift(record);
     legal.audit(db,'privacy-request-created','customer',{request:record.id,type});
     writeDB(db);
-    privateHeaders(res).status(201).json({reference:record.id});
+    const receipt=await sendPrivacyReceipt(record,req.locale).catch(()=>({status:'failed'}));
+    const latest=readDB(),saved=legal.state(latest).requests.find(item=>item.id===record.id);
+    if(saved){saved.emailStatus=receipt.status;writeDB(latest);}
+    privateHeaders(res).status(201).json({reference:record.id,emailStatus:receipt.status});
   });
   app.patch('/api/admin/legal/requests/:id',fullAdminOnly,owner((req,res)=>{
     const db=readDB(),record=legal.state(db).requests.find(item=>item.id===req.params.id);
@@ -232,12 +271,26 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPu
       '<button type="button" data-privacy-preferences>'+t(lang,'Gérer les préférences de confidentialité','Manage privacy preferences')+'</button></aside>';
     res.send(layout(lang,title,hero+'<div class="lc-directory"><div>'+directory+'</div>'+privacyTools+'</div>',baseURL));
   });
+  app.get(['/legal/help','/en/legal/help'],(req,res)=>{
+    const lang=langFrom(req.path),requested=text(req.query.type,25);
+    const kind=Object.hasOwn(helpTypes,requested)?requested:'refund';
+    const title=helpTypes[kind][lang];
+    const field=(name,label,max,type='text',required=true)=>'<label>'+label+'<input name="'+name+'" type="'+type+'" maxlength="'+max+'"'+(required?' required':'')+'></label>';
+    const form='<h1>'+e(title)+'</h1><form data-legal-help data-kind="'+kind+'">'+
+      field('name',t(lang,'Votre nom','Your name'),140)+field('email',t(lang,'Adresse courriel','Email address'),240,'email')+
+      field('orderReference',kind==='cancel'?t(lang,'Référence du billet ou du devis','Ticket or proposal reference'):t(lang,'Référence de commande','Order reference'),80,'text',false)+
+      (kind==='cancel'?field('eventDate',t(lang,'Date de l’événement','Event date'),10,'date',false):'')+
+      '<label>'+t(lang,'Expliquez votre demande','Tell us about your request')+'<textarea name="message" rows="6" minlength="10" maxlength="3000" required></textarea></label>'+
+      '<p>'+t(lang,'Gardez les pièces d’identité et renseignements de paiement hors du formulaire.','Keep identity documents and payment details out of this form.')+'</p>'+
+      '<button type="submit">'+t(lang,'Envoyer la demande','Submit request')+'</button><p role="status"></p></form>';
+    privateHeaders(res).send(layout(lang,title,form,baseURL,'help','?type='+kind));
+  });
   app.get(['/legal/privacy-request','/en/legal/privacy-request'],(req,res)=>{
     const lang=langFrom(req.path),title=t(lang,'Demande de confidentialité','Privacy request');
     const labels=lang==='en'?['Access','Correction','Deletion','Withdrawal of consent','Complaint','Other']:['Accès','Correction','Suppression','Retrait du consentement','Plainte','Autre'];
     privateHeaders(res).send(layout(lang,title,'<h1>'+title+'</h1><form data-privacy-request><label>'+
       t(lang,'Adresse courriel','Email address')+'<input name="email" type="email" required maxlength="180"></label><label>'+
-      t(lang,'Type de demande','Request type')+'<select name="type">'+requestTypes.map((value,i)=>'<option value="'+value+'">'+labels[i]+'</option>').join('')+
+      t(lang,'Type de demande','Request type')+'<select name="type">'+requestTypes.map((value,i)=>'<option value="'+value+'"'+(req.query.type===value?' selected':'')+'>'+labels[i]+'</option>').join('')+
       '</select></label><label>'+t(lang,'Votre demande','Your request')+'<textarea name="message" rows="6" required maxlength="1800"></textarea></label><p>'+
       t(lang,'Évitez d’inclure des pièces d’identité ou des renseignements de paiement.','Keep identity documents and payment details out of this form.')+
       '</p><button type="submit">'+t(lang,'Envoyer la demande','Submit request')+'</button><p role="status"></p></form>',baseURL,'privacy-request'));
@@ -254,15 +307,25 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPu
   });
   app.get(['/legal/:slug','/en/legal/:slug'],(req,res)=>{
     const lang=langFrom(req.path),key=slugKey(req.params.slug),db=readDB();
-    const version=findPolicy(db,key);
+    const active=findPolicy(db,key);
+    const requested=text(req.query.version,100);
+    const legacy=legacyPublicPolicy(key);
+    const version=requested&&requested!==active?.id?
+      (requested===legacy?.id?legacy:(legal.state(db).versions[key]||[]).find(row=>
+        row.id===requested&&row.effectiveDate<=new Date().toLocaleDateString('en-CA',{timeZone:'America/Toronto'}))):active;
     if(!version)return res.sendStatus(404);
     const copy=version.locales[lang];
     const effective=version.effectiveDate?'<p class="lc-date"><time datetime="'+e(version.effectiveDate)+'">'+
       e(new Intl.DateTimeFormat(lang==='en'?'en-CA':'fr-CA',{dateStyle:'long',timeZone:'UTC'}).format(new Date(version.effectiveDate+'T00:00Z')))+
       '</time> · '+t(lang,'Date d’entrée en vigueur','Effective date')+'</p>':'';
+    const updated=(version.publicationAt||version.updatedAt||'').slice(0,10);
+    const updateDate=updated?'<p class="lc-date">'+t(lang,'Dernière mise à jour','Last updated')+
+      ' · <time datetime="'+e(updated)+'">'+e(updated)+'</time></p>':'';
     const heading='<header class="lc-document-heading"><a class="lc-back" href="'+routeLink(lang)+'">← '+
-      t(lang,'Toutes les politiques','All policies')+'</a><h1>'+e(copy.title)+'</h1>'+effective+'</header>';
-    res.send(layout(lang,copy.title,heading+legal.formattedPolicy(copy,lang),baseURL,req.params.slug));
+      t(lang,'Toutes les politiques','All policies')+'</a><h1>'+e(copy.title)+'</h1>'+effective+updateDate+'</header>';
+    res.send(layout(lang,copy.title,heading+legal.formattedPolicy(copy,lang)+
+      customerActions(lang,key,other=>findPolicy(db,other),supportEmail()),baseURL,req.params.slug,
+      requested?'?version='+encodeURIComponent(requested):''));
   });
 }
 

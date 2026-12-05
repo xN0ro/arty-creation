@@ -49,11 +49,19 @@
 .lc-policy-text section+section{border-top:1px solid var(--lc-line);padding-top:1.1rem}
 .lc-policy-text section h2{margin:0 0 .45rem}
 .lc-policy-text section p+p{margin-top:.7rem}
-.lc-main [data-privacy-request],.legal-admin-section{background:#fffdf9;border:1px solid #e9ded0;border-radius:14px;padding:clamp(1rem,4vw,1.5rem)}
-.lc-main [data-privacy-request]{max-width:50rem;margin-top:1.25rem}
-.lc-main [data-privacy-request] button{color:#30291f;background:#ffd2ac;border:1px solid #a95d26;border-radius:8px;font:inherit;font-weight:650;padding:.55rem .85rem;cursor:pointer}
-.lc-main [data-privacy-request] label,.legal-admin-section label,.agreement-proposal form label{display:grid;gap:.35rem;margin:.75rem 0;font-weight:600}
-.lc-main [data-privacy-request] :is(input,textarea,select),.legal-admin-section input:not([type=checkbox]),.legal-admin-section textarea,.legal-admin-section select,.agreement-proposal textarea{width:100%;min-width:0;border:1px solid #b0a396;border-radius:8px;background:#fff;color:#30291f;padding:.65rem;font:inherit}
+.lc-main :is([data-privacy-request],[data-legal-help]),.legal-admin-section{background:#fffdf9;border:1px solid #e9ded0;border-radius:14px;padding:clamp(1rem,4vw,1.5rem)}
+.lc-main :is([data-privacy-request],[data-legal-help]){max-width:50rem;margin-top:1.25rem}
+.lc-main :is([data-privacy-request],[data-legal-help]) button{color:#30291f;background:#ffd2ac;border:1px solid #a95d26;border-radius:8px;font:inherit;font-weight:650;padding:.55rem .85rem;cursor:pointer}
+.lc-main :is([data-privacy-request],[data-legal-help]) label,.legal-admin-section label,.agreement-proposal form label{display:grid;gap:.35rem;margin:.75rem 0;font-weight:600}
+.lc-main :is([data-privacy-request],[data-legal-help]) :is(input,textarea,select),.legal-admin-section input:not([type=checkbox]),.legal-admin-section textarea,.legal-admin-section select,.agreement-proposal textarea{width:100%;min-width:0;border:1px solid #b0a396;border-radius:8px;background:#fff;color:#30291f;padding:.65rem;font:inherit}
+.lc-resource{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem 2rem;margin-top:1.6rem;padding:1.15rem;border-top:3px solid var(--lc-accent);background:var(--lc-white)}
+.lc-resource h2{margin-bottom:.6rem}
+.lc-resource a,.lc-resource button{display:block;width:fit-content;margin:.4rem 0;text-align:left}
+.lc-resource button{border:0;background:none;color:var(--lc-teal);padding:0;font:inherit;text-decoration:underline;cursor:pointer}
+.store-policy-links{margin:.55rem 0;color:#4a5756;font-size:.88rem;line-height:1.5}
+.store-policy-links a{color:var(--teal,#125a65);text-decoration:underline;text-underline-offset:.16em}
+#productPageContent>.store-policy-links{text-align:center;margin:0 auto 1.5rem}
+.legal-readiness{margin:.6rem 0 1rem}
 .lc-skip{position:absolute;left:.8rem;top:.5rem;transform:translateY(-200%);background:#fff;padding:.65rem}
 .lc-skip:focus{transform:none;z-index:1}
 .lc-visually-hidden,.checkout-agreement legend{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}

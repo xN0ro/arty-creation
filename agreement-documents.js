@@ -102,6 +102,9 @@ function quoteFacts(snapshot,language) {
     [t(language,'Participants','Participants'),event.participants],
     [t(language,'Animation','Facilitation'),event.facilitation],
     [t(language,'Compris','Included'),event.included],
+    [t(language,'Modalités de paiement','Payment terms'),language==='en'?event.paymentTermsEn||event.paymentTerms:event.paymentTerms],
+    [t(language,'Annulation et report','Cancellation and rescheduling'),language==='en'?event.cancellationsEn||event.cancellations:event.cancellations],
+    [t(language,'Responsabilités','Responsibilities'),language==='en'?event.responsibilitiesEn||event.responsibilities:event.responsibilities],
     [t(language,'Conditions additionnelles','Additional conditions'),language==='en'?event.conditionsEn||event.conditions:event.conditions],
     [t(language,'Date d’émission','Issue date'),snapshot.issuedAt],
     [t(language,'Expiration','Expires'),snapshot.expiresAt]

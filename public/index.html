@@ -9,7 +9,7 @@
   <script src="i18n-core.js?v=20261118-storefront-1"></script>
   <script src="i18n-client.js?v=20261204-about"></script>
   <link rel="stylesheet" href="styles.css?v=20261129-marketing-opt-in">
-  <link rel="stylesheet" href="/legal-centre.css?v=20261205-policies">
+  <link rel="stylesheet" href="/legal-centre.css?v=20261205-publish">
   <link rel="stylesheet" href="mobile.css?v=20261204-about">
   <noscript><style>.fade-up,.stagger-children>*{opacity:1;transform:none}</style></noscript>
   <link rel="stylesheet" href="contact-center.css?v=20260921-contact-1">
@@ -564,6 +564,7 @@
       <div class="password-feedback" id="passwordFeedback">Utilisez au moins 6 caractères. Les deux mots de passe doivent être identiques.</div>
       <div id="registerMarketingSlot"></div>
       <div id="registerGoogleSlot"></div>
+      <p class="store-policy-links"><a href="/legal/privacy" data-legal-link="privacy" target="_blank" rel="noopener">Politique de confidentialité</a></p>
       <button class="btn btn-orange auth-submit-button" type="submit">Créer un compte →</button>
     </form>
     <form id="forgotPasswordForm" method="post" onsubmit="event.preventDefault();requestPasswordReset()" style="display:none">
@@ -582,21 +583,21 @@
     </form>
   </div>
 </div>
-<div class="modal-overlay" id="bookingModal"><div class="modal booking-quantity-modal"><button class="modal-close" onclick="closeModal('booking')">&times;</button><h2>Ajouter au panier</h2><p class="modal-subtitle" id="bookingEventTitle"></p><div class="booking-summary-box" id="bookingSummaryText"></div><div class="form-group"><label>Nombre de personnes</label><select id="bookingGuests" onchange="updateBookingTotal()"><option value="1">1 personne</option></select></div><div class="booking-ticket-price"><div><span>Prix par personne</span><strong>$<span id="bookingPrice"></span></strong></div><div><span>Total</span><strong>$<span id="bookingTotal"></span></strong></div></div><p class="booking-ticket-email-note">Vos coordonnées seront demandées une seule fois au paiement. Le billet indiquera clairement le nombre de personnes admises.</p><button class="btn btn-orange" id="bookingSubmitButton" onclick="confirmBooking()">Ajouter au panier</button></div></div>
+<div class="modal-overlay" id="bookingModal"><div class="modal booking-quantity-modal"><button class="modal-close" onclick="closeModal('booking')">&times;</button><h2>Ajouter au panier</h2><p class="modal-subtitle" id="bookingEventTitle"></p><div class="booking-summary-box" id="bookingSummaryText"></div><div class="form-group"><label>Nombre de personnes</label><select id="bookingGuests" onchange="updateBookingTotal()"><option value="1">1 personne</option></select></div><div class="booking-ticket-price"><div><span>Prix par personne</span><strong>$<span id="bookingPrice"></span></strong></div><div><span>Total</span><strong>$<span id="bookingTotal"></span></strong></div></div><p class="booking-ticket-email-note">Vos coordonnées seront demandées une seule fois au paiement. Le billet indiquera clairement le nombre de personnes admises.</p><button class="btn btn-orange" id="bookingSubmitButton" onclick="confirmBooking()">Ajouter au panier</button><p class="store-policy-links"><a href="/legal/public-events" data-legal-link="public-events" target="_blank" rel="noopener">Conditions des ateliers</a></p></div></div>
 <div class="modal-overlay" id="successModal"><div class="modal" style="text-align:center"><div style="font-size:4rem;margin-bottom:14px">🎉</div><h2 id="successTitle">Commande reçue!</h2><p class="modal-subtitle" id="successSubtitle">Votre commande a été enregistrée.</p><p style="font-size:.88rem;color:var(--teal);margin-bottom:14px" id="successOrderId"></p><div class="success-payment-note" id="successPaymentNote"></div><button class="btn btn-orange" onclick="closeModal('success');navigate('#/')" style="width:100%;justify-content:center">Continuer →</button></div></div>
 <div class="cart-overlay" id="cartOverlay" onclick="closeCart()"></div>
-<div class="cart-sidebar" id="cartSidebar"><div class="cart-header"><h3>Panier</h3><button class="modal-close" onclick="closeCart()">&times;</button></div><div class="cart-items" id="cartItems"></div><div class="cart-footer" id="cartFooter"><div class="cart-total"><span>Total</span><span id="cartTotal">$0</span></div><button class="btn btn-orange" style="width:100%;justify-content:center" onclick="goToCheckout()">Continuer →</button><button class="btn btn-ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="clearCart()">Vider</button></div></div>
+<div class="cart-sidebar" id="cartSidebar"><div class="cart-header"><h3>Panier</h3><button class="modal-close" onclick="closeCart()">&times;</button></div><div class="cart-items" id="cartItems"></div><div class="cart-footer" id="cartFooter"><div class="cart-total"><span>Total</span><span id="cartTotal">$0</span></div><button class="btn btn-orange" style="width:100%;justify-content:center" onclick="goToCheckout()">Continuer →</button><button class="btn btn-ghost" style="width:100%;justify-content:center;margin-top:8px" onclick="clearCart()">Vider</button><p class="store-policy-links"><a href="/legal/shipping" data-legal-link="shipping" target="_blank" rel="noopener">Livraison</a> · <a href="/legal/returns" data-legal-link="returns" target="_blank" rel="noopener">Retours et remboursements</a></p></div></div>
 <div class="toast" id="toast"></div>
 <button type="button" class="mobile-backdrop" id="mobileMenuBackdrop" onclick="closeMobileNavigation(true)" aria-label="Fermer le menu" tabindex="-1" hidden></button>
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
 <script src="mobile-gestures.js?v=20261204-options"></script>
 <script src="mobile.js?v=20261204-about"></script>
 <script src="product-storefront.js?v=20261204-options"></script>
-<script src="app.js?v=20261205-inline"></script>
-<script src="/agreements-client.js?v=20261205-inline"></script>
-<script src="/legal-public.js?v=20261205-policies"></script>
-<script src="/legal-admin.js?v=20261204"></script>
-<script src="/quote-admin.js?v=20261204"></script>
+<script src="app.js?v=20261205-publish"></script>
+<script src="/agreements-client.js?v=20261205-publish"></script>
+<script src="/legal-public.js?v=20261205-publish"></script>
+<script src="/legal-admin.js?v=20261205-publish"></script>
+<script src="/quote-admin.js?v=20261205-publish"></script>
 <script src="/about-page.js?v=20261204-about"></script>
 <script src="/about-admin.js?v=20261204-about"></script>
 <script src="/product-management.js?v=20261204-options"></script>
@@ -606,9 +607,9 @@
 <script src="tutorial-admin.js?v=20261128-bunny"></script>
 <script src="contact-center.js?v=20260921-contact-1"></script>
 <script src="event-options.js"></script>
-<script src="i18n-admin.js?v=20261205-inline"></script>
+<script src="i18n-admin.js?v=20261205-publish"></script>
 <script src="marketing-purchase-core.js?v=20261102-conversions-2"></script>
- <script src="marketing-client.js?v=20261205-policies"></script>
+ <script src="marketing-client.js?v=20261205-publish"></script>
  <script src="marketing-admin-fix.js?v=20261102-conversions-2"></script>
 <script src="ticket-pricing-core.js?v=20261106-types-2"></script>
 <script src="ticket-pricing-ui.js?v=20261106-types-2"></script>

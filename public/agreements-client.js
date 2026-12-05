@@ -46,6 +46,7 @@
       '<div class="agreement-tools"><a class="btn btn-ghost btn-sm" data-pdf>'+copy('Télécharger le PDF','Download PDF')+
       '</a><button type="button" class="btn btn-ghost btn-sm" data-print>'+copy('Imprimer','Print')+
       '</button><button type="button" class="btn btn-ghost btn-sm" data-language></button></div><div data-contract></div>'+
+      (window.ArtyLegalLinks?.links(['private-events','privacy'])||'')+
       (canRespond?'<form data-response><div data-choices></div>'+acceptanceChoice()+
         '<div class="agreement-tools"><button type="submit" class="btn btn-orange">'+copy('Accepter cette proposition','Accept this proposal')+
         '</button><button type="button" class="btn btn-ghost" data-change>'+copy('Demander une modification','Request changes')+
