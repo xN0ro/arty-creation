@@ -129,6 +129,9 @@ if(typeof window!=='undefined'){
       setAdminProductRows('addons',Array.isArray(kit.addOns)?kit.addOns.map(option=>({...option})):[]);
 
       setAdminProductContent(kit);
+      window.ArtyProductAdmin?.updateEditor({canvasTracingDefault:kit.canvasTracingDefault});
+      const deleteButton=document.getElementById('deleteKitEditor');
+      if(deleteButton)deleteButton.hidden=true;
       const formTitle=document.getElementById('kitFormTitle');
       const cancel=document.getElementById('cancelKit');
       if(formTitle)formTitle.textContent=I18n.t('Ajouter un produit');

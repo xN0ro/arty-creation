@@ -90,6 +90,52 @@
     return options(kit.sizeOptions,'size');
   }
 
+  const canvasLabels = {
+    pretraced: { fr:'Toile avec dessin prétracé', en:'Pre-traced canvas' },
+    untraced: { fr:'Toile sans dessin prétracé', en:'Untraced canvas' }
+  };
+
+  function canvasFormat(option) {
+    for (const label of [option?.label, option?.translations?.en?.label]) {
+      const match = /(?:^|[^\d])(11\s*[x×]\s*14|9\s*[x×]\s*12)(?!\d)/i.exec(label || '');
+      if (match) return match[1].toLowerCase().replace(/\s/g, '').replace('×', 'x');
+    }
+    return '';
+  }
+
+  function tracingChoices(kit, size) {
+    if (!kit.canvasOptionsEnabled) return [];
+    const format = canvasFormat(size);
+    return format === '11x14' ? ['pretraced'] : format === '9x12' ? ['pretraced','untraced'] : [];
+  }
+
+  function canvasLabel(value, language) {
+    return canvasLabels[value]?.[language === 'en' ? 'en' : 'fr'] || '';
+  }
+
+  function selectedTracing(kit, size, value) {
+    const choices = tracingChoices(kit, size);
+    if (choices.includes(value)) return value;
+    if (choices.includes(kit.canvasTracingDefault)) return kit.canvasTracingDefault;
+    return choices[0] || '';
+  }
+
+  function canvasControls(kit, size, language, value) {
+    const choices = tracingChoices(kit, size);
+    const en = language === 'en';
+    if (choices.length === 1) {
+      return '<p class="product-canvas-included">' + (en ? 'Pre-traced canvas included' : 'Toile avec dessin prétracé incluse') + '</p>';
+    }
+    if (!choices.length) return '';
+    const selected = selectedTracing(kit, size, value);
+    return '<fieldset class="product-option-group"><legend>' + (en ? 'Canvas tracing' : 'Traçage de la toile') +
+      '</legend><div class="product-size-grid">' + choices.map(choice =>
+        '<label class="product-size-option"><input type="radio" name="productTracing" value="' + choice + '"' +
+        (choice === selected ? ' checked' : '') + ' onchange="updateProductPrice(' + Number(kit.id) +
+        ')"><span><strong>' + canvasLabel(choice, language) + '</strong></span></label>'
+      ).join('') + '</div></fieldset>';
+  }
+
   function startingVariant(kit) {
     return variants(kit).sort((a,b)=>a.priceDelta-b.priceDelta || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0] || null;
   }
@@ -142,7 +188,7 @@
     const has = kit => !search || ['name','description','shortDesc'].some(key=>[kit[key],kit.translations?.en?.[key]].some(value=>searchable(value).includes(search)));
     const priceFits = kit => (!filters.priceMin || startingPrice(kit)>=Number(filters.priceMin)) && (!filters.priceMax || startingPrice(kit)<=Number(filters.priceMax));
     const nameSort = (a,b) => String(field(a,'name')).localeCompare(String(field(b,'name')),language==='en'?'en-CA':'fr-CA') || Number(a.id)-Number(b.id);
-    return kits.filter(kit=>has(kit) && priceFits(kit) && (filters.stock!=='in' || kit.inStock!==false)
+    return kits.filter(kit=>kit.visible!==false && has(kit) && priceFits(kit) && (filters.stock!=='in' || kit.inStock!==false)
       && (filters.category==='all' || categoriesOf(kit).includes(String(filters.category)))).sort((a,b)=>{
       if (filters.sort==='price-asc') return startingPrice(a)-startingPrice(b) || nameSort(a,b);
       if (filters.sort==='price-desc') return startingPrice(b)-startingPrice(a) || nameSort(a,b);
@@ -253,7 +299,8 @@
     const inStock=kit.inStock!==false;
     const price=unitPrice(kit,activeSize,activeExtras);
     const regular=unitPrice(kit,activeSize,activeExtras,true);
-    const summary=[activeSize?optionLabel(activeSize,field):'',activeExtras.length?t('Options sélectionnées · {0}',[activeExtras.map(option=>field(option,'label')).join(', ')]):''].filter(Boolean).join(' · ');
+    const tracing=selectedTracing(kit,activeSize,selection.canvasTracing);
+    const summary=[activeSize?optionLabel(activeSize,field):'',canvasLabel(tracing,language),activeExtras.length?t('Options sélectionnées · {0}',[activeExtras.map(option=>field(option,'label')).join(', ')]):''].filter(Boolean).join(' · ');
     const heading=(tag,key)=>'<'+tag+'>'+escape(t(key))+'</'+tag+'>';
     const description=field(kit,'description') || field(kit,'shortDesc');
     const id=Number(kit.id);
@@ -286,7 +333,7 @@
       (category?'<span class="product-cat">'+escape(category)+'</span>':'')+
       '<span class="product-stock-status '+(inStock?'is-in':'is-out')+'"><i></i>'+escape(t(inStock?'En stock':'Épuisé'))+'</span></div>'+
       '<h1>'+escape(name)+'</h1>'+(description?'<p class="product-desc">'+escape(description)+'</p>':'')+
-      '<div class="product-purchase-card">'+sizesHTML+extrasHTML+'<div class="product-purchase-meta">'+quantity+
+      '<div class="product-purchase-card">'+sizesHTML+'<div id="productCanvasTracing" data-format="'+canvasFormat(activeSize)+'">'+canvasControls(kit,activeSize,language,tracing)+'</div>'+extrasHTML+'<div class="product-purchase-meta">'+quantity+
       '<div class="product-price-line" aria-live="polite"><div><span>'+escape(t('Prix par kit'))+'</span><div class="product-configured-price"><strong id="productConfiguredPrice">'+escape(currency(price))+'</strong>'+
       '<del id="productConfiguredCompare"'+(regular>price?'':' hidden')+'>'+escape(currency(regular))+'</del></div></div>'+
       '<div id="productSubtotalRow"'+(qty>1?'':' hidden')+'><span>'+escape(t('Sous-total'))+'</span><strong id="productSubtotal">'+escape(currency(currencyValue(qty*price)))+'</strong></div></div></div>'+
@@ -302,7 +349,7 @@
     const tutorial=kit.tutorialAvailability;
     const tutorialLanguages=tutorial?.languages?.length?tutorial.languages:facts.tutorialLanguages;
     const factsList=[
-      type && ['Type de kit',t(type==='pretraced'?'Toile déjà tracée':'À tracer et à peindre')],
+      !kit.canvasOptionsEnabled && type && ['Type de kit',t(type==='pretraced'?'Toile déjà tracée':'À tracer et à peindre')],
       sizes.length && ['Formats de toile',sizes.map(option=>optionLabel(option,field)).join(' · ')],
       facts.difficulty && ['Difficulté',t(({beginner:'Débutant',intermediate:'Intermédiaire',advanced:'Avancé'})[facts.difficulty])],
       facts.minutes && ['Temps de peinture estimé',t('{0} min',[facts.minutes])],
@@ -329,6 +376,6 @@
       '<div class="product-details-grid">'+included+factSection+process+support+'</div>'+relatedHTML;
   }
 
-  return {reviewIncludes,inclusions,optionalEasel,kitType,options,variants,startingVariant,defaultVariant,unitPrice,startingPrice,
+  return {reviewIncludes,inclusions,optionalEasel,kitType,canvasFormat,canvasLabel,tracingChoices,selectedTracing,canvasControls,options,variants,startingVariant,defaultVariant,unitPrice,startingPrice,
     blankFilters,readFilters,filterQuery,categoriesOf,filterKits,categoryFilters,imageList,artworkSourceSet,card,emptyResults,countLabel,shippingOffer,shippingProgress,formatShippingOffer,currencyValue,relatedKits,optionLabel,productView};
 });
