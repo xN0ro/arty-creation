@@ -1,5 +1,5 @@
 /* Mobile navigation and the touch Studio. Desktop markup and styling stay in place. */
-const artyMobileNavigation=window.matchMedia('(max-width:1080px)');
+const artyMobileNavigation=window.matchMedia('(max-width:1240px)');
 const artyMobileStudio=window.matchMedia('(max-width:980px)');
 const studioMobileState={sheet:'',pan:{x:0,y:0},controller:null,frame:0};
 let artyMobileReturnFocus=null;
@@ -9,6 +9,7 @@ function setMobileNavigation(open,restoreFocus=true){
   const drawer=document.getElementById('navDrawer'),backdrop=document.getElementById('mobileMenuBackdrop'),button=document.getElementById('hamburger');
   if(!drawer)return;
   open=Boolean(open&&artyMobileNavigation.matches);
+  if(!open)window.ArtyAbout?.closeMenu();
   if(open)artyMobileReturnFocus=document.activeElement;
   drawer.classList.toggle('open',open);
   document.body.classList.toggle('mobile-menu-open',open);

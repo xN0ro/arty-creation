@@ -3,7 +3,7 @@
 .mobile-menu-head,.mobile-cart-button,.mobile-backdrop,.studio-mobile-header,.studio-mobile-canvas-actions,.studio-mobile-context,.studio-mobile-sheet-head{display:none}
 .nav-hamburger{background:transparent;border:0}
 
-@media screen and (max-width:1080px){
+@media screen and (max-width:1240px){
   :root{--arty-nav-height:calc(64px + env(safe-area-inset-top,0px));--arty-announcement-height:0px;--arty-header-offset:calc(var(--arty-nav-height) + var(--arty-announcement-height))}
   html{scroll-padding-top:calc(var(--arty-header-offset) + 16px)}
   body.mobile-menu-open,body.mobile-filters-open{overflow:hidden;overscroll-behavior:none}
@@ -370,7 +370,7 @@
   .studio-shape-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
-@media screen and (max-width:1080px) and (prefers-reduced-motion:reduce){
+@media screen and (max-width:1240px) and (prefers-reduced-motion:reduce){
   .nav-drawer,.catalog-sidebar,.cart-sidebar{transition:none}
 }
 

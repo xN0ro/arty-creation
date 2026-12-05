@@ -19,10 +19,12 @@
 const artyStaticBindings = [];
 let artyLanguageChanging = false;
 function artyLocalizedPath(path, language = I18n.language()) {
+  if (path === '/a-propos') return language === 'en' ? '/en/about' : path;
   return language === 'en' ? '/en' + path : path;
 }
 function switchStorefrontLanguage(event, link) {
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+    (artyRoute()==='#/about' && !location.hash)) return true;
   setArtyLanguage(link.dataset.language);
   return false;
 }

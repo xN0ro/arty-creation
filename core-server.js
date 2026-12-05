@@ -28,6 +28,7 @@ const marketingCore = require('./marketing-core');
 const { installStorefrontPages, eventPlace, withProductTutorials } = require('./storefront-pages');
 const productStorefront = require('./public/product-storefront');
 const productOptions = require('./product-options');
+const about = require('./about-page');
 const { withCatalogCopy } = require('./catalog-copy');
 const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin } = require('./admin-identity');
 const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
@@ -54,7 +55,7 @@ app.use(createRateLimiter({ windowMs: 5 * 60 * 1000, max: 1200, scope: 'site' })
 app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
-  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/tutorials/thumbnail', '/api/orders']
+  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/site-content/about/photos', '/api/admin/tutorials/thumbnail', '/api/orders']
 }));
 
 // Compress HTML, CSS, JavaScript, JSON and other text responses before Render
@@ -504,7 +505,7 @@ function adminPermissionRequirement(req) {
   if (path.startsWith('events') || path.startsWith('bookings') || path.startsWith('tickets') || path.startsWith('event-requests') || path.startsWith('event-options')) return 'events';
   if (path.startsWith('categories')) return method === 'GET' ? ['categories','products','promotions'] : 'categories';
   if (path.startsWith('marketing-config')) return 'marketing';
-  if (path.startsWith('announcement') || path.startsWith('commerce-config')) return 'settings';
+  if (path.startsWith('announcement') || path.startsWith('commerce-config') || path.startsWith('site-content/')) return 'settings';
   return '__owner';
 }
 function sessionHasAdminPermission(session, requirement) {
@@ -3191,6 +3192,39 @@ async function uploadProductImage(req, res) {
   }
 }
 app.post('/api/admin/product-images', adminOnly, uploadProductImage);
+app.post('/api/admin/site-content/about/photos', adminOnly, uploadProductImage);
+app.get('/api/site-content/about/teaser', (req, res) => {
+  const sections = about.normalizeAboutSections(readDB().aboutPage?.sections);
+  res.set('Cache-Control','no-cache').json({ html:about.renderTeaser(sections,req.locale) });
+});
+app.get('/api/admin/site-content/about', adminOnly, (req, res) => {
+  const entry = readDB().aboutPage;
+  res.set('Cache-Control','no-store').json({sections:about.normalizeAboutSections(entry?.sections),revision:entry?.revision || null});
+});
+app.put('/api/admin/site-content/about', adminOnly, (req, res) => {
+  const en = req.locale === 'en';
+  const db = readDB();
+  if (req.body?.revision !== (db.aboutPage?.revision || null)) {
+    return res.status(409).json({error:en ? 'This page was updated in another session. Reload it before saving.' :
+      'La page a été modifiée dans une autre session. Rechargez-la avant de sauvegarder.'});
+  }
+  let sections;
+  try {
+    sections = about.normalizeAboutSections(req.body?.sections,true);
+  } catch (error) {
+    if (!(error instanceof about.AboutContentError)) throw error;
+    const errors = {
+      invalidUrl:en ? 'Enter a valid local link or an HTTPS address.' : 'Entrez un lien local valide ou une adresse HTTPS.',
+      invalidText:en ? 'Fill in both languages and check the field length.' : 'Remplissez les deux langues et vérifiez la longueur du texte.',
+      invalidVisibility:en ? 'Select a visibility setting for each section.' : 'Choisissez la visibilité de chaque section.',
+      noSections:en ? 'Keep at least one About section visible.' : 'Gardez au moins une section À propos visible.'
+    };
+    return res.status(400).json({error:errors[error.message],field:error.field});
+  }
+  db.aboutPage = {sections,revision:crypto.randomUUID(),updatedAt:new Date().toISOString()};
+  writeDB(db);
+  res.json({sections,revision:db.aboutPage.revision});
+});
 installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
 
 function productOptionError(fr, en) {
