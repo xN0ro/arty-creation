@@ -3,7 +3,7 @@
 const defaults = require('./about-content.json');
 
 const pathByLanguage = { fr:'/a-propos', en:'/en/about' };
-const mainSections = ['hero', 'story', 'mission', 'experiences', 'behind', 'closing'];
+const mainSections = ['hero', 'story', 'mission', 'vision', 'experiences', 'behind', 'closing'];
 const offerings = ['kits', 'studio', 'workshops', 'privateEvents'];
 const languages = ['fr', 'en'];
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','"':'&#39;'}[char]));
@@ -98,14 +98,16 @@ function photo(section, i, lang, priority = false, sizes = '(max-width: 720px) 9
 function renderAbout(sections, lang) {
   const { hero, story, mission, experiences, behind, closing } = sections;
   const title = local(lang,'À propos de nous','About us');
-  const org = local(lang,'Arty Création','Arty Creation');
+  const org = title;
   const lead = hero.visible ? '<header class="about-hero about-wrap"><div class="about-hero-copy"><p class="about-eyebrow">'+org+'</p><h1>'+
     escape(hero[lang].title)+'</h1>'+paragraphs(hero[lang])+'</div>'+photo(hero,0,lang,true)+'</header>' :
     '<h1 class="about-wrap about-short-heading">'+title+'</h1>';
   const storyMarkup = story.visible ? '<section class="about-story about-wrap" data-about-reveal>'+photo(story,0,lang)+
     '<div class="about-story-copy"><h2>'+escape(story[lang].title)+'</h2>'+paragraphs(story[lang])+'</div></section>' : '';
-  const missionMarkup = mission.visible ? '<section class="about-mission" data-about-reveal><div class="about-wrap"><p class="about-eyebrow">'+
-    local(lang,'Notre mission','Our mission')+'</p><h2>'+escape(mission[lang].title)+'</h2>'+paragraphs(mission[lang])+'</div></section>' : '';
+  const values = [mission,sections.vision].filter(section => section.visible);
+  const missionMarkup = values.length ? '<section class="about-mission" data-about-reveal><div class="about-wrap">'+
+    values.map(section => '<div><h2>'+escape(section[lang].title)+'</h2>'+paragraphs(section[lang])+'</div>').join('')+
+    '</div></section>' : '';
 
   function experiencePair(index, keys) {
     const visible = keys.filter(key=>sections[key].visible);
