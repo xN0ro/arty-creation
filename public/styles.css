@@ -673,9 +673,14 @@ body.has-site-announcement .page.active{margin-top:44px}
   .catalog-visual-hero{height:430px}.catalog-visual-hero>img{object-position:68% center}.catalog-visual-copy{width:100%;height:58%;justify-content:flex-start;padding:28px 22px;background:linear-gradient(180deg,rgba(253,249,243,.98) 0%,rgba(253,249,243,.88) 66%,rgba(253,249,243,0) 100%)}.catalog-visual-copy h1{font-size:2.35rem}.catalog-promise{padding:28px 14px 32px}.catalog-promise>span{align-items:flex-start;font-size:.82rem}.catalog-results .kits-grid{grid-template-columns:1fr}.catalog-kit-card .kit-card-img{height:240px}
 }
 
-/* Prevent the desktop submenu from staying visually open after click/focus */
+/* Shared desktop submenus for mouse and keyboard navigation. */
 .nav-submenu.open{opacity:1;visibility:visible;transform:translateY(0)}
-.nav-has-submenu:focus-within .nav-submenu:not(.open){opacity:0;visibility:hidden;transform:translateY(8px)}
+@media (min-width:1241px) {
+  .nav-submenu{transition-property:opacity,transform}
+  .nav-submenu a{transition-property:background-color,color}
+  .nav-submenu::before{content:'';position:absolute;inset:-12px 0 100%}
+  .nav-has-submenu.submenu-dismissed .nav-submenu{opacity:0;visibility:hidden;transform:translateY(8px)}
+}
 
 .nav-has-submenu.submenu-closing:hover .nav-submenu,.nav-has-submenu.submenu-closing:focus-within .nav-submenu{opacity:0!important;visibility:hidden!important;transform:translateY(8px)!important}
 
@@ -924,6 +929,12 @@ body.has-site-announcement .page.active{margin-top:44px}
   .nav-links > a,.nav-links > .nav-item > a{padding:8px 12px;font-size:.70rem}
   .nav-auth{gap:8px;margin-left:8px}
   .nav-auth .btn:not(.btn-cart){padding:9px 13px;font-size:.76rem}
+}
+@media (min-width:1241px) and (max-width:1380px){
+  .navbar .container{gap:10px}
+  .nav-logo{margin-right:8px}
+  .nav-links{gap:6px}
+  .nav-links > a,.nav-links > .nav-item > a{padding-inline:10px}
 }
 @media(max-width:1080px){
   .nav-hamburger{display:flex}

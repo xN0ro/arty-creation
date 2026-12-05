@@ -9,7 +9,7 @@
     experiences:['L’expérience Arty','The Arty experience'],kits:['Kits de peinture','Painting kits'],
     studio:['Studio Arty','Arty Studio'],workshops:['Ateliers publics','Public workshops'],
     privateEvents:['Événements privés','Private events'],behind:['Dans les coulisses','Behind Arty'],
-    closing:['Invitation finale','Closing invitation'],home:['Introduction sur l’accueil','Homepage introduction']
+    closing:['Invitation finale','Closing invitation']
   };
   let entry;
   let loading;
@@ -89,7 +89,7 @@
         <p>${tr('Modifiez les deux langues, puis sauvegardez pour publier vos changements.',
           'Edit both languages, then save to publish your changes.')}</p></div></header>
       <form>
-        ${Object.entries(sections).map(([key,section])=>`<details data-section="${key}"${expanded.includes(key)?' open':''}>
+        ${Object.entries(sections).filter(([key])=>Object.hasOwn(labels,key)).map(([key,section])=>`<details data-section="${key}"${expanded.includes(key)?' open':''}>
            <summary>${e(title(key))}</summary><div class="about-admin-fields">
              <label class="about-admin-visible"><input type="checkbox" name="${key}.visible"${section.visible?' checked':''}>
                ${tr('Afficher cette section','Show this section')}</label>
@@ -131,8 +131,6 @@
       entry = await request(endpoint,{method:'PUT',body:JSON.stringify({sections,revision:entry.revision})});
       render(entry.sections,expanded);
       showStatus(tr('Page publiée.','Page published.'));
-      document.querySelector('#homeAboutTeaser [data-about-language]')?.removeAttribute('data-about-language');
-      if (window.__ARTY_MARKETING_LANDING__) delete window.__ARTY_MARKETING_LANDING__.aboutTeasers;
     } catch (error) {
       const field = editor.elements.namedItem(error.field);
       if (field instanceof HTMLElement) {

@@ -1,7 +1,6 @@
 /* ARTY product admin enhancements
  * - Products can belong to multiple categories while keeping categoryId as a legacy primary category.
  * - "Included in this kit" is edited as paired French/English rows and must be complete in both languages.
- * - Copying an existing product copies the full bilingual configuration, but intentionally clears name and images.
  */
 (() => {
   const uniqueNumericIds = values => [...new Set((Array.isArray(values) ? values : []).map(value => Number(value)).filter(Number.isFinite))];
@@ -87,13 +86,6 @@
     if (input) input.value = value ?? '';
   }
 
-  function englishProductValue(record, field) {
-    const explicit = record?.translations?.en?.[field];
-    if (explicit !== undefined && explicit !== null) return explicit;
-    const source = record?.[field];
-    return source ? I18n.t(source, [], 'en') : '';
-  }
-
   function refreshAdminCategoryTable() {
     const tableRows = Array.from(document.querySelectorAll('#adminKitsPanel .admin-table-wrap tbody tr'));
     tableRows.forEach((row, index) => {
@@ -126,50 +118,6 @@
       @media (max-width:760px){.admin-repeat-row[data-kind="includes"]{grid-template-columns:1fr}.admin-repeat-row[data-kind="includes"]>button{justify-self:start}.admin-category-choice-grid{grid-template-columns:1fr}}
     `;
     document.head.append(style);
-  }
-
-  function applyCompleteProductCopy() {
-    const id = document.getElementById('aKitTemplateSelect')?.value;
-    const kit = (allKits || []).find(item => String(item.id) === String(id));
-    if (!kit) return showToast(I18n.t('Choisissez un produit à copier'), 'error');
-
-    const setValue = (elementId, value) => {
-      const element = document.getElementById(elementId);
-      if (element) element.value = value ?? '';
-    };
-
-    setValue('editKitId', '');
-    setValue('aKitName', '');
-    setValue('aKitPrice', kit.originalPrice ?? kit.price ?? '');
-    setValue('aKitCompare', kit.compareAtPrice ?? '');
-    setValue('aKitDesc', kit.description || '');
-    setValue('aKitShortDesc', kit.shortDesc || '');
-    setValue('aKitStockQty', kit.stockQty ?? '');
-    setValue('aKitLowStock', kit.lowStockThreshold ?? 3);
-
-    const stock = document.getElementById('aKitStock');
-    const featured = document.getElementById('aKitFeatured');
-    if (stock) stock.checked = kit.inStock !== false;
-    if (featured) featured.checked = !!kit.featured;
-
-    setAdminProductRows('images', []);
-    setAdminProductRows('includes', ArtyProducts.inclusions(kit));
-    setAdminProductRows('sizes', Array.isArray(kit.sizeOptions) ? kit.sizeOptions.map(option => ({...option})) : []);
-    setAdminProductRows('addons', Array.isArray(kit.addOns) ? kit.addOns.map(option => ({...option})) : []);
-    ensureCategoryEditor(productCategoryIds(kit));
-
-    setEnglishProductField('name', '');
-    setEnglishProductField('description', englishProductValue(kit, 'description'));
-    setEnglishProductField('shortDesc', englishProductValue(kit, 'shortDesc'));
-    setAdminProductContent(kit);
-
-    const formTitle = document.getElementById('kitFormTitle');
-    const cancel = document.getElementById('cancelKit');
-    if (formTitle) formTitle.textContent = I18n.t('Ajouter un produit');
-    if (cancel) cancel.style.display = 'none';
-
-    document.querySelector('#adminKitsPanel .admin-form-card')?.scrollIntoView({behavior:'smooth', block:'start'});
-    showToast(I18n.t('Produit copié. Ajoutez le nouveau nom et les nouvelles images, puis sauvegardez.'), 'success');
   }
 
   function install() {
@@ -241,10 +189,6 @@
         return originalSaveKit.apply(this, args);
       };
     }
-
-    // mobile-gestures.js intentionally turns the old template selector into a product copier.
-    // Replace its copy action after that script's load handler has run so bilingual fields are preserved too.
-    window.applyProductTemplate = applyCompleteProductCopy;
 
     const editId = document.getElementById('editKitId')?.value;
     const record = (allKits || []).find(item => String(item.id) === String(editId));

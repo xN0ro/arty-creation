@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const {randomUUID} = require('node:crypto');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
@@ -116,6 +117,61 @@ test('shared template defaults update centrally and preserve product overrides a
   assert.equal(saved.addOns[0].id,'stand');
   assert.equal(saved.addOns[0].active,false);
   assert.equal(saved.addOns[0].priceDelta,8);
+});
+
+test('duplicate publishes a separately named and pictured kit and preserves source options, translations and legacy content',async () => {
+  const source = {...kit, visible:false, active:false, homeFavorite:true, videoUrl:'private-original-video',
+    categoryIds:[8,10], defaultSizeId:'large', canvasTracingDefault:'untraced', includes:['Toile','Élément original'],
+    translations:{en:{name:'Swan',description:'Original description',includes:['Canvas','Original material'],imageAlt:'Old photo'}},
+    stockQty:4, imageAlt:'Ancienne photo', productFacts:{difficulty:'beginner'}, description:'Texte original'};
+  h.seed({kits:[source],categories,orders:[{id:'existing-order',items:[{id:18}]}]});
+  const before = h.server.readDB();
+  const route = '/admin/kits/18/duplicate';
+  const upload = await admin('/admin/product-images',{fileName:'new.webp',
+    dataUrl:'data:image/webp;base64,'+fs.readFileSync(path.join(__dirname,'../public/about-media/tracing-480.webp')).toString('base64')});
+  assert.equal(upload.status,200);
+  const body = {requestId:randomUUID(),name:'Aube',englishName:'Dawn',image:upload.data.url};
+  assert.equal((await h.api(route,{body})).status,401);
+  const staff = h.server.readDB();
+  staff.users.push({id:101,email:'inventory@example.test',role:'user',emailVerifiedAt:'2026-01-01'});
+  staff.adminAccessGrants.push({email:'inventory@example.test',permissions:['inventory'],active:true});
+  staff.sessions.push({userId:101,email:'inventory@example.test',tokenHash:h.hash('inventory')});
+  h.server.writeDB(staff);
+  assert.equal((await h.api(route,{body,token:'inventory'})).status,403);
+  assert.equal((await admin(route,{...body,name:' '})).status,400);
+  assert.equal((await admin(route,{...body,image:'/uploads/missing.webp'})).status,400);
+  assert.equal((await admin('/admin/kits/99/duplicate',body)).status,404);
+  const replies = await Promise.all([admin(route,body),admin(route,body)]);
+  assert.deepEqual(replies.map(reply=>reply.status).sort(),[200,201]);
+  assert.equal(replies[0].data.id,replies[1].data.id);
+  assert.equal((await admin(route,{...body,name:'Autre nom'})).status,409);
+  const after = h.server.readDB();
+  assert.deepEqual(after.orders,before.orders);
+  assert.equal(after.kits.length,2);
+  assert.deepEqual(after.kits[0],before.kits[0]);
+  const copy = after.kits[1];
+  assert.equal(copy.name,'Aube');
+  assert.equal(copy.translations.en.name,'Dawn');
+  assert.deepEqual(copy.images,[upload.data.url]);
+  for (const key of ['stockQty','includes','price','description','defaultSizeId','canvasTracingDefault','categoryIds','productFacts','sizeOptions','addOns']) {
+    assert.deepEqual(copy[key],source[key],key);
+  }
+  assert.deepEqual(copy.translations.en.includes,source.translations.en.includes);
+  assert.equal(copy.translations.en.description,'Original description');
+  assert.equal(copy.videoUrl,undefined);
+  assert.equal(copy.homeFavorite,undefined);
+  assert.equal(copy.translations.en.imageAlt,undefined);
+  const live = await h.api('/kits/'+copy.id,{headers:{'X-Arty-Language':'en'}});
+  assert.equal(live.status,200);
+  assert.equal(live.data.name,'Dawn');
+  assert.equal(live.data.copyRequestKey,undefined);
+  const template = (await admin('/admin/product-templates',{name:'Shared',sizeOptions:kit.sizeOptions})).data.template;
+  await admin('/admin/kits/18',{optionTemplateId:template.id,optionOverrides:['addOns']},'PUT');
+  const second = await admin(route,{...body,name:'Rivage',englishName:'',requestId:randomUUID()});
+  const secondCopy = h.server.readDB().kits.find(row=>row.id===second.data.id);
+  assert.equal(secondCopy.translations.en.name,'Rivage');
+  assert.equal(secondCopy.optionTemplateId,template.id);
+  assert.deepEqual(secondCopy.optionOverrides,['addOns']);
 });
 
 test('startup backs up the exact legacy JSON bytes before its additive migration and keeps orders',() => {

@@ -208,7 +208,6 @@ function scrollToSection(id){if(id==='contact'){navigate('#/contact');return}nav
 
 // ===== HOME PAGE RENDERING =====
 function renderHomePage(){
-  window.ArtyAbout?.refreshTeaser();
   renderHomePopularKits();
   renderHomeCats();
   renderHomeEvents();
@@ -274,6 +273,25 @@ function renderHomeEvents(){
 
 // ===== NAVBAR =====
 function initNavbar(){
+  for (const group of document.querySelectorAll('.nav-has-submenu')) {
+    const trigger = group.querySelector('.nav-main-link');
+    const links = [...group.querySelectorAll('.nav-submenu a')];
+    group.addEventListener('pointerenter', () => group.classList.remove('submenu-dismissed'));
+    group.addEventListener('focusin', () => group.classList.remove('submenu-dismissed'));
+    group.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !artyMobileNavigation.matches) {
+        trigger.focus();
+        group.classList.add('submenu-dismissed');
+      } else if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+        group.classList.remove('submenu-dismissed');
+        const current = links.indexOf(document.activeElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? links.length - 1 :
+          event.key === 'ArrowDown' ? (current + 1) % links.length : current <= 0 ? links.length - 1 : current - 1;
+        links[next]?.focus();
+      } else return;
+      event.preventDefault();
+    });
+  }
   window.addEventListener('scroll',()=>document.getElementById('navbar').classList.toggle('scrolled',window.scrollY>60));
   document.addEventListener('click',e=>{
     if(!e.target.closest('.nav-dropdown'))document.querySelectorAll('.nav-dropdown-menu').forEach(m=>m.classList.remove('open'));
@@ -1908,38 +1926,26 @@ function refreshAdminImagePreview(input){
   const url=input.value.trim();preview.innerHTML=url?I18n.html`<img src="${safeAttr(url)}" alt="Aperçu">`:'<span>Photo</span>';
 }
 function readAdminImageFile(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error(I18n.t('Lecture impossible')));reader.readAsDataURL(file)})}
+async function uploadAdminProductImage(file){
+  const dataUrl=await readAdminImageFile(file);
+  const response=await artyFetch('/api/admin/product-images',{method:'POST',headers:authH(),body:JSON.stringify({fileName:file.name,dataUrl})});
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(result.error||I18n.t('Téléversement impossible'));
+  return result;
+}
 async function uploadAdminProductImages(input){
   const files=Array.from(input.files||[]),status=document.getElementById('aKitUploadStatus');if(!files.length)return;
   if(files.some(file=>file.size>10*1024*1024)){showToast(I18n.t('Chaque image doit faire moins de 10 Mo'),'error');input.value='';return}
   input.disabled=true;if(status)status.textContent=I18n.msg`Téléversement de ${files.length} image${files.length>1?'s':''}...`;
   try{
     for(const file of files){
-      const dataUrl=await readAdminImageFile(file);
-      const r=await artyFetch('/api/admin/product-images',{method:'POST',headers:authH(),body:JSON.stringify({fileName:file.name,dataUrl})});
-      const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||I18n.t('Téléversement impossible'));
+      const d=await uploadAdminProductImage(file);
       const empty=Array.from(document.querySelectorAll('.aKitImageUrl')).find(field=>!field.value.trim());
       if(empty){empty.value=d.url;refreshAdminImagePreview(empty)}else addAdminProductRow('images',{url:d.url});
     }
     if(status)status.textContent=I18n.t('Images ajoutées à la galerie.');showToast(I18n.t('Images téléversées'),'success');
   }catch(err){if(status)status.textContent='';showToast(err.message||I18n.t('Erreur de téléversement'),'error')}
   finally{input.disabled=false;input.value=''}
-}
-function productTemplateOptionsHTML(selected=''){return I18n.html`<option value="">Choisir un modèle</option>${adminProductTemplates.map(template=>`<option value="${safeAttr(template.id)}" ${String(template.id)===String(selected)?'selected':''}>${safeText(template.name)}</option>`).join('')}`}
-function refreshProductTemplateSelect(selected=''){const select=document.getElementById('aKitTemplateSelect');if(select)select.innerHTML=productTemplateOptionsHTML(selected)}
-function applyProductTemplate(){
-  const id=document.getElementById('aKitTemplateSelect')?.value,template=adminProductTemplates.find(item=>String(item.id)===String(id));
-  if(!template)return showToast(I18n.t('Choisissez un modèle'),'error');
-  setAdminProductRows('includes',ArtyProducts.inclusions(template));setAdminProductRows('sizes',template.sizeOptions||[]);setAdminProductRows('addons',template.addOns||[]);showToast(I18n.t('Modèle appliqué'),'success');
-}
-async function saveProductTemplate(){
-  const name=document.getElementById('aKitTemplateName')?.value.trim()||'',details=collectAdminProductRows();
-  if(!name)return showToast(I18n.t('Donnez un nom au modèle'),'error');
-  if(!details.includedItems.length&&!details.sizeOptions.length&&!details.addOns.length)return showToast(I18n.t('Ajoutez du contenu avant de créer le modèle'),'error');
-  try{const r=await artyFetch('/api/admin/product-templates',{method:'POST',headers:authH(),body:JSON.stringify({name,includedItems:details.includedItems,sizeOptions:details.sizeOptions,addOns:details.addOns})});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');adminProductTemplates.push(d.template);adminProductTemplates.sort((a,b)=>String(a.name).localeCompare(String(b.name),I18n.locale()));refreshProductTemplateSelect(d.template.id);document.getElementById('aKitTemplateName').value='';showToast(I18n.t('Modèle créé'),'success')}catch{showToast(I18n.t('Erreur'),'error')}
-}
-async function deleteProductTemplate(){
-  const id=document.getElementById('aKitTemplateSelect')?.value,template=adminProductTemplates.find(item=>String(item.id)===String(id));if(!template)return showToast(I18n.t('Choisissez un modèle'),'error');if(!confirm(I18n.msg`Supprimer le modèle « ${template.name} »?`))return;
-  try{const r=await artyFetch(`/api/admin/product-templates/${encodeURIComponent(id)}`,{method:'DELETE',headers:authH()});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');adminProductTemplates=adminProductTemplates.filter(item=>String(item.id)!==String(id));refreshProductTemplateSelect();showToast(I18n.t('Modèle supprimé'),'success')}catch{showToast(I18n.t('Erreur'),'error')}
 }
 function updateHomeFavoriteSelection(changed){
   const boxes=Array.from(document.querySelectorAll('#adminHomeFavoritesPicker [data-home-favorite-id]'));
@@ -1983,7 +1989,6 @@ function renderAdminKits(){
       <div class="admin-form-head"><h3 id="kitFormTitle">Ajouter un produit</h3><button type="button" class="pm-button" onclick="ArtyProductAdmin.hideEditor()">Fermer</button></div>
       <input type="hidden" id="editKitId">
       ${ArtyProductAdmin.editorHTML()}
-      <details class="pm-copy"><summary>Copier un produit existant</summary><section class="admin-template-panel"><div class="admin-template-controls"><select id="aKitTemplateSelect">${productTemplateOptionsHTML()}</select><button type="button" class="admin-template-apply" onclick="applyProductTemplate()">Copier le produit</button></div></section></details>
       <section class="admin-product-section"><div class="admin-product-section-title"><span>1</span><div><h4>Informations principales</h4><p>Nom, prix et présentation du produit.</p></div></div><div class="form-row"><div class="form-group"><label>Nom</label><input type="text" id="aKitName" placeholder="Nom du kit"></div><div class="form-group"><label>Prix régulier ($)</label><input type="number" id="aKitPrice" step="0.01" placeholder="29.99"></div><div class="form-group"><label>Prix barré optionnel ($)</label><input type="number" id="aKitCompare" step="0.01" placeholder="39.99"></div></div><div class="form-group"><label>Description complète</label><textarea id="aKitDesc" placeholder="Présentez l’expérience, le résultat et ce qui rend ce kit spécial"></textarea></div><div class="form-group"><label>Courte description</label><input type="text" id="aKitShortDesc" placeholder="Petit résumé pour les cartes produit"></div><div class="form-group"><label>Catégorie</label><select id="aKitCat">${allCategories.map(c=>`<option value="${c.id}">${safeText(I18n.field(c,'name'))}</option>`).join('')}</select></div></section>
       <section class="admin-product-section"><div class="admin-product-section-title"><span>2</span><div><h4>Galerie de photos</h4><p>Téléversez directement vos images. La première devient l’image principale.</p></div></div><label class="admin-image-upload"><input type="file" id="aKitImageUpload" accept="image/jpeg,image/png,image/webp,image/avif" multiple onchange="uploadAdminProductImages(this)"><span>Téléverser des images depuis l’ordinateur</span><small>JPG, PNG, WEBP ou AVIF · maximum 10 Mo par image</small></label><div class="admin-upload-status" id="aKitUploadStatus" aria-live="polite"></div><div class="admin-repeat-list admin-image-list" id="aKitImagesList"></div><button type="button" class="admin-add-row" onclick="addAdminProductRow('images')">Ajouter une image par lien</button></section>
       <section class="admin-product-section"><div class="admin-product-section-title"><span>3</span><div><h4>Inclus dans ce kit</h4><p>Indiquez le matériel de base dans les deux langues. Placez les accessoires payants dans les options.</p></div></div><div id="aKitIncludeReview"></div><div class="admin-repeat-list" id="aKitIncludesList"></div><button type="button" class="admin-add-row" onclick="addAdminProductRow('includes')">+ Ajouter un élément</button></section>
@@ -2032,7 +2037,7 @@ function editKit(id){
   ArtyProductAdmin.showEditor();
 }
 function resetKitForm(){
-  ['editKitId','aKitName','aKitPrice','aKitCompare','aKitDesc','aKitShortDesc','aKitStockQty','aKitTemplateName'].forEach(id=>{const el=document.getElementById(id);if(el)el.value=''});const low=document.getElementById('aKitLowStock');if(low)low.value=3;const st=document.getElementById('aKitStock');if(st)st.checked=true;const feat=document.getElementById('aKitFeatured');if(feat)feat.checked=false;setAdminProductRows('images');setAdminProductRows('includes');setAdminProductRows('sizes');setAdminProductRows('addons');refreshProductTemplateSelect();const uploadStatus=document.getElementById('aKitUploadStatus');if(uploadStatus)uploadStatus.textContent='';const title=document.getElementById('kitFormTitle');if(title)title.textContent=I18n.t('Ajouter un produit');const cancel=document.getElementById('cancelKit');if(cancel)cancel.style.display='';setAdminProductContent();
+  ['editKitId','aKitName','aKitPrice','aKitCompare','aKitDesc','aKitShortDesc','aKitStockQty'].forEach(id=>{const el=document.getElementById(id);if(el)el.value=''});const low=document.getElementById('aKitLowStock');if(low)low.value=3;const st=document.getElementById('aKitStock');if(st)st.checked=true;const feat=document.getElementById('aKitFeatured');if(feat)feat.checked=false;setAdminProductRows('images');setAdminProductRows('includes');setAdminProductRows('sizes');setAdminProductRows('addons');const uploadStatus=document.getElementById('aKitUploadStatus');if(uploadStatus)uploadStatus.textContent='';const title=document.getElementById('kitFormTitle');if(title)title.textContent=I18n.t('Ajouter un produit');const cancel=document.getElementById('cancelKit');if(cancel)cancel.style.display='';setAdminProductContent();
   document.getElementById('deleteKitEditor').hidden=true;
   ArtyProductAdmin.updateEditor();
 }

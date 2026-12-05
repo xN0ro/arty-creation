@@ -216,7 +216,6 @@ function pageBody(html, kind, entity, meta, language, products, events, shop, qu
     html = html.replace('class="page" id="' + PAGE_INFO[kind].pageId + '"', 'class="page active" id="' + PAGE_INFO[kind].pageId + '"');
   }
   if (kind === 'home') {
-    html = fillContainer(html,'homeAboutTeaser',aboutPage.renderTeaser(about,language));
     const favorites = products.filter(product => product.homeFavorite === true);
     const inStock = products.filter(product => product.inStock !== false);
     const featured = favorites.length ? favorites : inStock.length ? inStock : products;
@@ -266,9 +265,6 @@ function pageHtml(config, kind, rawEntity, urlPath, language, products, events, 
   const entity = catalog(rawEntity, language);
   const schema = schemaFor(config, kind, entity, rawEntity, meta, language);
   const landing = { kind, id:entity?.id, path:urlPath, pages };
-  if (kind === 'home') {
-    landing.aboutTeasers = Object.fromEntries(Object.keys(LOCALES).map(locale=>[locale,aboutPage.renderTeaser(about,locale)]));
-  }
   if (shop) landing.shop=shop;
   if (kind === 'event' && lifecycle.eventIsFinished(entity)) landing.pastEvent = rawEntity;
   let html = I18n.pageHTML(fs.readFileSync(INDEX_PATH, 'utf8'), language);
