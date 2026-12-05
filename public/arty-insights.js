@@ -6,7 +6,7 @@ const t=(fr,english)=>en()?english:fr;
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=v=>new Intl.NumberFormat(en()?'en-CA':'fr-CA').format(Number(v)||0);
 const money=v=>new Intl.NumberFormat(en()?'en-CA':'fr-CA',{style:'currency',currency:'CAD'}).format(Number(v)||0);
-const consent=()=>{try{return JSON.parse(localStorage.getItem('arty_marketing_consent_v1')||'null')?.analytics===true}catch{return false}};
+const consent=()=>window.ARTYMarketing?.analyticsEnabled()===true;
 const unique=()=>crypto?.randomUUID?.()||(Date.now().toString(36)+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2));
 function id(store,key){try{let value=store.getItem(key);if(!value){value=unique();store.setItem(key,value)}return value}catch{return unique()}}
 let last='',lastAt=0;
@@ -15,10 +15,12 @@ function measure(event){
  const page=location.pathname+location.hash.split('?')[0].replace(/(#\/ticket\/)[^/]+/i,'$1private').replace(/(#\/event-quote\/)[^/]+/i,'$1private'),now=Date.now();
  if(event==='page_view'&&last===page&&now-lastAt<1800)return;
  if(event==='page_view'){last=page;lastAt=now}
- let source=new URLSearchParams(location.search).get('utm_source')||'';
+ let source=window.ARTYMarketing?.getAttribution()?.lastTouch?.source||'';
  if(!source){try{const ref=new URL(document.referrer);if(ref.hostname!==location.hostname)source=ref.hostname}catch{}}
  const payload={event,consent:true,page,source:source||'direct',visitor:id(localStorage,'arty_insights_visitor'),session:id(sessionStorage,'arty_insights_session'),device:/iPad|Tablet/i.test(navigator.userAgent)?'tablet':/Mobile|Android|iPhone/i.test(navigator.userAgent)?'mobile':'desktop'};
- fetch('/api/marketing-insights/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),keepalive:true,credentials:'same-origin'}).catch(()=>{});
+ Promise.resolve(window.ARTYMarketing?.registerChoice()).then(()=>{
+   if(consent())return fetch('/api/marketing-insights/track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),keepalive:true,credentials:'same-origin'});
+ }).catch(()=>{});
 }
 window.addEventListener('arty:marketing-event',e=>measure(e.detail?.event));
 window.addEventListener('pageshow',()=>setTimeout(()=>measure('page_view'),300));

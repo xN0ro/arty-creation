@@ -85,7 +85,9 @@ test('admin French source and English product, option, event and announcement co
  const category=await api('/admin/categories','en',{method:'POST',headers,body:JSON.stringify({name:'Nouveauté',translations:{en:{name:'New'}}})});assert.equal(category.data.category.translations.en.name,'New');
 });
 test('orders and free bookings retain customer locale and canonical workflow states',async()=>{
- const order=await api('/orders','en',{method:'POST',body:JSON.stringify({items:[{id:1,qty:1,customData:{kitId:1,sizeId:'large'}}],customer:{name:'Guest',email:'guest@example.test'},address:{line1:'123 Test Street',city:'Gatineau',province:'QC',postal:'J8X 3Y9',country:'Canada'}})});
+ const payload={items:[{id:1,qty:1,customData:{kitId:1,sizeId:'large'}}],customer:{name:'Guest',email:'guest@example.test'},address:{line1:'123 Test Street',city:'Gatineau',province:'QC',postal:'J8X 3Y9',country:'Canada'}};
+ const review=await api('/checkout/agreement','en',{method:'POST',body:JSON.stringify(payload)});
+ const order=await api('/orders','en',{method:'POST',body:JSON.stringify({...payload,agreement:{token:review.data.token,accepted:true,frenchVersionPresented:true,language:'en',englishChoice:true}})});
  assert.equal(order.response.status,200,JSON.stringify(order.data));assert.equal(order.data.order.subtotal,29.99);assert.equal(order.data.order.total,45.97);assert.equal(order.data.order.locale,'en');assert.equal(order.data.order.status,'en attente de paiement');
  const booking=await api('/bookings','en',{method:'POST',body:JSON.stringify({eventId:1,name:'Guest',email:'guest@example.test',guests:2})});
  assert.equal(booking.response.status,200);assert.equal(booking.data.booking.locale,'en');assert.equal(booking.data.booking.status,'confirmée');

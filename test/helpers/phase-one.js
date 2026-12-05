@@ -143,7 +143,13 @@ function harness() {
   const address={line1:'1 Example Street',city:'Montréal',province:'QC',postal:'H2X 1Y4',country:'Canada'};
   const kit=(id=1,stockQty=10,price=50)=>({id,name:'Kit ' + id,stockQty,inStock:stockQty>0,price});
   const event=(bookedSpots=0)=>({id:7,title:'Synthetic event',date:'2099-01-01',time:'15:00',maxSpots:5,bookedSpots,price:20});
-  const checkout=(items,options={})=>api('/orders',{body:{items,customer,address,...options}});
+  async function checkout(items,options={},request={}){
+    const body={items,customer,address,...options};
+    const review=await api('/checkout/agreement',{...request,body});
+    if(review.status!==200)return review;
+    const language=request.headers?.['X-Arty-Language']==='en'?'en':'fr';
+    return api('/orders',{...request,body:{...body,agreement:{token:review.data.token,accepted:true,frenchVersionPresented:true,language,englishChoice:language==='en'}}});
+  }
   const changeStatus=(order,status)=>api('/admin/orders/' + order + '/status',{method:'PUT',token:ownerToken,body:{status}});
   return {api,webhook,paid,server,seed,provider,ownerToken,password,passwordHash,hash,kit,event,checkout,changeStatus,customer,address};
 }

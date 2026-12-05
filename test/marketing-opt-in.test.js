@@ -119,10 +119,14 @@ test('optional account and checkout opt-ins reach campaigns through the regular 
   await send('/users/google', { credential: 'test-fixture', ...optIn });
   assert.equal(saved('google@example.test').marketingConsentAt, googleTime);
 
-  const checkout = (email, consent) => send('/orders', {
-    items: [{ id: 'event-ticket-17', type: 'event-ticket', qty: 1, eventId: 17, customData: { eventId: 17 } }],
-    customer: { name: 'Checkout Example', email }, checkoutMode: 'guest', ...consent
-  });
+  const checkout = async (email, consent) => {
+    const body={
+      items: [{ id: 'event-ticket-17', type: 'event-ticket', qty: 1, eventId: 17, customData: { eventId: 17 } }],
+      customer: { name: 'Checkout Example', email }, checkoutMode: 'guest', ...consent
+    };
+    const review=await send('/checkout/agreement',body);
+    return send('/orders',{...body,agreement:{token:review.token,accepted:true,frenchVersionPresented:true,language:'en',englishChoice:true}});
+  };
   const confirm = result => send('/stripe/confirm-order', { orderId: result.order.id, paymentIntentId: result.payment.paymentIntentId });
 
   const abandoned = await checkout('abandoned@example.test', optIn);
