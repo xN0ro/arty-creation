@@ -1833,7 +1833,7 @@
   "Arty peut recueillir le nom, le courriel, le téléphone, l’adresse de livraison, les détails de commande, les réservations d’événements et les messages envoyés par les formulaires.": "Arty may collect names, email addresses, phone numbers, shipping addresses, order details, event bookings, and messages sent through forms.",
   "Utilisation": "Use",
   "Ces informations servent à gérer les commandes, confirmer les réservations, répondre aux demandes, préparer les événements et communiquer avec les clients.": "This information is used to manage orders, confirm bookings, answer requests, prepare events, and communicate with customers.",
-  "Arty ne doit pas stocker les numéros de carte bancaire. Les paiements doivent être traités par un fournisseur sécurisé externe comme Stripe, Square ou Moneris.": "Arty must not store card numbers. Payments must be processed by a secure external provider such as Stripe, Square, or Moneris.",
+  "Stripe traite les paiements par carte. Arty ne reçoit pas le numéro de carte complet.": "Stripe processes card payments. Arty does not receive your full card number.",
   "Conservation": "Retention",
   "Les données sont conservées dans la base de données du site pour assurer le suivi des commandes, réservations, demandes et communications clients.": "Data is kept in the website database to support order tracking, bookings, requests, and customer communications.",
   "Pour demander une correction ou suppression d’information, contactez Arty via le formulaire de contact du site.": "To request a correction or deletion of information, contact Arty using the website contact form.",
