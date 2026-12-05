@@ -30,13 +30,68 @@ const langFrom=path=>path.startsWith('/en/')||path==='/en/legal'?'en':'fr';
 function layout(lang,title,main,baseURL,current) {
   const site=lang==='en'?'/en/':'/';
   const other=lang==='en'?'fr':'en';
-  const canonical=current ? '<link rel="canonical" href="'+e(baseURL()+routeLink(lang,current))+'"><link rel="alternate" hreflang="fr-CA" href="'+e(baseURL()+routeLink('fr',current))+'"><link rel="alternate" hreflang="en-CA" href="'+e(baseURL()+routeLink('en',current))+'">' : '';
+  const centreTitle=t(lang,'Politiques et confidentialité','Policies & privacy');
+  const canonical='<link rel="canonical" href="'+e(baseURL()+routeLink(lang,current))+'">'+
+    '<link rel="alternate" hreflang="fr-CA" href="'+e(baseURL()+routeLink('fr',current))+'">'+
+    '<link rel="alternate" hreflang="en-CA" href="'+e(baseURL()+routeLink('en',current))+'">';
   return '<!doctype html><html lang="'+lang+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+e(title)+' | Arty Création</title>'+
-    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261204-2"><script defer src="/legal-public.js?v=20261204"></script></head><body class="legal-centre">'+
-    '<a class="lc-skip" href="#lcMain">'+t(lang,'Aller au contenu','Skip to content')+'</a><header class="lc-header"><a href="'+site+'" aria-label="Arty"><img width="84" height="55" src="/logoarty.png" alt="Arty Création"></a>'+
-    '<nav aria-label="'+t(lang,'Navigation','Navigation')+'"><a href="'+routeLink(lang)+'">'+t(lang,'Centre juridique','Legal centre')+'</a><a href="'+(lang==='en'?'/en/contact':'/contact')+'">'+t(lang,'Contact','Contact')+'</a>'+
-    '<a href="'+routeLink(other,current||'')+'" lang="'+other+'">'+other.toUpperCase()+'</a></nav></header><main id="lcMain" class="lc-main">'+main+
-    '</main><footer class="lc-footer"><a href="'+site+'">'+t(lang,'Retour à l’accueil','Back to Arty')+'</a><a href="'+routeLink(lang,'privacy-request')+'">'+t(lang,'Demande de confidentialité','Privacy request')+'</a></footer></body></html>';
+    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261205-policies"><script defer src="/legal-public.js?v=20261205-policies"></script></head>'+
+    '<body class="legal-centre"><a class="lc-skip" href="#lcMain">'+t(lang,'Aller au contenu','Skip to content')+'</a>'+
+    '<header class="lc-header"><a class="lc-brand" href="'+site+'"><img width="76" height="48" src="/logoarty.png" alt="Arty Création"></a>'+
+    '<nav aria-label="'+t(lang,'Navigation du centre juridique','Policy centre navigation')+'"><a href="'+routeLink(lang)+'"'+
+    (!current?' aria-current="page"':'')+'>'+e(centreTitle)+'</a><a class="lc-language" href="'+routeLink(other,current)+'" lang="'+other+
+    '" hreflang="'+other+'">'+t(lang,'English','Français')+'</a></nav></header><main id="lcMain" class="lc-main" tabindex="-1">'+main+
+    '</main><footer class="lc-footer"><a href="'+site+'">'+t(lang,'Retour à la boutique Arty','Back to the Arty shop')+'</a>'+
+    '<a href="'+(lang==='en'?'/en/contact':'/contact')+'">'+t(lang,'Nous joindre','Contact us')+'</a></footer></body></html>';
+}
+
+const policyGroups=[
+  {name:['Achats et événements','Shopping and events'],keys:['sales','shipping','returns','publicEvents','privateEvents','studio']},
+  {name:['Renseignements personnels','Personal information'],keys:['privacy','cookies']}
+];
+const searchable=value=>value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
+function policySearch(lang,query='') {
+  return '<form class="lc-search" role="search" action="'+routeLink(lang)+'" method="get">'+
+    '<label class="lc-visually-hidden" for="policySearch">'+t(lang,'Rechercher dans les politiques','Search policies')+'</label>'+
+    '<input id="policySearch" type="search" name="q" value="'+e(query)+'" maxlength="120" placeholder="'+
+    t(lang,'Rechercher une politique ou un sujet','Search a policy or topic')+'">'+
+    '<button type="submit">'+t(lang,'Rechercher','Search')+'</button></form>';
+}
+
+function listPolicies(lang,groups) {
+  return groups.filter(group=>group.records.length).map(group=>'<section class="lc-policy-group"><h2>'+
+    t(lang,...group.name)+'</h2><ul class="lc-index">'+group.records.map(({key,version})=>{
+      const copy=version.locales[lang],url=routeLink(lang,legal.names[key]);
+      const topics=version.publicationAt?copy.sections.slice(0,3):copy.sections;
+      return '<li><h3><a href="'+url+'">'+e(copy.title)+'<span aria-hidden="true">→</span></a></h3>'+
+        '<div class="lc-topic-links">'+topics.map(({heading},i)=>'<a href="'+url+'#section-'+(i+1)+'">'+e(heading)+'</a>').join('')+'</div></li>';
+    }).join('')+'</ul></section>').join('');
+}
+
+function searchPolicies(lang,groups,query) {
+  const tokens=searchable(query).split(' ').filter(Boolean);
+  function matches(value){
+    const source=searchable(value);
+    return tokens.length&&tokens.every(token=>source.includes(token));
+  }
+  const results=groups.flatMap(group=>group.records).flatMap(({key,version})=>{
+    const copy=version.locales[lang],url=routeLink(lang,legal.names[key]);
+    if(matches(copy.title))return [{url,title:copy.title,description:copy.sections.slice(0,5).map(section=>section.heading).join(' · ')}];
+    return copy.sections.flatMap((section,i)=>matches(section.heading+' '+section.body)?[{
+      url:url+'#section-'+(i+1),title:section.heading,category:copy.title,
+      description:section.body.length>175?section.body.slice(0,172).trimEnd()+'…':section.body
+    }]:[]);
+  });
+  const count=new Intl.NumberFormat(lang==='en'?'en-CA':'fr-CA').format(results.length);
+  const label=results.length===1?t(lang,'résultat','result'):t(lang,'résultats','results');
+  return '<section class="lc-policy-group lc-results"><div class="lc-results-head"><h2>'+count+' '+label+'</h2><a href="'+routeLink(lang)+'">'+
+    t(lang,'Toutes les politiques','All policies')+'</a></div>'+
+    (results.length?'<ul class="lc-index">'+results.map(result=>
+      '<li>'+(result.category?'<small>'+e(result.category)+'</small>':'')+'<h3><a href="'+e(result.url)+'">'+e(result.title)+
+      '<span aria-hidden="true">→</span></a></h3><p>'+e(result.description)+'</p></li>').join('')+'</ul>':
+      '<p class="lc-empty">'+t(lang,'Essayez un autre sujet, comme la livraison, les remboursements ou les renseignements personnels.',
+      'Try another topic, such as delivery, refunds, or personal information.')+'</p>')+'</section>';
 }
 
 function exportCandidate(db,email) {
@@ -57,7 +112,8 @@ function exportCandidate(db,email) {
   return {email,users,orders,events,reviewRequired:true,generatedAt:time()};
 }
 
-function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,rateLimit}) {
+function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,legacyPublicPolicy,rateLimit}) {
+  const findPolicy=(db,key)=>legal.activeVersion(db,key)||legacyPublicPolicy(key);
   function owner(action) {
     return (req,res)=>{
       privateHeaders(res);
@@ -161,17 +217,20 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,rateLimi
     writeDB(db);res.json(record);
   }));
   app.get(['/legal','/en/legal'],(req,res)=>{
-    const lang=langFrom(req.path),db=readDB(),title=t(lang,'Centre juridique','Legal centre');
-    const list=Object.keys(legal.documents).flatMap(key=>{
-      const version=legal.activeVersion(db,key);
-      if(version)return ['<li><a href="'+routeLink(lang,legal.names[key])+'">'+e(version.locales[lang].title)+'</a></li>'];
-      if(key==='privacy'||key==='sales'){
-        const hash=key==='privacy'?'#/privacy':'#/policies';
-        return ['<li><a href="'+(lang==='en'?'/en/':'/')+hash+'">'+e(legal.documents[key][lang])+'</a></li>'];
-      }
-      return [];
-    }).join('');
-    res.send(layout(lang,title,'<h1>'+title+'</h1><ul class="lc-index">'+list+'</ul><div class="lc-actions"><a href="'+routeLink(lang,'privacy-request')+'">'+t(lang,'Soumettre une demande de confidentialité','Submit a privacy request')+'</a><button type="button" data-privacy-preferences>'+t(lang,'Préférences de confidentialité','Privacy preferences')+'</button></div>',baseURL));
+    const lang=langFrom(req.path),db=readDB(),title=t(lang,'Politiques et confidentialité','Policies & privacy');
+    const query=text(req.query.q,120);
+    const groups=policyGroups.map(group=>({...group,records:group.keys.flatMap(key=>{
+      const version=findPolicy(db,key);
+      return version?[{key,version}]:[];
+    })}));
+    const directory=query?searchPolicies(lang,groups,query):listPolicies(lang,groups);
+    const hero='<div class="lc-hero"><h1>'+e(title)+'</h1><p>'+
+      t(lang,'Retrouvez les conditions d’achat, les renseignements sur la livraison et les choix de confidentialité.',
+      'Find purchase terms, delivery information, and your privacy choices.')+'</p>'+policySearch(lang,query)+'</div>';
+    const privacyTools='<aside class="lc-utility"><h2>'+t(lang,'Vos choix de confidentialité','Your privacy choices')+'</h2>'+
+      '<a href="'+routeLink(lang,'privacy-request')+'">'+t(lang,'Soumettre une demande de confidentialité','Submit a privacy request')+'</a>'+
+      '<button type="button" data-privacy-preferences>'+t(lang,'Gérer les préférences de confidentialité','Manage privacy preferences')+'</button></aside>';
+    res.send(layout(lang,title,hero+'<div class="lc-directory"><div>'+directory+'</div>'+privacyTools+'</div>',baseURL));
   });
   app.get(['/legal/privacy-request','/en/legal/privacy-request'],(req,res)=>{
     const lang=langFrom(req.path),title=t(lang,'Demande de confidentialité','Privacy request');
@@ -195,17 +254,15 @@ function install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL,rateLimi
   });
   app.get(['/legal/:slug','/en/legal/:slug'],(req,res)=>{
     const lang=langFrom(req.path),key=slugKey(req.params.slug),db=readDB();
-    const version=legal.activeVersion(db,key);
-    if(!version&&['privacy','sales'].includes(key))
-      return res.redirect(302,(lang==='en'?'/en/':'/')+(key==='privacy'?'#/privacy':'#/policies'));
+    const version=findPolicy(db,key);
     if(!version)return res.sendStatus(404);
     const copy=version.locales[lang];
-    const meta='<p class="lc-date">'+t(lang,'Version','Version')+' · '+e(version.id)+'<br>'+
-      t(lang,'Publication','Published')+' · '+e(version.publicationAt.slice(0,10))+'<br>'+
-      t(lang,'Entrée en vigueur','Effective')+' · '+e(version.effectiveDate)+'</p>';
-    const actions='<div class="lc-actions"><button type="button" data-legal-print>'+t(lang,'Imprimer','Print')+'</button><a href="'+
-      routeLink(lang,req.params.slug+'/pdf')+'?version='+version.id+'">'+t(lang,'Télécharger le PDF','Download PDF')+'</a></div>';
-    res.send(layout(lang,copy.title,legal.formattedPolicy(copy,lang).replace('</h1>','</h1>'+meta+actions),baseURL,req.params.slug));
+    const effective=version.effectiveDate?'<p class="lc-date"><time datetime="'+e(version.effectiveDate)+'">'+
+      e(new Intl.DateTimeFormat(lang==='en'?'en-CA':'fr-CA',{dateStyle:'long',timeZone:'UTC'}).format(new Date(version.effectiveDate+'T00:00Z')))+
+      '</time> · '+t(lang,'Date d’entrée en vigueur','Effective date')+'</p>':'';
+    const heading='<header class="lc-document-heading"><a class="lc-back" href="'+routeLink(lang)+'">← '+
+      t(lang,'Toutes les politiques','All policies')+'</a><h1>'+e(copy.title)+'</h1>'+effective+'</header>';
+    res.send(layout(lang,copy.title,heading+legal.formattedPolicy(copy,lang),baseURL,req.params.slug));
   });
 }
 

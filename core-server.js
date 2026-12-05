@@ -1121,17 +1121,40 @@ app.post('/api/checkout-quote', optionalAuth, (req, res) => {
   const pricing = priceOrder(db, built.items, promoCode, address);
   const pricingError = checkoutPaymentAmountError(pricing.total);
   if (pricingError) return res.status(400).json({error:pricingError});
-  res.json({ success:true, subtotal:pricing.subtotal, discountTotal:pricing.discountTotal, discountsApplied:pricing.discountsApplied, promoCode:pricing.promoCode, promoCodeValid:pricing.promoCodeValid, promoCodeQualified:pricing.promoCodeQualified, promoCodeApplied:pricing.promoCodeApplied, promoDiscountTotal:pricing.promoDiscountTotal, merchandiseTotal:pricing.merchandiseTotal, shippingTotal:pricing.shippingTotal, shippingBasePrice:pricing.shippingBasePrice, shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal, freeShippingApplied:pricing.freeShippingApplied, freeShippingThreshold:productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig)), needsShipping:pricing.needsShipping, taxTotal:pricing.taxTotal, taxLines:pricing.taxLines, taxProvince:pricing.taxProvince, taxRate:pricing.taxRate, total:pricing.total });
+  res.json(checkoutPricingView(db,pricing));
 });
 
-let legacyContractPolicies;
-function legacySalesPolicy() {
-  return legacyContractPolicies ||= legal.legacySales(fs.readFileSync(path.join(__dirname,'public','index.html'),'utf8'),I18n);
+function checkoutPricingView(db,pricing,policies=checkoutPolicies(db,pricing.items)){
+  return {
+    success:true,subtotal:pricing.subtotal,discountTotal:pricing.discountTotal,discountsApplied:pricing.discountsApplied,
+    promoCode:pricing.promoCode,promoCodeValid:pricing.promoCodeValid,promoCodeQualified:pricing.promoCodeQualified,
+    promoCodeApplied:pricing.promoCodeApplied,promoDiscountTotal:pricing.promoDiscountTotal,merchandiseTotal:pricing.merchandiseTotal,
+    shippingTotal:pricing.shippingTotal,shippingBasePrice:pricing.shippingBasePrice,
+    shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal,freeShippingApplied:pricing.freeShippingApplied,
+    freeShippingThreshold:productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig)),
+    needsShipping:pricing.needsShipping,taxTotal:pricing.taxTotal,taxLines:pricing.taxLines,taxProvince:pricing.taxProvince,
+    taxRate:pricing.taxRate,total:pricing.total,policyVersions:policies.map(policy=>policy.id)
+  };
+}
+
+let legacyPolicyIndex,legacyContractPolicies,legacyPrivacyDocument;
+function legacyPublicPolicy(key) {
+  if(key==='sales'||key==='privacy')legacyPolicyIndex ||= fs.readFileSync(path.join(PUBLIC_DIR,'index.html'),'utf8');
+  if(key==='sales')return legacyContractPolicies ||= legal.legacySales(legacyPolicyIndex,I18n);
+  if(key==='privacy')return legacyPrivacyDocument ||= legal.legacyPrivacy(legacyPolicyIndex,I18n);
+  return null;
 }
 
 function contractMerchant(db) {
   const verified=legal.confirmedBusiness(db);
   return {brand:'Arty Création',email:businessEmailAddress('info'),...verified};
+}
+
+function checkoutPolicies(db,items){
+  const keys=['sales','shipping','returns'];
+  if(items.some(item=>item.type==='event-ticket'))keys.push('publicEvents');
+  if(items.some(item=>['custom-photo','custom-studio','custom-bag'].includes(item.type)))keys.push('studio');
+  return legal.policySet(db,keys,legacyPublicPolicy('sales'));
 }
 
 function checkoutProposal(db, body, session) {
@@ -1164,22 +1187,21 @@ function checkoutProposal(db, body, session) {
   const identity={name:customerName,email:customerEmail,phone:customerPhone,userId:user?.id || null};
   const formattedAddress = Object.fromEntries(['line1','city','province','postal','country','notes'].map(field=>
     [field,String(address[field] || (field==='country'?'Canada':'')).trim()]));
-  const keys=['sales','shipping','returns'];
-  if(hasEventTickets)keys.push('publicEvents');
-  if(pricing.items.some(item=>['custom-photo','custom-studio','custom-bag'].includes(item.type)))keys.push('studio');
   const merchant=contractMerchant(db);
   const snapshot=agreements.makeOrderSnapshot({pricing,identity,address:formattedAddress,business:merchant,
-    provider:pricing.total===0?'—':isStripeEnabled()?'Stripe':'—',policies:legal.policySet(db,keys,legacySalesPolicy())});
+    provider:pricing.total===0?'—':isStripeEnabled()?'Stripe':'—',policies:checkoutPolicies(db,pricing.items)});
   if(merchant.shippingTimingFr&&merchant.shippingTimingEn)snapshot.deliveryTiming={fr:merchant.shippingTimingFr,en:merchant.shippingTimingEn};
   return {snapshot,user,customerName,customerEmail,customerPhone,address,checkoutMode,pricing,hasEventTickets};
 }
 
 app.use('/api/checkout/agreement',createRateLimiter({windowMs:10*60*1000,max:80,scope:'checkout-agreement'}));
 app.post('/api/checkout/agreement',optionalAuth,(req,res)=>{
-  const proposed=checkoutProposal(readDB(),req.body || {},req.session);
+  const db=readDB();
+  const proposed=checkoutProposal(db,req.body || {},req.session);
   if(proposed.error)return res.status(proposed.status).json({error:proposed.error});
   res.set('Cache-Control','no-store').json({
     ...agreements.offer(proposed.snapshot),
+    pricing:checkoutPricingView(db,proposed.pricing,proposed.snapshot.policies),
     fr:agreements.agreementBody(proposed.snapshot,'fr'),
     en:agreements.agreementBody(proposed.snapshot,'en')
   });
@@ -2762,7 +2784,7 @@ function buildEventQuoteSnapshot(db,request) {
       en:request.quoteDescription||request.eventType,qty:1,unitPrice:request.quoteSubtotal,lineTotal:request.quoteSubtotal}],
     subtotal:request.quoteSubtotal,discount:request.quoteDiscount||0,shipping:request.quoteShipping,taxes:request.quoteTaxLines,
     total:request.quoteAmount,paymentMethod:'Stripe',
-    policies:legal.policySet(db,['sales','privateEvents',...(request.servicePath==='custom'?['studio']:[])],legacySalesPolicy())
+    policies:legal.policySet(db,['sales','privateEvents',...(request.servicePath==='custom'?['studio']:[])],legacyPublicPolicy('sales'))
   };
 }
 function eventProposalView(request) {
@@ -5245,7 +5267,7 @@ require('./post-event-routes').install({
   }
 });
 
-legalRoutes.install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL:normalizePublicUrl,
+legalRoutes.install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL:normalizePublicUrl,legacyPublicPolicy,
   rateLimit:createRateLimiter({windowMs:15*60*1000,max:8,scope:'privacy-request'})});
 
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));

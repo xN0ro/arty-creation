@@ -18,51 +18,6 @@
       'Could not process this request. Please try again.'));
     return data;
   }
-  async function reviewOrder(payload,headers) {
-    const review=await request('/api/checkout/agreement',payload,headers);
-    return new Promise(resolve=>{
-      const dialog=document.createElement('dialog');
-      dialog.className='agreement-dialog';
-      dialog.setAttribute('aria-labelledby','agreementReviewTitle');
-      dialog.innerHTML='<form><header><h2 id="agreementReviewTitle">'+copy('Vérifier votre contrat','Review your agreement')+
-        '</h2><button type="button" class="btn btn-ghost btn-sm" data-edit>'+copy('Modifier la commande','Edit order')+
-        '</button></header><div class="agreement-scroll"><div class="agreement-tools"><button type="button" class="btn btn-ghost btn-sm" data-download>'+
-        copy('Enregistrer ou imprimer le PDF','Save or print the PDF')+'</button><button type="button" class="btn btn-ghost btn-sm" data-language>Read in English</button></div>'+
-        '<div data-contract></div></div><footer><div data-choices></div>'+acceptanceChoice()+
-        '<div class="agreement-tools"><a target="_blank" rel="noopener" href="'+(language()==='en'?'/en/legal/privacy':'/legal/privacy')+'">'+
-        copy('Politique de confidentialité','Privacy Policy')+'</a><button type="submit" class="btn btn-orange">'+
-        copy('Accepter et continuer','Accept and continue')+'</button></div><p role="status"></p></footer></form>';
-      const form=dialog.querySelector('form'), contract=dialog.querySelector('[data-contract]');
-      const languageButton=dialog.querySelector('[data-language]');
-      let selected='fr',answer=null;
-      function display(){
-        contract.innerHTML=review[selected];
-        languageButton.textContent=selected==='fr'?'Read in English':'Lire en français';
-        dialog.querySelector('[data-choices]').innerHTML=selected==='en'?englishChoice():'';
-        if(form.elements.englishChoice)form.elements.englishChoice.required=true;
-        form.elements.accepted.checked=false;
-      }
-      languageButton.addEventListener('click',()=>{selected=selected==='fr'?'en':'fr';display();});
-      dialog.querySelector('[data-edit]').addEventListener('click',()=>dialog.close());
-      dialog.querySelector('[data-download]').addEventListener('click',async event=>{
-        const button=event.currentTarget;
-        button.disabled=true;
-        try{
-          const response=await artyFetch('/api/checkout/agreement/pdf',{method:'POST',headers,body:JSON.stringify({
-            ...payload,offerToken:review.token,agreementLanguage:selected
-          })});
-          if(!response.ok)throw new Error();
-          saveBlob(await response.blob(),'arty-order-review-'+selected+'.pdf');
-        }catch{dialog.querySelector('[role="status"]').textContent=copy('PDF indisponible.','PDF unavailable.');}
-        finally{button.disabled=false;}
-      });
-      form.addEventListener('submit',event=>{event.preventDefault();answer={token:review.token,...choice(form,selected)};dialog.close();});
-      dialog.addEventListener('close',()=>{dialog.remove();resolve(answer);},{once:true});
-      display();
-      document.body.append(dialog);
-      dialog.showModal();
-    });
-  }
   function saveBlob(blob,filename){
     const href=URL.createObjectURL(blob),anchor=document.createElement('a');
     anchor.href=href;
@@ -136,5 +91,5 @@
     container.querySelector('#eventQuotePayButton')?.addEventListener('click',actions.confirm);
     display();
   }
-  window.ArtyAgreements={reviewOrder,renderQuote,saveBlob};
+  window.ArtyAgreements={renderQuote,saveBlob};
 })();

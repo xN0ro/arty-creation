@@ -122,9 +122,9 @@ function harness() {
     await new Promise((resolve,reject)=>listener.close(error=>error?reject(error):resolve()));
     fs.rmSync(temp,{recursive:true,force:true});
   });
-  async function api(route,{body,method=body===undefined?'GET':'POST',token,headers={},redirect='manual'}={}) {
+  async function api(route,{body,method=body===undefined?'GET':'POST',token,headers={},redirect='manual',prefix='/api'}={}) {
     await ready;
-    const response = await fetch('http://127.0.0.1:' + listener.address().port + '/api' + route,
+    const response = await fetch('http://127.0.0.1:' + listener.address().port + prefix + route,
       {method,body:body===undefined?undefined:typeof body==='string'?body:JSON.stringify(body),
         headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer ' + token}:{}),...headers},redirect});
     const text = await response.text();

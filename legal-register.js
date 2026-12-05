@@ -125,6 +125,22 @@ function legacySales(index, I18n) {
   return {id:'legacy-'+digest(fallback).slice(0,24),document:'sales',locales:fallback};
 }
 
+function legacyPrivacy(index,I18n) {
+  const markup=index.split('id="page-privacy"')[1]?.split('id="page-policies"')[0] || '';
+  const notices={
+    fr:{heading:'Mesure d’audience et publicité',body:'Arty utilise les outils facultatifs de mesure d’audience et de publicité seulement avec votre permission. Vous pouvez les refuser et continuer à utiliser le panier, la commande et le paiement.'},
+    en:{heading:'Analytics and advertising',body:'Arty uses optional analytics and advertising only with your permission. You can refuse these technologies and still use the cart, checkout and payment.'}
+  };
+  const locales=Object.fromEntries(languages.map(lang=>{
+    const translated=I18n.pageHTML(markup,lang);
+    const sections=[...translated.matchAll(/<h3>([\s\S]*?)<\/h3>\s*<p>([\s\S]*?)<\/p>/g)]
+      .map(([,heading,body])=>({heading:plainText(heading),body:plainText(body)}));
+    if(!sections.length)throw new Error('Published legacy privacy policy could not be located');
+    return [lang,{title:documents.privacy[lang],sections:[...sections,notices[lang]]}];
+  }));
+  return {id:'legacy-'+digest(locales).slice(0,24),document:'privacy',locales};
+}
+
 function policySet(db,keys,legacy) {
   return keys.flatMap(key=>{
     const version=activeVersion(db,key) || (key==='sales' ? legacy : null);
@@ -136,10 +152,11 @@ function policySet(db,keys,legacy) {
 }
 
 function formattedPolicy(copy,language) {
-  return '<h1>'+e(copy.title)+'</h1><nav aria-label="'+t(language,'Table des matières','Contents')+'"><ol>'+
+  return '<div class="lc-reading"><nav class="lc-contents" aria-label="'+t(language,'Table des matières','Contents')+'"><h2>'+
+    t(language,'Sur cette page','On this page')+'</h2><ol>'+
     copy.sections.map((section,i)=>'<li><a href="#section-'+(i+1)+'">'+e(section.heading)+'</a></li>').join('')+
-    '</ol></nav>'+copy.sections.map((section,i)=>'<section id="section-'+(i+1)+'"><h2>'+e(section.heading)+'</h2>'+
-    section.body.split(/\n\s*\n/).map(line=>'<p>'+e(line).replace(/\n/g,'<br>')+'</p>').join('')+'</section>').join('');
+    '</ol></nav><div class="lc-policy-text">'+copy.sections.map((section,i)=>'<section id="section-'+(i+1)+'"><h2>'+e(section.heading)+'</h2>'+
+    section.body.split(/\n\s*\n/).map(line=>'<p>'+e(line).replace(/\n/g,'<br>')+'</p>').join('')+'</section>').join('')+'</div></div>';
 }
 
-module.exports={documents,names,merchantFields,state,confirmedBusiness,getBusiness,activeVersion,saveBusiness,saveDraft,publish,audit,legacySales,policySet,formattedPolicy,Validation,validate,text,email,e,t,digest};
+module.exports={documents,names,merchantFields,state,confirmedBusiness,getBusiness,activeVersion,saveBusiness,saveDraft,publish,audit,legacySales,policySet,formattedPolicy,Validation,validate,text,email,e,t,digest,legacyPrivacy};

@@ -95,7 +95,7 @@ collectAdminProductRows=function(){
   const queue=[
     ['product-admin-enhancements.js?v=20261130-catalog','artyProductAdminEnhancements'],
     ['studio-admin.js?v=20260924-studio-2','artyStudioAdminEnhancements'],
-    ['commerce-client.js?v=20261130-catalog','artyCommerceEnhancements'],
+    ['commerce-client.js?v=20261205-inline','artyCommerceEnhancements'],
     ['commerce-profile-fix.js','artyCommerceProfileEnhancement'],
     ['admin-management-enhancements.js?v=20260918-admin-scale-3','artyAdminManagementEnhancements'],
     ['discount-enhancements.js?v=20261204-agreements','artyDiscountExperience'],

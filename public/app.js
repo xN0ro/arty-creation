@@ -1,5 +1,5 @@
 /* Arty! — Application v3 */
-let marketingSignup=null,publishedLegal=[];
+let marketingSignup=null;
 let currentUser=null,authToken=null,allKits=[],allEvents=[],allCategories=[],allBundles=[],cart=[],currentFilter='all',googleClientId='',adminEvents=[],adminBookings=[],eventRequests=[],adminOrders=[];
 let paymentProvider='not_connected',stripeMode='test',stripePublishableKey='',stripeConfigured=false,ticketPaymentsConfigured=false,stripeInstance=null,stripeElements=null,currentStripeOrder=null,currentStripePayment=null;
 let ticketSeatHoldTimer=null,stripePaymentInProgress=false;
@@ -57,7 +57,7 @@ function loadBackgroundStorefrontData(){
   return storefrontBackground ||= Promise.all([loadEvents(),loadEventOptions(),loadBundles(),loadBundleDealRules()]);
 }
 async function prepareStorefrontConfig(){
-  try{const r=await artyFetch('/api/config');const cfg=await r.json();googleClientId=cfg.googleClientId||'';paymentProvider=cfg.paymentProvider||'not_connected';stripeMode=cfg.stripeMode||'test';stripePublishableKey=cfg.stripePublishableKey||'';stripeConfigured=!!cfg.stripeConfigured;ticketPaymentsConfigured=!!cfg.ticketPaymentsConfigured;transactionalEmailConfigured=!!cfg.emailConfigured;ticketEmailConfigured=!!cfg.ticketEmailConfigured;siteAnnouncement=cfg.announcement||siteAnnouncement;marketingSignup=cfg.marketingSignup||null;publishedLegal=cfg.publishedLegal||[];storefrontCommerce=cfg.commerce||storefrontCommerce}catch{}
+  try{const r=await artyFetch('/api/config');const cfg=await r.json();googleClientId=cfg.googleClientId||'';paymentProvider=cfg.paymentProvider||'not_connected';stripeMode=cfg.stripeMode||'test';stripePublishableKey=cfg.stripePublishableKey||'';stripeConfigured=!!cfg.stripeConfigured;ticketPaymentsConfigured=!!cfg.ticketPaymentsConfigured;transactionalEmailConfigured=!!cfg.emailConfigured;ticketEmailConfigured=!!cfg.ticketEmailConfigured;siteAnnouncement=cfg.announcement||siteAnnouncement;marketingSignup=cfg.marketingSignup||null;storefrontCommerce=cfg.commerce||storefrontCommerce}catch{}
   if(authToken&&currentUser){try{const r=await artyFetch('/api/users/me',{headers:authH()});if(!r.ok)throw 0;currentUser=await r.json();localStorage.setItem('arty_user',JSON.stringify(currentUser))}catch{logout(1)}}
 }
 
@@ -177,8 +177,8 @@ async function handleRoute(){
   }
   else if(h==='#/privacy'||h==='#/policies'){
     const key=h==='#/privacy'?'privacy':'sales';
-    if(publishedLegal.includes(key)){location.replace((I18n.language()==='en'?'/en':'')+'/legal/'+key);return;}
-    show(h==='#/privacy'?'page-privacy':'page-policies');initScrollEffects();window.scrollTo(0,0);
+    location.replace((I18n.language()==='en'?'/en':'')+'/legal/'+key);
+    return;
   }
   else if(h.startsWith('#/party')){show('page-party');renderPartyPage();handlePartySection(h);window.scrollTo(0,0)}
   else if(h==='#/team'){show('page-party');renderPartyPage();setTimeout(scrollToTeamEvents,220)}
@@ -881,6 +881,12 @@ function renderCheckoutPage(){
         <div class="form-row"><div class="form-group"><label>Code postal</label><input type="text" id="coPostal" value="${safeAttr(savedAddress.postal||'')}" placeholder="A1A 1A1"></div><div class="form-group"><label>Pays</label><input type="text" id="coCountry" value="${safeAttr(savedAddress.country||'Canada')}"></div></div>
         <div class="form-group"><label>Note de livraison</label><textarea id="coNotes" placeholder="Instructions spéciales pour la livraison"></textarea></div>`:I18n.html`<div class="checkout-step-title"><span>2</span><div><h3>Billets électroniques</h3><p>Aucune adresse de livraison n’est nécessaire.</p></div></div><div class="checkout-ticket-delivery"><strong>Vos billets sont protégés jusqu’au paiement.</strong><p>Après confirmation du paiement, les billets avec leurs codes d’entrée seront créés et envoyés au courriel indiqué ci-dessus.</p></div>`;
   const paymentUnavailable=hasEventTickets&&!ticketPaymentsConfigured;
+  const english=I18n.language()==='en';
+  const legalBase=english?'/en/legal':'/legal';
+  const policyLinks=`<a href="${legalBase}/sales" target="_blank" rel="noopener">${english?'Terms of sale':'Conditions de vente'}</a>
+    · <a href="${legalBase}/privacy" target="_blank" rel="noopener">${english?'Privacy policy':'Politique de confidentialité'}</a>
+    · <a href="${legalBase}" target="_blank" rel="noopener">${english?'All policies':'Toutes les politiques'}</a>
+    ${english?'· <a href="/legal/sales" target="_blank" rel="noopener" lang="fr">Conditions en français</a>':''}`;
   c.innerHTML=I18n.html`
     <div class="checkout-hero-clean">
       <div><div class="section-tag">Paiement</div><h2 class="section-heading">Finaliser votre <span class="accent">commande</span></h2><p>${hasEventTickets?I18n.t('Les billets sont émis uniquement après la confirmation du paiement.'):I18n.t('Vérifiez vos coordonnées, votre livraison et le résumé avant de payer.')}</p></div>
@@ -896,6 +902,14 @@ function renderCheckoutPage(){
         ${shippingStep}
         <div class="checkout-step-title"><span>3</span><div><h3>Paiement sécurisé</h3><p>${paymentUnavailable?I18n.t('Le paiement et sa confirmation automatique doivent être configurés avant la vente de billets.'):stripeConfigured?I18n.t('Paiement intégré avec Stripe. ARTY ne reçoit jamais le numéro complet de la carte.'):I18n.t('Le paiement en ligne n’est pas encore connecté.')}</p></div></div>
         <div class="payment-provider-box ${stripeConfigured&&!paymentUnavailable?'stripe-ready':''} ${paymentUnavailable?'payment-required':''}"><strong>${paymentUnavailable?I18n.t('Paiement des billets indisponible'):stripeConfigured?I18n.t('Paiement sécurisé par Stripe'):I18n.t('Paiement en ligne indisponible')}</strong><p>${paymentUnavailable?I18n.t('La commande ne peut pas être passée et aucun billet ne sera créé tant que la confirmation sécurisée du paiement n’est pas active.'):stripeConfigured?I18n.t('Cliquez sur Continuer au paiement pour afficher le formulaire sécurisé.'):I18n.t('La commande sera enregistrée en attente de paiement.')}</p></div>
+        <fieldset class="checkout-agreement" id="checkoutAgreement">
+          <legend>${english?'Order agreement':'Contrat de commande'}</legend>
+          <label for="coPolicyAccept"><input type="checkbox" id="coPolicyAccept" required aria-describedby="coPolicyLinks coPolicyError">
+            <span>${english?'I accept the terms of sale, acknowledge the privacy policy, and choose English for this order.':'J’accepte les conditions de vente et j’ai pris connaissance de la politique de confidentialité.'}</span>
+          </label>
+          <div class="checkout-agreement-links" id="coPolicyLinks">${policyLinks}</div>
+          <p class="checkout-agreement-error" id="coPolicyError" role="alert" hidden></p>
+        </fieldset>
         <div class="stripe-payment-panel" id="stripePaymentPanel" style="display:none">
           <div class="stripe-payment-head"><strong>Paiement par carte</strong><span id="stripeOrderLabel"></span></div>
           <div id="ticketSeatHoldCountdown" class="stripe-payment-message" role="status" aria-live="polite" hidden></div>
@@ -912,7 +926,29 @@ function renderCheckoutPage(){
       </aside>
     </div>`;
   document.getElementById('coEmail')?.addEventListener('input',()=>clearMarketingOptIn('coMarketingOptIn'));
+  document.getElementById('coPolicyAccept').addEventListener('change',event=>{
+    if(event.target.checked){
+      event.target.removeAttribute('aria-invalid');
+      document.getElementById('coPolicyError').hidden=true;
+    }
+  });
+  c.oninput=event=>{
+    const id=event.target.id;
+    if(id.startsWith('co')&&!['coPolicyAccept','coMarketingOptIn'].includes(id)){
+      document.getElementById('coPolicyAccept').checked=false;
+    }
+  };
 }
+function showCheckoutAgreementError(message){
+  const checkbox=document.getElementById('coPolicyAccept');
+  const error=document.getElementById('coPolicyError');
+  if(!checkbox||!error)return;
+  error.textContent=message;
+  error.hidden=false;
+  checkbox.setAttribute('aria-invalid','true');
+  checkbox.focus();
+}
+
 async function placeOrder(){
   if(!cart.length)return showToast(I18n.t('Panier vide'),'error');
   const hasEventTickets=cart.some(item=>item.type==='event-ticket'),needsShipping=cart.some(item=>item.type!=='event-ticket');
@@ -929,24 +965,46 @@ async function placeOrder(){
   if(!email||!validateEmail(email))return showToast(I18n.t('Entrez un courriel valide'),'error');
   if(needsShipping&&!address)return showToast(I18n.t('Entrez l’adresse de livraison'),'error');
   if(hasEventTickets&&!ticketPaymentsConfigured)return showToast(I18n.t('Le paiement sécurisé doit être entièrement configuré avant de vendre des billets'),'error');
+  const checkbox=document.getElementById('coPolicyAccept');
+  const english=I18n.language()==='en';
+  if(!checkbox?.checked)return showCheckoutAgreementError(english?'Accept the terms of sale to continue.':'Acceptez les conditions de vente pour continuer.');
+  const btn=document.getElementById('placeOrderBtn');
+  if(!btn||btn.disabled)return;
   const payload={items:cart,total:getTotal(),customer:{name,email,phone},address:{line1:address,city,province,postal,country,notes},checkoutMode:currentUser?'account':'guest',...selectedMarketingOptIn('coMarketingOptIn')};
   const marketingCheckbox=document.getElementById('coMarketingOptIn');
   if(marketingCheckbox)marketingCheckbox.disabled=true;
-  const btn=document.getElementById('placeOrderBtn');
-  if(btn){btn.disabled=true;btn.textContent=I18n.t('Préparation du paiement...')}
+  const originalLabel=btn.textContent;
+  btn.disabled=true;
+  btn.textContent=I18n.t('Préparation du paiement...');
+  let paymentStarted=false;
   try{
-    const agreement=await window.ArtyAgreements.reviewOrder(payload,authH());
-    if(!agreement){
-      if(marketingCheckbox)marketingCheckbox.disabled=false;
-      if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')}
+    const preview=await artyFetch('/api/checkout/agreement',{method:'POST',headers:authH(),body:JSON.stringify(payload)});
+    const offer=await preview.json();
+    if(!preview.ok)throw new Error(offer.error||I18n.t('Erreur'));
+    if(!btn.isConnected||!document.getElementById('page-checkout').classList.contains('active')||!checkbox.checked)return;
+    if(!window.ArtyConfirmCheckoutQuote?.(offer.pricing)){
+      checkbox.checked=false;
+      showCheckoutAgreementError(english?'Your order total or terms have changed. Review them and accept the terms again.':
+        'Le total ou les conditions ont changé. Vérifiez-les, puis acceptez de nouveau les conditions.');
       return;
     }
+    const agreement={token:offer.token,accepted:true,frenchVersionPresented:true,language:english?'en':'fr',englishChoice:english};
     const r=await artyFetch('/api/orders',{method:'POST',headers:authH(),body:JSON.stringify({...payload,agreement})});
     const d=await r.json();
-    if(!r.ok){if(marketingCheckbox)marketingCheckbox.disabled=false;if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')};return showToast(d.error||I18n.t('Erreur'),'error')}
+    if(!r.ok){
+      if(d.code==='agreement_required'){
+        checkbox.checked=false;
+        window.refreshArtyCheckoutQuote?.();
+        showCheckoutAgreementError(d.error);
+        return;
+      }
+      throw new Error(d.error||I18n.t('Erreur'));
+    }
     if(d.payment?.provider==='stripe' && d.payment?.clientSecret){
       await mountStripePayment(d.order,d.payment);
-      if(btn)btn.style.display='none';
+      paymentStarted=true;
+      btn.style.display='none';
+      document.getElementById('checkoutAgreement').hidden=true;
       return;
     }
     cart=[];saveCart();updateCartUI();
@@ -954,8 +1012,12 @@ async function placeOrder(){
     renderCheckoutPage();
   }catch(err){
     showToast(err.message||I18n.t('Erreur lors de la commande'),'error');
-    if(marketingCheckbox)marketingCheckbox.disabled=false;
-    if(btn){btn.disabled=false;btn.textContent=stripeConfigured?I18n.t('Continuer au paiement sécurisé →'):I18n.t('Créer la commande →')}
+  }finally{
+    if(!paymentStarted){
+      if(marketingCheckbox)marketingCheckbox.disabled=false;
+      btn.disabled=false;
+      btn.textContent=originalLabel;
+    }
   }
 }
 function showOrderSuccess(order,paymentNote){
