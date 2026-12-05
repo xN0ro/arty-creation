@@ -1,0 +1,241 @@
+{
+  "hero": {
+    "images": [
+      "/about-media/painting-workshop.webp"
+    ],
+    "fr": {
+      "title": "La créativité se partage.",
+      "description": "Arty crée des occasions de peindre, de personnaliser et de se retrouver. Un pinceau, quelques couleurs et un moment à soi ou à partager.",
+      "alt": [
+        "Une personne tient une palette devant son chevalet pendant un atelier de peinture."
+      ]
+    },
+    "en": {
+      "title": "Creativity is better shared.",
+      "description": "Arty makes space to paint, make something personal and get together. A brush, a few colours and a moment to enjoy on your own or share.",
+      "alt": [
+        "A painter holds a palette in front of an easel during a painting workshop."
+      ]
+    }
+  },
+  "story": {
+    "images": [
+      "/about-media/sunflower-kit.webp"
+    ],
+    "fr": {
+      "title": "Notre histoire",
+      "description": "L’idée derrière Arty vient du plaisir de créer de ses mains et de partager ce moment avec d’autres. Une soirée à peindre à la maison et un atelier autour d’une même table ont quelque chose en commun : le plaisir de voir une idée prendre forme.\n\nNos kits, nos ateliers et le Studio Arty donnent chacun une façon différente de vivre ce moment.",
+      "alt": [
+        "Un kit Arty, une toile de tournesols et du matériel de peinture."
+      ]
+    },
+    "en": {
+      "title": "Our story",
+      "description": "The idea behind Arty comes from the joy of making something by hand and sharing the experience. An evening painting at home and a workshop around a shared table have something in common: the pleasure of seeing an idea take shape.\n\nOur kits, workshops and Arty Studio each give you a different way to enjoy that moment.",
+      "alt": [
+        "An Arty kit, a sunflower canvas and painting supplies."
+      ]
+    }
+  },
+  "mission": {
+    "images": [],
+    "fr": {
+      "title": "Faire une place à la créativité.",
+      "description": "Peu importe votre âge ou votre expérience, vous avez votre place devant la toile. Nous rendons la peinture accessible avec du matériel prêt à utiliser, des étapes claires et la liberté de créer à votre rythme."
+    },
+    "en": {
+      "title": "Make room for creativity.",
+      "description": "There’s a place at the easel for every age and skill level. We make painting accessible with ready-to-use materials, clear guidance and room to create at your own pace."
+    }
+  },
+  "experiences": {
+    "images": [
+      "/about-media/painting-kit.webp",
+      "/about-media/workshop-table.webp"
+    ],
+    "fr": {
+      "title": "Découvrez l’expérience Arty",
+      "description": "Choisissez comment vous voulez créer et avec qui vous voulez partager le moment.",
+      "alt": [
+        "Matériel et toile présentés dans un kit de peinture Arty.",
+        "Une rangée de chevalets et de toiles préparés pour un atelier."
+      ]
+    },
+    "en": {
+      "title": "Discover the Arty experience",
+      "description": "Choose what you’d like to make and who you’d like to share the moment with.",
+      "alt": [
+        "Materials and a canvas laid out in an Arty painting kit.",
+        "A row of easels and canvases set up for a painting workshop."
+      ]
+    }
+  },
+  "kits": {
+    "images": [],
+    "fr": {
+      "title": "Kits de peinture",
+      "description": "Recevez le matériel et le guide dont vous avez besoin pour peindre chez vous, à votre rythme.",
+      "actions": [
+        {
+          "label": "Explorer les kits",
+          "href": "/products"
+        }
+      ]
+    },
+    "en": {
+      "title": "Painting kits",
+      "description": "Get the materials and guidance you need to paint at home, at your own pace.",
+      "actions": [
+        {
+          "label": "Explore the kits",
+          "href": "/en/products"
+        }
+      ]
+    }
+  },
+  "studio": {
+    "images": [],
+    "fr": {
+      "title": "Créations personnalisées",
+      "description": "Composez un visuel qui vous ressemble avec vos images dans le Studio Arty.",
+      "actions": [
+        {
+          "label": "Ouvrir le Studio Arty",
+          "href": "/#/studio"
+        }
+      ]
+    },
+    "en": {
+      "title": "Personalized creations",
+      "description": "Bring your own images into Arty Studio and create a design that feels like you.",
+      "actions": [
+        {
+          "label": "Open Arty Studio",
+          "href": "/en/#/studio"
+        }
+      ]
+    }
+  },
+  "workshops": {
+    "images": [],
+    "fr": {
+      "title": "Ateliers de peinture",
+      "description": "Retrouvez-nous pour un atelier guidé à Ottawa ou à Gatineau, en solo ou avec des proches.",
+      "actions": [
+        {
+          "label": "Voir les ateliers",
+          "href": "/events?section=calendar"
+        }
+      ]
+    },
+    "en": {
+      "title": "Public painting workshops",
+      "description": "Join us for a guided workshop in Ottawa or Gatineau, on your own or with friends.",
+      "actions": [
+        {
+          "label": "See upcoming workshops",
+          "href": "/en/events?section=calendar"
+        }
+      ]
+    }
+  },
+  "privateEvents": {
+    "images": [],
+    "fr": {
+      "title": "Événements privés et d’entreprise",
+      "description": "Réunissez votre groupe autour d’une activité de peinture pour une fête ou une sortie d’équipe.",
+      "actions": [
+        {
+          "label": "Découvrir les événements privés",
+          "href": "/events?section=options"
+        }
+      ]
+    },
+    "en": {
+      "title": "Private and corporate events",
+      "description": "Bring your group together for a painting activity, whether you’re celebrating or planning a team outing.",
+      "actions": [
+        {
+          "label": "Explore private events",
+          "href": "/en/events?section=options"
+        }
+      ]
+    }
+  },
+  "behind": {
+    "images": [
+      "/about-media/tracing.webp",
+      "/about-media/brushwork.webp"
+    ],
+    "fr": {
+      "title": "Dans les coulisses d’Arty",
+      "description": "Un motif commence par un croquis. Les couleurs, les pinceaux et les instructions prennent ensuite leur place dans le kit. En atelier, on prépare les tables et les chevalets pour que vous puissiez vous installer et peindre.",
+      "alt": [
+        "Une main dessine au crayon le motif qui sera peint sur la toile.",
+        "Un pinceau ajoute une touche de couleur à un portrait en cours."
+      ]
+    },
+    "en": {
+      "title": "Behind Arty",
+      "description": "A design starts with a sketch. Paint, brushes and instructions then come together in the kit. At a workshop, the tables and easels are set so you can sit down and get painting.",
+      "alt": [
+        "A hand sketches the design in pencil before painting.",
+        "A brush adds colour to a portrait in progress."
+      ]
+    }
+  },
+  "closing": {
+    "images": [],
+    "fr": {
+      "title": "À vous de jouer avec les couleurs.",
+      "description": "Prenez un moment pour peindre chez vous ou venez créer avec nous autour d’une table.",
+      "actions": [
+        {
+          "label": "Explorer nos kits de peinture",
+          "href": "/products"
+        },
+        {
+          "label": "Découvrir nos événements",
+          "href": "/events"
+        }
+      ]
+    },
+    "en": {
+      "title": "See where a little colour takes you.",
+      "description": "Make time to paint at home or pull up a chair and create with us.",
+      "actions": [
+        {
+          "label": "Explore our painting kits",
+          "href": "/en/products"
+        },
+        {
+          "label": "Discover our events",
+          "href": "/en/events"
+        }
+      ]
+    }
+  },
+  "home": {
+    "images": [],
+    "fr": {
+      "title": "Bienvenue dans l’univers d’Arty",
+      "description": "Des kits pour peindre chez vous, un studio pour créer à votre façon et des ateliers pour partager le plaisir de peindre.",
+      "actions": [
+        {
+          "label": "À propos de nous",
+          "href": "/a-propos"
+        }
+      ]
+    },
+    "en": {
+      "title": "Welcome to Arty",
+      "description": "Kits to paint at home, a studio to make it your own and workshops that bring people together.",
+      "actions": [
+        {
+          "label": "About us",
+          "href": "/en/about"
+        }
+      ]
+    }
+  }
+}

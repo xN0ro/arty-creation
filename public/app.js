@@ -9,6 +9,7 @@ let siteAnnouncement={enabled:false,message:''},transactionalEmailConfigured=fal
 let eventCustomSourceData='',eventCustomTraceData='',eventStudioDesign=null,eventStudioDraftState=null,eventQuoteConfirmation=null,currentEventQuoteToken='',currentEventQuote=null,eventQuoteStripe=null,eventQuoteElements=null,eventQuotePaymentIntentId='';
 let partyCalendarMonth='',partyCalendarSelectedDate='';
 let artyScrollObserver=null;
+let artyDeferredAboutData=false;
 
 document.addEventListener('DOMContentLoaded',async()=>{
   document.addEventListener('mousedown',e=>{
@@ -31,6 +32,9 @@ document.addEventListener('DOMContentLoaded',async()=>{
   } else if(isShop) {
     if(route.startsWith('#/paintings')) await Promise.all([loadKits(),loadCategories()]);
     else await loadCategories();
+  } else if (route==='#/about') {
+    artyDeferredAboutData=true;
+    await setup;
   } else {
     await Promise.all([setup,loadKits(),loadCategories(),loadBackgroundStorefrontData()]);
   }
@@ -79,6 +83,7 @@ function artyRoute() {
     case 'catalog': return '#/paintings' + location.search;
     case 'events': return '#/party' + location.search;
     case 'contact': return '#/contact';
+    case 'about': return '#/about';
     case 'tutorials': return '#/tutorials' + location.search;
     case 'tutorial': return '#/tutorials/' + landing.id;
     default: return /^\/(?:en\/)?contact\/?$/.test(location.pathname) ? '#/contact' : '#/';
@@ -88,6 +93,10 @@ async function handleRoute(){
   if(artyLastRouteAdmin&&location.hash!=='#/admin')await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles()]);
   artyLastRouteAdmin=location.hash==='#/admin';
   const h = artyRoute();
+  if (artyDeferredAboutData && h!=='#/about') {
+    artyDeferredAboutData=false;
+    await Promise.all([loadKits(),loadCategories(),loadBackgroundStorefrontData()]);
+  }
   if (!h.startsWith('#/product/')) closeProductLightbox();
   if (h==='#/' || /^#\/(?:bundle-builder|event-builder|event|admin|checkout|party|team)(?:[/?]|$)/.test(h)) {
     await loadBackgroundStorefrontData();
@@ -101,7 +110,8 @@ async function handleRoute(){
     else link.removeAttribute('aria-current');
   });
   updateStorefrontMeta();
-  document.querySelectorAll('[data-contact-link]').forEach(link=>{if(h==='#/contact'||h.startsWith('#/contact?'))link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+  document.querySelectorAll('[data-contact-link]').forEach(link=>{if(h==='#/contact'||h.startsWith('#/contact?')||h==='#contact')link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
+  window.ArtyAbout?.setCurrent(h);
   closeMobileNavigation();closeMobileFilters();
   const toastEl=document.getElementById('toast');
   if(toastEl){toastEl.classList.remove('show');}
@@ -151,6 +161,12 @@ async function handleRoute(){
   else if(h.startsWith('#/reset-password')){show('page-home');renderHomePage();const token=new URLSearchParams(h.split('?')[1]||'').get('token')||'';openModal('auth','reset');const input=document.getElementById('resetPasswordToken');if(input)input.value=token;if(!token)showToast(I18n.t('Le lien de réinitialisation est incomplet'),'error');window.scrollTo(0,0)}
   else if(h==='#/forgot-password'){show('page-home');renderHomePage();openModal('auth','forgot');window.scrollTo(0,0)}
   else if(h==='#/contact'||h.startsWith('#/contact?')||h==='#contact'){show('page-contact');renderContactPage();window.scrollTo(0,0)}
+  else if(h==='#/about'){
+    if(!document.getElementById('aboutPageContent').firstElementChild || document.querySelector('#aboutPageContent .about-page')?.lang!==I18n.language()){
+      location.assign(artyLocalizedPath('/a-propos'));return;
+    }
+    show('page-about');window.ArtyAbout?.observe();window.scrollTo(0,0);
+  }
   else if(h==='#/privacy'){show('page-privacy');initScrollEffects();window.scrollTo(0,0)}
   else if(h==='#/policies'){show('page-policies');initScrollEffects();window.scrollTo(0,0)}
   else if(h.startsWith('#/party')){show('page-party');renderPartyPage();handlePartySection(h);window.scrollTo(0,0)}
@@ -181,6 +197,7 @@ function scrollToSection(id){if(id==='contact'){navigate('#/contact');return}nav
 
 // ===== HOME PAGE RENDERING =====
 function renderHomePage(){
+  window.ArtyAbout?.refreshTeaser();
   renderHomePopularKits();
   renderHomeCats();
   renderHomeEvents();
@@ -302,7 +319,14 @@ async function loadKits(){
   console.warn('Could not load products',lastError);
   return allKits;
 }
-async function loadCategories(){try{allCategories=await(await artyFetch(location.hash==='#/admin'?'/api/admin/categories':'/api/categories?lang=fr',{headers:authH()})).json()}catch{allCategories=[]}}
+async function loadCategories(){
+  try {
+    const response=await artyFetch(location.hash==='#/admin'?'/api/admin/categories':'/api/categories?lang=fr',{headers:authH()});
+    if (!response.ok) return;
+    const categories=await response.json();
+    if (Array.isArray(categories)) allCategories=categories;
+  } catch {}
+}
 async function loadEvents(){try{allEvents=await(await artyFetch('/api/events')).json()}catch{allEvents=[]}}
 async function loadBundles(){try{allBundles=await(await artyFetch('/api/bundles')).json()}catch{allBundles=[]}}
 async function loadBundleDealRules(){try{bundleDealRules=await(await artyFetch('/api/bundle-deals')).json()}catch{bundleDealRules=[]}}
@@ -1950,7 +1974,7 @@ function resetDiscountForm(){['editDiscountId','aDisTitle','aDisCode','aDisValue
 async function deleteDiscount(id){if(!confirm(I18n.t('Supprimer ce rabais?')))return;await artyFetch(`/api/admin/discounts/${id}`,{method:'DELETE',headers:authH()});showToast(I18n.t('Rabais supprimé'),'success');await loadAdminData()}
 
 function renderAdminAnnouncement(){
-  const panel=document.getElementById('adminAnnouncementPanel');if(!panel)return;
+  const panel=document.getElementById('adminAnnouncementCard');if(!panel)return;
   panel.innerHTML=I18n.html`<div class="admin-form-card announcement-admin-card"><div class="admin-form-head"><div><h3>Annonce du site</h3><p>Affichez un court message promotionnel en haut du site, ou désactivez-le quand vous n’en avez pas besoin.</p></div></div><div class="form-group"><label>Message</label><input type="text" id="aAnnouncementMessage" maxlength="180" value="${safeAttr(siteAnnouncement?.message||'')}" placeholder="Ex: Découvrez les nouveaux kits de peinture"></div><label class="catalog-check announcement-toggle"><input type="checkbox" id="aAnnouncementEnabled" ${siteAnnouncement?.enabled===true?'checked':''}> Afficher cette annonce sur le site</label><div class="announcement-admin-preview">${productServiceIcon('delivery')}<span id="announcementPreviewText">${safeText(I18n.field(siteAnnouncement,'message')||I18n.t('Votre annonce apparaîtra ici'))}</span></div><button class="btn btn-orange" onclick="saveAnnouncement()">Sauvegarder l’annonce</button></div>`;
   const input=document.getElementById('aAnnouncementMessage');
   if(input)input.addEventListener('input',()=>{const preview=document.getElementById('announcementPreviewText');if(preview)preview.textContent=(I18n.language()==='en'?document.getElementById('english-announcement-message')?.value.trim():input.value.trim())||I18n.t('Votre annonce apparaîtra ici')});
@@ -2963,7 +2987,7 @@ function switchAdminTab(tab,button){
   closeAdminOrderDetail();
   document.querySelectorAll('.admin-tab').forEach(item=>item.classList.remove('active'));if(button)button.classList.add('active');
   ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel','adminReviewsPanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
-  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
+  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement'){renderAdminAnnouncement();window.ArtyAboutAdmin?.open();}if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
   if(tab!=='tutorials')window.ArtyTutorialAdmin?.stopPreview();
   if(tab==='reviews' && currentUser?.role==='admin') window.ArtyPostEventAdmin?.open();
 }
