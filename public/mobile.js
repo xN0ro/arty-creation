@@ -9,7 +9,6 @@ function setMobileNavigation(open,restoreFocus=true){
   const drawer=document.getElementById('navDrawer'),backdrop=document.getElementById('mobileMenuBackdrop'),button=document.getElementById('hamburger');
   if(!drawer)return;
   open=Boolean(open&&artyMobileNavigation.matches);
-  if(!open)window.ArtyAbout?.closeMenu();
   if(open)artyMobileReturnFocus=document.activeElement;
   drawer.classList.toggle('open',open);
   document.body.classList.toggle('mobile-menu-open',open);

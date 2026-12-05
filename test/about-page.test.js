@@ -17,7 +17,7 @@ before(async () => {
 after(() => new Promise((resolve,reject)=>listener.close(error=>error ? reject(error) : resolve())));
 const admin = (url = '', options = {}) => h.api('/admin/site-content/about' + url,{token:h.ownerToken,...options});
 
-test('About has localized server-rendered routes, navigation, SEO, and a homepage introduction',async () => {
+test('About has localized server-rendered routes, navigation, SEO, and a footer link on the homepage',async () => {
   h.seed({marketingConfig:{siteUrl:'https://test.example.test'}});
   const locales = [
     {url:'/a-propos',other:'/en/about',lang:'fr',title:'La créativité se partage.',nav:'Découvrir Arty'},
@@ -35,12 +35,13 @@ test('About has localized server-rendered routes, navigation, SEO, and a homepag
     assert.ok(html.includes('hreflang="'+(locale.lang==='en'?'fr-CA':'en-CA')+'" href="https://test.example.test'+locale.other+'"'));
     assert.match(html,/og:image" content="https:\/\/test\.example\.test\/about-media\/share-workshop\.webp"/);
     assert.match(html,/"@type":"AboutPage"/);
-    const nav = html.match(/<ul class="nav-discover-menu" id="discoverLinks">([\s\S]*?)<\/ul>/)[1];
+    const nav = html.match(/<div class="nav-submenu" id="discoverLinks">([\s\S]*?)<\/div>/)[1];
     assert.equal([...nav.matchAll(/<a href=/g)].length,2);
     assert.ok(nav.includes('href="'+locale.url+'"'));
     assert.ok(nav.includes('href="'+(locale.lang==='en'?'/en/contact':'/contact')+'"'));
+    assert.doesNotMatch(nav,/<svg|<img/);
     const home = await (await fetch(origin + (locale.lang==='en'?'/en/':'/'))).text();
-    assert.match(home,/<div id="homeAboutTeaser"><div data-about-language=/);
+    assert.doesNotMatch(home,/homeAboutTeaser|aboutTeasers|class="about-teaser"/);
     assert.match(home,/<footer[\s\S]*?data-public-path="\/a-propos"/);
   }
   const alias = await fetch(origin + '/en/a-propos?utm_source=test',{redirect:'manual'});
@@ -107,5 +108,5 @@ test('About remains navigable without a hero or visible homepage teaser',async (
   assert.match(page,/<h1 class="about-wrap about-short-heading">About us<\/h1>/);
   assert.match(page,/<h2>Our story<\/h2>/);
   const home=await (await fetch(origin+'/en/')).text();
-  assert.match(home,/<div id="homeAboutTeaser"><div data-about-language="en" translate="no"><\/div><\/div>/);
+  assert.doesNotMatch(home,/homeAboutTeaser|aboutTeasers|class="about-teaser"/);
 });

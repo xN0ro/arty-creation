@@ -3603,7 +3603,7 @@ function saveAdminKit(req,res) {
   if (!editing && (!String(req.body.name || '').trim() || req.body.price == null || req.body.price === '')) return res.status(400).json({error:I18n.t('Nom et prix requis')});
   let payload, linked;
   try {
-    const {optionTemplateId, optionOverrides, canvasOptionsEnabled, optionTemplateName, manualInStock, ...fields} = req.body || {};
+    const {optionTemplateId, optionOverrides, canvasOptionsEnabled, optionTemplateName, manualInStock, copyRequestKey, ...fields} = req.body || {};
     linked=productOptions.applyLink(db, previous, req.body, productOptionError);
     if (fields.canvasTracingDefault !== undefined) productOptions.validateTracing(fields.canvasTracingDefault, productOptionError);
     if (fields.price !== undefined && (fields.price === '' || fields.price === null || !validPrice(fields.price))) productOptionError('Prix invalide', 'Invalid price');
@@ -3660,6 +3660,51 @@ function bulkProductRequest(req, res, applying) {
 }
 app.post('/api/admin/kits/bulk/preview', adminOnly, (req, res) => bulkProductRequest(req, res, false));
 app.post('/api/admin/kits/bulk/apply', adminOnly, (req, res) => bulkProductRequest(req, res, true));
+// Copy from the stored record so discounts, translated API responses and editor defaults
+// cannot change the source configuration. Only catalog fields belong to a new listing.
+app.post('/api/admin/kits/:id/duplicate', adminOnly, (req, res) => {
+  const db = readDB();
+  const source = db.kits.find(kit => kit.id === Number(req.params.id));
+  if (!source) return res.status(404).json({error:I18n.t('Non trouvé')});
+  const {name, englishName = '', image, requestId} = req.body || {};
+  const fail = (fr,en) => res.status(400).json({error:req.locale === 'en' ? en : fr});
+  if (typeof requestId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestId)) {
+    return fail('Demande de copie invalide.','Invalid copy request.');
+  }
+  if ([name,englishName].some(value => typeof value !== 'string' || value.trim().length > 160 || /[<>]/.test(value)) || !name.trim()) {
+    return fail('Entrez un nom de produit valide.','Enter a valid product name.');
+  }
+  if (typeof image !== 'string' || !/^\/uploads\/[a-z0-9_-]+\.webp$/i.test(image) ||
+      !fs.existsSync(path.join(PRODUCT_UPLOADS_DIR,path.basename(image)))) {
+    return fail('Téléversez une photo pour le nouveau produit.','Upload a photo for the new product.');
+  }
+  const prefix = source.id + '/' + requestId + '/';
+  const fingerprint = crypto.createHash('sha256').update(JSON.stringify([name.trim(),englishName.trim(),image])).digest('hex');
+  const key = prefix + fingerprint;
+  const existing = db.kits.find(kit => kit.copyRequestKey?.startsWith(prefix));
+  if (existing) {
+    if (existing.copyRequestKey !== key) return res.status(409).json({error:req.locale === 'en' ?
+      'This copy has already been published. Open it in Products to make further changes.' :
+      'Cette copie est déjà publiée. Ouvrez-la dans Produits pour la modifier.'});
+    return res.json({id:existing.id});
+  }
+  const copy = {};
+  for (const field of ['price','compareAtPrice','categoryId','categoryIds','description','shortDesc',
+    'includes','includedItems','sizeOptions','addOns','defaultSizeId','canvasTracingDefault',
+    'optionTemplateId','optionOverrides','productFacts','difficulty','stockQty','trackInventory','lowStockThreshold','inStock','featured']) {
+    if (Object.hasOwn(source,field)) copy[field] = source[field];
+  }
+  const en = {name:englishName.trim() || name.trim()};
+  for (const field of ['description','shortDesc','includes','difficulty']) {
+    if (Object.hasOwn(source.translations?.en || {},field)) en[field] = source.translations.en[field];
+  }
+  const now = new Date().toISOString();
+  const id = Math.max(0,...db.kits.map(kit => kit.id)) + 1;
+  db.kits.push({...copy,id,name:name.trim(),translations:{en},image,images:[image],
+    active:true,visible:true,copyRequestKey:key,createdAt:now,updatedAt:now});
+  writeDB(db);
+  res.status(201).json({id});
+});
 app.post('/api/admin/kits', adminOnly, saveAdminKit);
 app.put('/api/admin/kits/:id', adminOnly, saveAdminKit);
 app.delete('/api/admin/kits/:id', adminOnly, (req, res) => { const db=readDB(); db.kits=db.kits.filter(k=>k.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
@@ -4273,7 +4318,7 @@ function getPublicKits(db) {
   const config = marketingCore.normalizeMarketingConfig(db.marketingConfig);
   return (db.kits || []).filter(kit => kit.visible !== false).map(k => {
     const enriched = enrichPublicKit(productOptions.resolveKit(db,k), db);
-    const { stockQty, lowStockThreshold, trackInventory, optionTemplateId, optionTemplateName, optionOverrides, ...publicKit } = enriched;
+    const { copyRequestKey, stockQty, lowStockThreshold, trackInventory, optionTemplateId, optionTemplateName, optionOverrides, ...publicKit } = enriched;
     publicKit.includedItems=productStorefront.inclusions(k);
     const publicPath = marketingCore.pathFor('product', marketingCore.entitySlug(config, 'product', k));
     return { ...suppressLegacyPlayback(withCatalogCopy(publicKit), db), publicPath };

@@ -31,7 +31,7 @@ function renderEnglishContent(collection, record = {}) {
     if(sourceId){const sourceInput=document.getElementById(sourceId);sourceInput?.setAttribute('lang','fr');const sourceLabel=sourceInput?.closest('.form-group')?.querySelector('label');if(sourceLabel&&!sourceLabel.querySelector('.content-language-label')){const badge=document.createElement('small');badge.className='content-language-label';badge.lang='fr';badge.textContent=' Français';sourceLabel.append(badge);}}
   }
   const container=anchor.closest('.admin-event-editor-body,.admin-form-card');
-  const savebar=container?.querySelector('.admin-product-savebar,.admin-editor-actions');
+  const savebar=container?.querySelector('.pm-editor-footer,.admin-product-savebar,.admin-editor-actions');
   if(savebar)savebar.before(block);else container?.append(block);
 }
 function collectEnglishTranslation(path) {
@@ -93,7 +93,7 @@ collectAdminProductRows=function(){
 /* Load admin enhancements in a deterministic order. */
 (() => {
   const queue=[
-    ['product-admin-enhancements.js?v=20261130-catalog','artyProductAdminEnhancements'],
+    ['product-admin-enhancements.js?v=20261205-catalog-copy','artyProductAdminEnhancements'],
     ['studio-admin.js?v=20260924-studio-2','artyStudioAdminEnhancements'],
     ['commerce-client.js?v=20261205-publish','artyCommerceEnhancements'],
     ['commerce-profile-fix.js','artyCommerceProfileEnhancement'],

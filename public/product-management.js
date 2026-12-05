@@ -70,7 +70,8 @@
         <td class="pm-config">${sizes.length ? `<span>${h(sizes.join(' · '))}</span>` : ''}
           <small>${h(optionCount === 1 ? tr('1 option','1 option') : `${optionCount} ${tr('options','options')}`)}</small></td>
         <td class="pm-cost">${h(money(kit.price))}</td><td class="pm-state"><span data-state="${state}">${h(status)}</span></td>
-        <td class="pm-edit"><button class="pm-button" type="button" data-edit="${Number(kit.id)}" aria-label="${attr(tr('Modifier','Edit')+' '+name)}">${tr('Modifier','Edit')}</button></td>
+        <td class="pm-edit"><div class="pm-row-actions"><button class="pm-button" type="button" data-edit="${Number(kit.id)}" aria-label="${attr(tr('Modifier','Edit')+' '+name)}">${tr('Modifier','Edit')}</button>
+          <button class="pm-button" type="button" data-duplicate="${Number(kit.id)}" aria-label="${attr(tr('Dupliquer','Duplicate')+' '+name)}">${tr('Dupliquer','Duplicate')}</button></div></td>
       </tr>`;
     }).join('') || `<tr class="pm-empty"><td colspan="7">${tr('Aucun produit correspondant.','No matching products.')}</td></tr>`;
     workspace.querySelector('[data-results]').textContent = tr(
@@ -90,7 +91,8 @@
     toggle.checked = Boolean(pageCount && pageCount === checked);
     toggle.indeterminate = checked > 0 && checked < pageCount;
     toggle.disabled = !pageCount;
-    workspace.querySelector('[data-selected]').textContent = tr(`${selected.size} sélectionné(s)`, `${selected.size} selected`);
+    if (selected.size) workspace.querySelector('.pm-bulk-tools').open = true;
+    workspace.querySelector('[data-selected]').textContent = selected.size ? tr(`${selected.size} sélectionné(s)`, `${selected.size} selected`) : '';
     workspace.querySelector('[data-clear]').disabled = !selected.size;
   }
 
@@ -358,6 +360,91 @@
     templateDialog.showModal();
   }
 
+  function openDuplicate(kit) {
+    if (!kit || !canEdit()) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'pm-dialog pm-duplicate';
+    dialog.setAttribute('aria-labelledby','pmDuplicateTitle');
+    const requestId = crypto.randomUUID();
+    const sourceName = I18n.field(kit,'name');
+    dialog.innerHTML = `<header><h3 id="pmDuplicateTitle">${tr('Dupliquer un produit','Duplicate product')}</h3>
+      <button class="pm-button" type="button" data-close>${tr('Fermer','Close')}</button></header>
+      <div class="pm-copy-source"><img src="${attr(productImageList(kit)[0])}" width="52" height="52" alt="">
+        <div><small>${tr('Produit d’origine','Copying from')}</small><strong>${h(sourceName)}</strong>
+        <span>${h(money(kit.originalPrice ?? kit.price))}</span></div></div>
+      <p class="pm-help">${tr('Le nouveau produit reprend les descriptions, les catégories, les options et le stock de cette fiche.',
+        'The new product keeps this listing’s descriptions, categories, options and stock.')}</p>
+      <form><div class="pm-copy-names">
+        <label>${tr('Nouveau nom (FR)','New name (FR)')}<input name="productName" lang="fr" maxlength="160" required autofocus></label>
+        <label>${tr('Nom anglais (facultatif)','English name (optional)')}<input name="englishName" lang="en" maxlength="160" aria-describedby="pmEnglishHint"></label>
+        <small id="pmEnglishHint">${tr('Laissez le champ anglais vide pour utiliser le même nom dans les deux langues.',
+          'Leave the English name blank to use the same name in both languages.')}</small></div>
+        <label class="pm-copy-photo">${tr('Nouvelle photo','New photo')}
+          <input type="file" name="photo" accept="image/jpeg,image/png,image/webp,image/avif" required aria-describedby="pmPhotoHint">
+          <small id="pmPhotoHint">JPG, PNG, WebP, AVIF · ${tr('10 Mo max.','10 MB max.')}</small></label>
+        <img data-preview-photo hidden alt="${tr('Aperçu de la nouvelle photo','New photo preview')}">
+        <p data-message role="status" aria-live="polite"></p>
+        <footer><button type="button" class="pm-button" data-close>${tr('Annuler','Cancel')}</button>
+        <button class="pm-button pm-primary" type="submit">${tr('Publier le nouveau produit','Publish new product')}</button></footer></form>`;
+    workspace.after(dialog);
+    const form = dialog.querySelector('form');
+    const photo = form.elements.photo;
+    const preview = dialog.querySelector('[data-preview-photo]');
+    const message = dialog.querySelector('[data-message]');
+    let previewUrl, uploadedUrl, submitting = false;
+    for (const close of dialog.querySelectorAll('[data-close]')) close.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (submitting) event.preventDefault(); };
+    dialog.onclose = () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      dialog.remove();
+    };
+    form.elements.productName.oninput = () => form.elements.productName.setCustomValidity('');
+    photo.onchange = () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      const file = photo.files[0];
+      const tooLarge = file?.size > 10 * 1024 * 1024;
+      photo.setCustomValidity(tooLarge ? tr('Choisissez une photo de 10 Mo ou moins.','Choose a photo of 10 MB or less.') : '');
+      uploadedUrl = null;
+      previewUrl = file && !tooLarge ? URL.createObjectURL(file) : '';
+      preview.hidden = !previewUrl;
+      if (previewUrl) preview.src = previewUrl;
+      else preview.removeAttribute('src');
+      message.textContent = '';
+      if (tooLarge) photo.reportValidity();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submitting) return;
+      const file = photo.files[0];
+      const name = form.elements.productName.value.trim();
+      const englishName = form.elements.englishName.value.trim();
+      if (!name) {
+        form.elements.productName.setCustomValidity(tr('Entrez un nom de produit.','Enter a product name.'));
+        form.elements.productName.reportValidity();
+        return;
+      }
+      submitting = true;
+      const controls = dialog.querySelectorAll('button,input');
+      controls.forEach(control => control.disabled = true);
+      try {
+        message.textContent = tr('Publication en cours…','Publishing…');
+        uploadedUrl ||= (await uploadAdminProductImage(file)).url;
+        const result = await request('/api/admin/kits/'+kit.id+'/duplicate','POST',{name,englishName,image:uploadedUrl,requestId});
+        dialog.close();
+        Object.assign(settings,{query:'',category:'',status:'',sort:'new',page:0});
+        await loadAdminData();
+        workspace?.querySelector(`[data-edit="${Number(result.id)}"]`)?.focus();
+        showToast(tr('Nouveau produit publié.','New product published.'),'success');
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        submitting = false;
+        controls.forEach(control => control.disabled = false);
+      }
+    };
+    dialog.showModal();
+  }
+
   function mount(panel) {
     workspace = panel.querySelector('[data-product-workspace]');
     if (!workspace) return;
@@ -372,12 +459,13 @@
         <label>${tr('Statut','Status')}<select data-filter="status">${field('',tr('Tous','All'))}${field('active',tr('En vente','On sale'))}${field('out',tr('Épuisé','Out of stock'))}${field('inactive',tr('Inactif','Inactive'))}${field('hidden',tr('Masqué','Hidden'))}</select></label>
         <label>${tr('Trier par','Sort by')}<select data-filter="sort">${field('name',tr('Nom','Name'))}${field('price-up',tr('Prix croissant','Price low to high'))}${field('price-down',tr('Prix décroissant','Price high to low'))}${field('new',tr('Plus récents','Newest'))}</select></label>
       </div>
-      <div class="pm-toolbar"><span data-selected aria-live="polite"></span>
+      <details class="pm-bulk-tools"><summary>${tr('Actions groupées','Bulk actions')} <span data-selected aria-live="polite"></span></summary>
+        <div class="pm-toolbar">
         <button type="button" class="pm-button" data-select-filtered>${tr('Sélectionner les résultats','Select filtered')}</button>
         <button type="button" class="pm-button" data-select-all>${tr('Tout sélectionner','Select all')}</button>
         <button type="button" class="pm-button" data-clear>${tr('Effacer la sélection','Clear selection')}</button>
         <button type="button" class="pm-button pm-primary" data-bulk>${tr('Modifier en groupe','Bulk edit')}</button>
-      </div>
+      </div></details>
       <table class="pm-table"><thead><tr>
         <th scope="col"><input type="checkbox" data-pick-page aria-label="${tr('Sélectionner cette page','Select this page')}"></th>
         <th scope="col">${tr('Produit','Product')}</th><th scope="col">${tr('Catégorie','Category')}</th>
@@ -420,6 +508,7 @@
       else if (button.matches('[data-select-all]')) catalog().forEach(kit => selected.add(kit.id));
       else if (button.matches('[data-clear]')) selected.clear();
       else if (button.matches('[data-edit]')) { editKit(Number(button.dataset.edit)); return; }
+      else if (button.matches('[data-duplicate]')) { openDuplicate(catalog().find(kit => kit.id === Number(button.dataset.duplicate))); return; }
       else if (button.matches('[data-new]')) { resetKitForm(); showEditor(); return; }
       else if (button.matches('[data-bulk]')) { openBulk(); return; }
       else if (button.matches('[data-templates]')) { showTemplate(); return; }
