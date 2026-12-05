@@ -1133,7 +1133,8 @@ function checkoutPricingView(db,pricing,policies=checkoutPolicies(db,pricing.ite
     shippingQualifyingSubtotal:pricing.shippingQualifyingSubtotal,freeShippingApplied:pricing.freeShippingApplied,
     freeShippingThreshold:productStorefront.shippingOffer(commerceCore.normalizeCommerceConfig(db.commerceConfig)),
     needsShipping:pricing.needsShipping,taxTotal:pricing.taxTotal,taxLines:pricing.taxLines,taxProvince:pricing.taxProvince,
-    taxRate:pricing.taxRate,total:pricing.total,policyVersions:policies.map(policy=>policy.id)
+    taxRate:pricing.taxRate,total:pricing.total,policyVersions:policies.map(policy=>policy.id),
+    documents:policies.map(policy=>({slug:legal.names[policy.document],version:policy.id}))
   };
 }
 
@@ -1151,7 +1152,8 @@ function contractMerchant(db) {
 }
 
 function checkoutPolicies(db,items){
-  const keys=['sales','shipping','returns'];
+  const keys=['sales','returns'];
+  if(items.some(item=>item.type!=='event-ticket'))keys.push('shipping');
   if(items.some(item=>item.type==='event-ticket'))keys.push('publicEvents');
   if(items.some(item=>['custom-photo','custom-studio','custom-bag'].includes(item.type)))keys.push('studio');
   return legal.policySet(db,keys,legacyPublicPolicy('sales'));
@@ -1612,11 +1614,16 @@ function emailTextPanel(value, tone = 'neutral') {
 function emailAmountSummary(label, value) {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0;border-collapse:separate;border-radius:16px;background:#173f46"><tr><td class="arty-total-label" style="padding:18px 20px;color:#d7f4f5;font-size:13px;font-weight:700;letter-spacing:.3px">${escapeEmailHTML(label)}</td><td class="arty-total-value" align="right" style="padding:18px 20px;color:#ffffff;font-size:20px;font-weight:800;white-space:nowrap">${escapeEmailHTML(value)}</td></tr></table>`;
 }
-function emailShell({ title, intro = '', content = '', ctaLabel = '', ctaUrl = '', footer = I18n.t('Vous recevez ce courriel parce qu’une action a été effectuée sur le site ARTY.'), preheader = '' }) {
+function policyEmailUrl(key,locale=I18n.language()){
+  return normalizePublicUrl()+(locale==='en'?'/en':'')+'/legal'+(key?'/'+key:'');
+}
+function emailShell({ title, intro = '', content = '', ctaLabel = '', ctaUrl = '', footer = I18n.t('Vous recevez ce courriel parce qu’une action a été effectuée sur le site ARTY.'), preheader = '', policy }) {
   const siteUrl = normalizePublicUrl();
   const logoUrl = `${siteUrl}/logoarty.png`;
   const supportEmail = businessEmailAddress('support');
   const preview = escapeEmailHTML(preheader || intro || title);
+  if(policy)content+='<p style="font-size:13px"><a href="'+escapeEmailHTML(policyEmailUrl(policy))+'">'+
+    legal.t(I18n.language(),'Politiques et demandes d’aide','Policies and help requests')+'</a></p>';
   const action = ctaLabel && ctaUrl ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:28px auto"><tr><td align="center" bgcolor="#e98136" style="border-radius:999px"><a href="${escapeEmailHTML(ctaUrl)}" style="display:inline-block;padding:14px 26px;color:#ffffff;font-size:14px;font-weight:800;line-height:1;text-decoration:none">${escapeEmailHTML(ctaLabel)}</a></td></tr></table>` : '';
   return I18n.html`<!doctype html>
 <html lang="${I18n.language()}">
@@ -1879,6 +1886,7 @@ function buildTicketEmailHTML(booking, event) {
   const eventDetails = I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22;font-size:17px">${escapeEmailHTML(event?.title || I18n.t('Événement ARTY'))}</strong><span style="color:#168b9c;font-weight:800">${escapeEmailHTML(eventDate)}</span><br>${escapeEmailHTML(event?.time || I18n.t('Heure à confirmer'))}${event?.location?`<br>${escapeEmailHTML(event.location)}`:''}<br><strong>Accès pour ${Math.max(1,Number(booking.guests)||1)} personne${Number(booking.guests)>1?'s':''}</strong>`;
   return emailShell({
     title:I18n.t('Votre billet est prêt'),
+    policy:'public-events',
     intro:I18n.t('Présentez le code-barres à votre arrivée à l’événement.'),
     preheader:I18n.msg`Billet pour ${event?.title || I18n.t('votre événement ARTY')}`,
     content:I18n.html`<p>Bonjour ${escapeEmailHTML(booking.name)},</p>${emailPanel(eventDetails,'teal')}${ticketBlocks}<p style="color:#75695c;font-size:13px">Conservez ce courriel. Chaque code est unique et valide pour le nombre de personnes indiqué sur le billet.</p>`,
@@ -2093,6 +2101,7 @@ function buildOrderConfirmationEmailHTML(order) {
   const addressBlock = hasShipping ? emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22">Adresse de livraison</strong>${escapeEmailHTML(address.line1 || '')}<br>${escapeEmailHTML([address.city,address.province,address.postal].filter(Boolean).join(', '))}<br>${escapeEmailHTML(address.country || '')}`,'neutral') : '';
   return emailShell({
     title:I18n.t('Commande confirmée'),
+    policy:'returns',
     intro:I18n.msg`Votre paiement pour la commande ${order.id} a été confirmé.`,
     preheader:I18n.msg`Confirmation de la commande ${order.id}`,
     content:I18n.html`<p>Bonjour ${escapeEmailHTML(order.customer?.name || I18n.t('Client ARTY'))},</p>${emailPanel(I18n.html`<span style="color:#7a6e62;font-size:12px;text-transform:uppercase;letter-spacing:1px">Numéro de commande</span><br><strong style="color:#332b22;font-size:18px">${escapeEmailHTML(order.id)}</strong>`,'orange')}<div style="margin:20px 0">${orderEmailItemsHTML(order)}</div>${emailAmountSummary(I18n.t('Total payé'),`${I18n.currency(money(order.total).toFixed(2))} CAD`)}${addressBlock}<p>${hasShipping?I18n.t('Nous vous écrirons dès que votre commande sera expédiée.'):I18n.t('Votre billet est envoyé dans un courriel séparé et reste aussi disponible dans votre compte.')}</p>${order.marketingOptInRecorded ? marketingOptInAcknowledgment() : ''}`,
@@ -2597,6 +2606,7 @@ function sendEventQuotePaymentLinkEmail(request) {
     replyTo:'events',
     html:emailShell({
       title:I18n.t('Votre devis personnalisé est prêt'),
+      policy:'private-events',
       intro:I18n.msg`Nous avons préparé votre proposition pour ${request.eventType}.`,
       preheader:I18n.msg`Votre devis ${request.reference} est prêt.`,
       content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventRequestEmailSummary(request)}${request.quoteDescription ? emailTextPanel(request.quoteDescription,'neutral') : ''}${eventQuoteEmailBreakdown(request)}<p>${legal.t(request.locale,'Consultez la proposition et ses modalités avant de l’accepter et de payer.',
@@ -2778,6 +2788,9 @@ function buildEventQuoteSnapshot(db,request) {
       experienceEn:details.experienceEn||details.experience||withLocale('en',()=>eventRequestPathLabel(request.servicePath)),
       date:request.preferredDate,time:request.eventTime,duration:details.duration,venue:request.location,
       participants:request.guests,facilitation:details.facilitation,conditions:details.conditions,conditionsEn:details.conditionsEn,
+      paymentTerms:details.paymentTerms,paymentTermsEn:details.paymentTermsEn,
+      cancellations:details.cancellations,cancellationsEn:details.cancellationsEn,
+      responsibilities:details.responsibilities,responsibilitiesEn:details.responsibilitiesEn,
       included:[details.included,...(request.inventoryItems||[]).map(row=>row.name+' × '+row.quantity),
         request.customKit?.sizeLabel].filter(Boolean).join(' · ')},
     items:request.quoteLines?.length?request.quoteLines:[{name:request.quoteDescription||request.eventType,
@@ -2877,7 +2890,7 @@ app.post('/api/admin/event-requests/:id/agreement-confirmation',fullAdminOnly,as
     try{
       await sendTransactionalEmail({to:request.email,replyTo:'events',idempotencyKey:'event-confirmed-'+request.id+'-'+request.quoteRevision,
         subject:legal.t(lang,'Événement confirmé — ','Event confirmed — ')+request.reference,
-        text:[request.eventType,request.preferredDate,request.eventTime,request.location].filter(Boolean).join(' · '),
+        text:[request.eventType,request.preferredDate,request.eventTime,request.location].filter(Boolean).join(' · ')+'\n\n'+policyEmailUrl('private-events',lang),
         attachments:await contractAttachments(request.quoteAgreement,request.quotePaidAt)});
     }catch(error){console.error('Event confirmation delivery failed:',error.name);}
   }
@@ -3953,8 +3966,9 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     request.quotePaymentStatus = 'ready';
     request.status = 'paiement prêt';
     request.updatedAt = new Date().toISOString();
-    request.quoteDetails = ['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn'].reduce((result,key)=>{
-      result[key]=legal.text(req.body?.quoteDetails?.[key],key.startsWith('conditions')?2800:500);
+    request.quoteDetails = ['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn',
+      'paymentTerms','paymentTermsEn','cancellations','cancellationsEn','responsibilities','responsibilitiesEn'].reduce((result,key)=>{
+      result[key]=legal.text(req.body?.quoteDetails?.[key],/^(conditions|paymentTerms|cancellations|responsibilities)/.test(key)?2800:500);
       return result;
     },{});
     request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
@@ -5268,7 +5282,15 @@ require('./post-event-routes').install({
 });
 
 legalRoutes.install(app,{readDB,writeDB,fullAdminOnly,optionalAuth,baseURL:normalizePublicUrl,legacyPublicPolicy,
-  rateLimit:createRateLimiter({windowMs:15*60*1000,max:8,scope:'privacy-request'})});
+  rateLimit:createRateLimiter({windowMs:15*60*1000,max:8,scope:'privacy-request'}),
+  supportEmail:()=>businessEmailAddress('support'),
+  configuredContact:()=>({email:businessEmailAddress('info'),marketingMailingAddress:marketingSignupDisclosure()?.address||''}),
+  sendPrivacyReceipt:(record,locale)=>sendTransactionalEmail({
+    to:record.email,replyTo:'support',idempotencyKey:'privacy-receipt-'+record.id,
+    subject:legal.t(locale,'Demande de confidentialité reçue','Privacy request received'),
+    text:legal.t(locale,'Nous avons reçu votre demande de confidentialité. Conservez cette référence : ',
+      'We received your privacy request. Keep this reference: ')+record.id
+  })});
 
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 if (require.main === module) {

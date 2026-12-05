@@ -7,7 +7,13 @@
     experience:['Expérience (FR)','Experience (FR)'],experienceEn:['Expérience (EN)','Experience (EN)'],
     included:['Matériel et services compris','Included materials and services'],
     conditions:['Conditions et échéances (FR)','Terms and deadlines (FR)'],
-    conditionsEn:['Conditions et échéances (EN)','Terms and deadlines (EN)']
+    conditionsEn:['Conditions et échéances (EN)','Terms and deadlines (EN)'],
+    paymentTerms:['Modalités de paiement (FR)','Payment terms (FR)'],
+    paymentTermsEn:['Modalités de paiement (EN)','Payment terms (EN)'],
+    cancellations:['Annulation et report (FR)','Cancellation and rescheduling (FR)'],
+    cancellationsEn:['Annulation et report (EN)','Cancellation and rescheduling (EN)'],
+    responsibilities:['Responsabilités (FR)','Responsibilities (FR)'],
+    responsibilitiesEn:['Responsabilités (EN)','Responsibilities (EN)']
   };
   function input(label,name,value='',type='text',extra=''){
     return '<label>'+e(label)+'<input name="'+name+'" type="'+type+'" value="'+e(value)+'" '+extra+'></label>';
@@ -29,7 +35,7 @@
     const detail=request.quoteDetails||{},locked=Boolean(request.quotePaidAt);
     container.innerHTML='<details class="legal-admin-section"><summary>'+t('Détails et lignes du devis','Quote details and line items')+
       '</summary><div class="legal-admin-grid">'+Object.entries(fields).map(([key,labels])=>
-      input(t(...labels),key,detail[key],'text','maxlength="'+(key.startsWith('conditions')?2800:500)+'"')).join('')+
+      input(t(...labels),key,detail[key],'text','maxlength="'+(/^(conditions|paymentTerms|cancellations|responsibilities)/.test(key)?2800:500)+'"')).join('')+
       input(t('Rabais CAD','Discount CAD'),'discount',request.quoteDiscount||0,'number','min="0" step="0.01"')+
       '</div><div data-quote-lines></div><button type="button" class="btn btn-teal btn-sm" data-add-line>'+
       t('Ajouter un article','Add a line item')+'</button></details>'+
