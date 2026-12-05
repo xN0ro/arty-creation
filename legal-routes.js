@@ -32,7 +32,7 @@ function layout(lang,title,main,baseURL,current) {
   const other=lang==='en'?'fr':'en';
   const canonical=current ? '<link rel="canonical" href="'+e(baseURL()+routeLink(lang,current))+'"><link rel="alternate" hreflang="fr-CA" href="'+e(baseURL()+routeLink('fr',current))+'"><link rel="alternate" hreflang="en-CA" href="'+e(baseURL()+routeLink('en',current))+'">' : '';
   return '<!doctype html><html lang="'+lang+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+e(title)+' | Arty Création</title>'+
-    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261204"><script defer src="/legal-public.js?v=20261204"></script></head><body class="legal-centre">'+
+    canonical+'<link rel="stylesheet" href="/styles.css?v=20261129-marketing-opt-in"><link rel="stylesheet" href="/legal-centre.css?v=20261204-2"><script defer src="/legal-public.js?v=20261204"></script></head><body class="legal-centre">'+
     '<a class="lc-skip" href="#lcMain">'+t(lang,'Aller au contenu','Skip to content')+'</a><header class="lc-header"><a href="'+site+'" aria-label="Arty"><img width="84" height="55" src="/logoarty.png" alt="Arty Création"></a>'+
     '<nav aria-label="'+t(lang,'Navigation','Navigation')+'"><a href="'+routeLink(lang)+'">'+t(lang,'Centre juridique','Legal centre')+'</a><a href="'+(lang==='en'?'/en/contact':'/contact')+'">'+t(lang,'Contact','Contact')+'</a>'+
     '<a href="'+routeLink(other,current||'')+'" lang="'+other+'">'+other.toUpperCase()+'</a></nav></header><main id="lcMain" class="lc-main">'+main+
