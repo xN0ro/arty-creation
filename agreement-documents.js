@@ -90,13 +90,23 @@ function rows(snapshot,language) {
   ].filter(([,amount])=>amount!==undefined && amount!==null);
 }
 
+function proposalDate(value,language) {
+  if(!value)return '';
+  const raw=String(value);
+  const dateOnly=/^\d{4}-\d{2}-\d{2}$/.test(raw);
+  const date=new Date(dateOnly?raw+'T12:00:00Z':raw);
+  if(!Number.isFinite(date.getTime()))return raw;
+  return new Intl.DateTimeFormat(language==='en'?'en-CA':'fr-CA',{
+    dateStyle:'long',...(dateOnly?{}:{timeStyle:'short'}),timeZone:dateOnly?'UTC':'America/Toronto'
+  }).format(date);
+}
 function quoteFacts(snapshot,language) {
   const event=snapshot.event;
   if(!event)return [];
   return [
     [t(language,'Événement','Event'),event.name],
     [t(language,'Expérience','Experience'),language==='en'?event.experienceEn||event.experience:event.experience],
-    [t(language,'Date et heure','Date and time'),[event.date,event.time].filter(Boolean).join(' · ')],
+    [t(language,'Date et heure','Date and time'),[proposalDate(event.date,language),event.time].filter(Boolean).join(' · ')],
     [t(language,'Durée','Duration'),event.duration],
     [t(language,'Lieu','Venue'),event.venue],
     [t(language,'Participants','Participants'),event.participants],
@@ -106,8 +116,8 @@ function quoteFacts(snapshot,language) {
     [t(language,'Annulation et report','Cancellation and rescheduling'),language==='en'?event.cancellationsEn||event.cancellations:event.cancellations],
     [t(language,'Responsabilités','Responsibilities'),language==='en'?event.responsibilitiesEn||event.responsibilities:event.responsibilities],
     [t(language,'Conditions additionnelles','Additional conditions'),language==='en'?event.conditionsEn||event.conditions:event.conditions],
-    [t(language,'Date d’émission','Issue date'),snapshot.issuedAt],
-    [t(language,'Expiration','Expires'),snapshot.expiresAt]
+    [t(language,'Date d’émission','Issue date'),proposalDate(snapshot.issuedAt,language)],
+    [t(language,'Expiration','Expires'),proposalDate(snapshot.expiresAt,language)]
   ].filter(([,value])=>value);
 }
 
@@ -132,7 +142,8 @@ function agreementBody(snapshot,language,reference='') {
     snapshot.items.map(item=>'<tr><td>'+e(productName(item,language))+(productOptions(item,language)?'<small>'+e(productOptions(item,language))+'</small>':'')+
       '</td><td>'+e(item.qty)+'</td><td>'+currencyCell(item.unitPrice)+'</td><td>'+currencyCell(item.lineTotal)+'</td></tr>').join('')+'</tbody></table>'+
     '<dl>'+rows(snapshot,language).map(([name,value])=>'<dt>'+e(name)+'</dt><dd>'+currencyCell(value)+'</dd>').join('')+'</dl>'+
-    (snapshot.paymentMethod?'<p>'+e(t(language,'Paiement','Payment'))+' · '+e(snapshot.paymentMethod)+'</p>':'')+terms+'</article>';
+    (snapshot.paymentMethod?'<p>'+e(t(language,'Paiement','Payment'))+' · '+e(snapshot.paymentMethod)+'</p>':'')+
+    (quote&&terms?'<details class="quote-contract-terms" data-quote-terms><summary>'+e(t(language,'Consulter les conditions applicables','Read the applicable terms'))+'</summary><div class="quote-contract-terms-body">'+terms+'</div></details>':terms)+'</article>';
 }
 
 async function agreementPdf(agreement,language=agreement.language||'fr'){
