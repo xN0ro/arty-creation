@@ -29,7 +29,7 @@ function extensionPermission(req){
 function adminOnly(req,res,next){
   const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
   if(!token)return res.status(401).json({error:'Non authentifié'});
-  const db=readDb(),hash=hashToken(token),session=(db.sessions||[]).find(item=>item.tokenHash===hash&&(!item.expiresAt||new Date(item.expiresAt).getTime()>Date.now()));
+  const db=readDb(),hash=hashToken(token),session=(db.sessions||[]).find(item=>item.audience!=='crm'&&item.tokenHash===hash&&(!item.expiresAt||new Date(item.expiresAt).getTime()>Date.now()));
   if(!session)return res.status(401).json({error:'Non authentifié'});
   const user=(db.users||[]).find(item=>item.id===session.userId);
   if(!user||user.accountDisabledAt)return res.status(401).json({error:'Non authentifié'});

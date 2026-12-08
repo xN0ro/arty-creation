@@ -3002,7 +3002,71 @@ function viewProfilePrivateEvent(eventId){
     ${request.quoteDescription?`<div class="account-private-event-brief"><strong>${I18n.t('Détails du devis')}</strong><p>${safeText(request.quoteDescription)}</p></div>`:''}
     ${Number(request.quoteAmount)>0?`<div class="account-detail-totals"><div><span>${I18n.t('Sous-total')}</span><strong>${I18n.currency(toMoney(request.quoteSubtotal))}</strong></div><div><span>${I18n.t('Livraison / déplacement')}</span><strong>${I18n.currency(toMoney(request.quoteShipping))}</strong></div>${taxLines}<div class="total"><span>${I18n.t(['paid','refund_pending','refunded'].includes(request.paymentStatus)?'Total payé':'Total à payer')}</span><strong>${I18n.currency(toMoney(request.quoteAmount))}</strong></div>${Number(request.quoteRefundedTotal)>0?`<div class="discount"><span>${I18n.t('Remboursé')}</span><strong>− ${I18n.currency(toMoney(request.quoteRefundedTotal))}</strong></div>`:''}${Number(request.quoteRefundPendingTotal)>0?`<div><span>${I18n.t('Remboursement en cours')}</span><strong>${I18n.currency(toMoney(request.quoteRefundPendingTotal))}</strong></div>`:''}${Number(request.quoteRefundedTotal)>0?`<div class="total"><span>${I18n.t('Montant net')}</span><strong>${I18n.currency(toMoney(request.quoteNetPaid))}</strong></div>`:''}</div>${(request.refunds||[]).length?`<div class="account-private-event-refunds"><strong>${I18n.t('Historique des remboursements')}</strong>${request.refunds.map(refund=>`<div><span>${profileDate(refund.completedAt||refund.createdAt,true)} · ${safeText(refund.reason||I18n.t('Remboursement'))}</span><strong>− ${I18n.currency(toMoney(refund.amount))}</strong></div>`).join('')}</div>`:''}`:''}</section>
     <aside><div class="account-detail-address">${profileIcon('location')}<div><span>${I18n.t('Lieu de l’événement')}</span><strong>${safeText(address.line1||request.location||I18n.t('À confirmer'))}</strong><p>${safeText([address.city,address.province,address.postal].filter(Boolean).join(', '))}<br>${safeText(address.country||'')}</p></div></div>${paid&&request.paidAt?`<div class="account-detail-help"><h3>${safeText(paymentMeta.label)}</h3><p>${I18n.t('Payé le')} ${profileDate(request.paidAt,true)}${Number(request.quoteRefundedTotal)>0?` · ${I18n.t('Remboursé')}: ${I18n.currency(toMoney(request.quoteRefundedTotal))}`:''}</p></div>`:''}</aside></div>`;
+  if(request.quoteAvailable){
+    const actions=document.createElement('div');
+    actions.className='account-detail-help';
+    const pdf=document.createElement('button');
+    pdf.type='button';
+    pdf.className='btn btn-ghost';
+    pdf.textContent=I18n.language()==='en'?'Download quote or agreement':'Télécharger le devis ou le contrat';
+    const quotePath='/api/event-requests/'+encodeURIComponent(request.id)+'/account-quote';
+    pdf.onclick=()=>downloadProfileQuote(quotePath+'.pdf','Arty-event-quote.pdf');
+    actions.append(pdf);
+    detail.append(actions);
+    artyFetch(quotePath,{headers:authH()}).then(response=>response.ok?response.json():null).then(quote=>{
+      if(!quote?.activeLink||!actions.isConnected)return;
+      const link=new URL(quote.activeLink,location.origin);
+      if(link.origin!==location.origin||!link.hash.startsWith('#/event-quote/'))return;
+      const open=document.createElement('a');
+      open.className='btn btn-teal';
+      open.textContent=I18n.language()==='en'?'Open active quote':'Ouvrir le devis actif';
+      open.href=link.href;
+      actions.append(open);
+    }).catch(()=>{});
+  }
   modal.hidden=false;document.body.style.overflow='hidden';
+}
+async function downloadProfileQuote(path,filename){
+  try{
+    const response=await artyFetch(path,{headers:authH()});
+    if(!response.ok)throw new Error();
+    const url=URL.createObjectURL(await response.blob());
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=filename;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch{showToast(I18n.language()==='en'?'Could not download this document.':'Impossible de télécharger ce document.','error');}
+}
+async function renderProfileSalesQuotes(wrap){
+  const userId=currentUser?.id;
+  if(!userId)return;
+  const quotes=document.createElement('section');
+  wrap.append(quotes);
+  try{
+    const response=await artyFetch('/api/users/quotes',{headers:authH()});
+    if(!response.ok)return;
+    const rows=await response.json();
+    if(!Array.isArray(rows)||!rows.length||currentUser?.id!==userId||!quotes.isConnected)return;
+    const en=I18n.language()==='en';
+    const title=document.createElement('h3');
+    title.textContent=en?'Sales quotes':'Devis commerciaux';
+    quotes.append(title);
+    for(const row of rows){
+      if(!/^[a-f0-9-]{36}$/.test(row.id))continue;
+      const card=document.createElement('article');
+      card.className='account-order-card';
+      const name=document.createElement('strong');
+      name.textContent=row.title+' · '+I18n.currency(toMoney(row.totalCents/100));
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='btn btn-ghost';
+      button.textContent=en?'Download quote or agreement':'Télécharger le devis ou le contrat';
+      button.onclick=()=>downloadProfileQuote('/api/users/quotes/'+row.id+'/pdf','Arty-'+row.id+'.pdf');
+      card.append(name,button);
+      quotes.append(card);
+    }
+  }catch{}
 }
 function renderProfileOrders(){
   const wrap=document.getElementById('ordersWrap'),summary=document.getElementById('profileOrderSummary');if(!wrap||!summary)return;

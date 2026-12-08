@@ -1,0 +1,128 @@
+'use strict';
+
+const f=require('./crm-sales-fields');
+const google=require('./google-workspace');
+const { connections }=require('./crm-workspace-connections');
+const { mail }=require('./crm-workspace-mail');
+const { sync }=require('./crm-workspace-sync');
+const { meetings }=require('./crm-workspace-calendar');
+const c=require('./crm-workspace-content');
+
+function install(app,{pool,readDb,resolveSession,route}) {
+  if(!pool)return;
+  const accounts=connections(pool,readDb,resolveSession);
+  const drafts=mail(pool,accounts);
+  const inbox=sync(pool,accounts);
+  const events=meetings(pool,accounts);
+  let installed, running=false, timer;
+
+  async function ready() {
+    if(!installed) installed=pool.query("SELECT to_regclass('arty_crm.workspace_connection') IS NOT NULL AS present")
+      .then(({rows})=>{
+        if(!rows[0].present)throw new f.SalesError(503,'Apply the Workspace database migration.', 'Appliquez la migration de la base Workspace.');
+      }).catch(error=>{installed=null;throw error;});
+    await installed;
+  }
+
+  const add=(method,path,fn)=>route(method,'/workspace'+path,async(req,res)=>{
+    await ready();
+    const person=accounts.checkMember(String(req.session.userId),req.session.tokenHash);
+    try {await fn(req,res,person);}
+    catch(error){
+      if(error instanceof google.ProviderError)throw new f.SalesError(503,
+        'Google is unavailable. Review the connection and try again.', 'Google est indisponible. Vérifiez la connexion et réessayez.');
+      throw error;
+    }
+  });
+  const id=req=>f.uuid(req.params.id), body=req=>f.object(req.body);
+
+  add('get','/status',async(_req,res,person)=>{
+    const status=await accounts.status(person.id);
+    let unread=0;
+    if(status.status==='connected'&&status.syncAllowed&&status.features.includes('sync')){
+      const {rows}=await pool.query(`SELECT count(*)::int AS unread
+        FROM arty_crm.workspace_thread t
+        JOIN arty_crm.workspace_watch w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id
+        JOIN arty_crm.sales_record o ON o.id=w.opportunity_id JOIN arty_crm.sales_record c ON c.id=w.contact_id
+        WHERE t.user_id=$1 AND t.unread AND w.active AND o.archived_at IS NULL AND c.archived_at IS NULL
+          AND o.contact_id=c.id AND c.details->>'email'=w.contact_email
+          AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))`,
+      [person.id,person.scope.all,[person.id,...person.scope.people.map(user=>user.id)]]);
+      unread=rows[0].unread;
+    }
+    res.json({...status,unread});
+  });
+  add('post','/connect',async(req,res,person)=>res.json(await accounts.begin(person.id,req.session.tokenHash,body(req).features)));
+  add('delete','/connection',async(_req,res,person)=>{
+    await accounts.disconnect(person.id);
+    res.json(await accounts.status(person.id));
+  });
+
+  app.get('/api/google-workspace/oauth/callback',async(req,res)=>{
+    const lang=req.locale==='fr'?'fr':'en';
+    let ok=false,origin=google.config()?.origin;
+    try {await ready();({origin}=await accounts.finish(req.query.state,req.query.code));ok=true;}
+    catch(error){ if(error.code&&!['23505'].includes(error.code))console.error('Workspace callback error',error.code); }
+    const message=ok
+      ? lang==='fr'?'Connexion Google Workspace terminée. Vous pouvez fermer cet onglet.':'Google Workspace is connected. You can close this tab.'
+      : lang==='fr'?'Connexion impossible. Revenez au CRM et recommencez avec votre compte professionnel.':'Connection failed. Return to the CRM and try again with your work account.';
+    const nonce=google.random();
+    const script=origin?`<script nonce="${nonce}">if(window.opener)window.opener.postMessage({type:'ARTY_WORKSPACE_CHANGED'},${JSON.stringify(origin)});</script>`:'';
+    res.status(ok?200:400).set('Cache-Control','no-store').set('Referrer-Policy','no-referrer')
+      .set('Content-Security-Policy',`default-src 'none';script-src 'nonce-${nonce}';base-uri 'none';frame-ancestors 'none'`)
+      .type('html').send(`<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>Arty Workspace</title><main><p>${message}</p></main>${script}</html>`);
+  });
+
+  add('get','/opportunities/:id/mail',async(req,res,person)=>{
+    const context=await c.salesContact(pool,person,id(req));
+    const [items,tracks,attachments]=await Promise.all([
+      drafts.list(person,context),inbox.detail(person,context),
+      pool.query('SELECT id,name,content_type AS type FROM arty_crm.sales_attachment WHERE record_id=$1 ORDER BY created_at,id',[context.opportunity.id]),
+    ]);
+    res.json({contact:{id:context.contact.id,email:context.email,name:context.contact.name,
+      doNotContact:Boolean(context.contact.details.doNotContact||context.contact.details.consent==='opted_out')},
+      drafts:items,attachments:attachments.rows,...tracks});
+  });
+  add('get','/drafts/:id',async(req,res,person)=>res.json(await drafts.read(person,id(req))));
+  add('put','/drafts/:id',async(req,res,person)=>res.json(await drafts.edit(person,id(req),body(req))));
+  add('post','/drafts/:id/send',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req))));
+  add('post','/drafts/:id/retry',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req),true)));
+  add('post','/drafts/:id/check-sent',async(req,res,person)=>res.json(await drafts.reconcile(person,id(req))));
+  add('delete','/drafts/:id',async(req,res,person)=>res.json(await drafts.cancel(person,id(req))));
+  add('get','/templates',async(_req,res,person)=>res.json(await drafts.templates(person)));
+  add('put','/templates/:id',async(req,res,person)=>res.json(await drafts.template(person,id(req),body(req))));
+  add('put','/opportunities/:id/watch',async(req,res,person)=>res.json(await inbox.setWatch(person,id(req),body(req))));
+  add('post','/opportunities/:id/sync',async(req,res,person)=>res.status(202).json(await inbox.runSoon(person,id(req))));
+  add('get','/opportunities/:id/threads/:thread',async(req,res,person)=>res.json(await inbox.conversation(person,id(req),req.params.thread)));
+  add('post','/opportunities/:id/threads/:thread/read',async(req,res,person)=>res.json(await inbox.conversation(person,id(req),req.params.thread,true)));
+  add('get','/opportunities/:id/calendar',async(req,res,person)=>res.json(await events.list(person,id(req))));
+  add('put','/calendar/:id',async(req,res,person)=>res.json(await events.save(person,id(req),body(req))));
+  add('post','/calendar/:id/cancel',async(req,res,person)=>res.json(await events.change(person,id(req),body(req))));
+  add('post','/calendar/:id/retry',async(req,res,person)=>res.json(await events.change(person,id(req),body(req),true)));
+
+  const runJobs=async()=>{
+    if(running||!google.config())return;
+    running=true;
+    try {
+      await ready();
+      await accounts.maintain();
+      const results=await Promise.allSettled([drafts.process(),inbox.process(),events.process()]);
+      for(const result of results)if(result.status==='rejected') console.error('Workspace job failed',result.reason.code||result.reason.name);
+    } finally { running=false; }
+  };
+  const tick=()=>runJobs().catch(error=>console.error('Workspace scheduling unavailable',error.code||error.name));
+  app.locals.runCrmWorkspaceJobs=runJobs;
+  app.locals.startCrmWorkspaceJobs=server=>{
+    if(timer||!google.config())return;
+    timer=setInterval(tick,12000);
+    timer.unref();
+    server.once('close',()=>{clearInterval(timer);timer=null;});
+    tick();
+  };
+  app.locals.offboardCrmWorkspace=id=>{
+    if(!google.config())return;
+    ready().then(()=>accounts.disconnect(id)).catch(error=>console.error('Workspace offboarding will be retried',error.code||error.name));
+  };
+}
+
+module.exports={ install };

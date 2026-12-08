@@ -31,7 +31,8 @@ const server = require('./core-server');
 
 if (require.main === module) {
   const port = process.env.PORT || 3000;
-  server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
+  const listener = server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
+  server.app.locals.startCrmWorkspaceJobs?.(listener);
   server.startPostEventReviews();
   server.startCheckoutReconciliation();
 }

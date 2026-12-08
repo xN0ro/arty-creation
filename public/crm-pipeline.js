@@ -1,0 +1,289 @@
+/* Arty CRM pipelines */
+(() => {
+  'use strict';
+  const base='/api/admin/crm/sales';
+  const state={ pipeline:'partnership',mode:'board',page:1,q:'',renewals:false,request:0,selectedRequest:0 };
+  const T=(en,fr)=>I18n.language?.()==='en'?en:fr;
+  const label=row=>T(row.en,row.fr);
+
+  function el(tag,parent,props={}) {
+    const item=document.createElement(tag);
+    for (const [key,value] of Object.entries(props)) {
+      if (key.startsWith('aria-')) item.setAttribute(key,value);
+      else item[key]=value;
+    }
+    parent?.append(item);
+    return item;
+  }
+  function field(parent,labelText,props={},tag='input') {
+    const wrap=el('label',parent);
+    el('span',wrap,{textContent:labelText});
+    return el(tag,wrap,props);
+  }
+  function fill(control,choices,value) {
+    control.replaceChildren();
+    for (const [key,textContent] of choices) el('option',control,{value:key,textContent});
+    if (value!==undefined) control.value=value;
+  }
+  function select(parent,labelText,choices,value) {
+    const control=field(parent,labelText,{},'select');
+    fill(control,choices,value);
+    return control;
+  }
+  function button(parent,title,handler,primary=false) {
+    return el('button',parent,{type:'button',textContent:title,className:'btn btn-sm '+(primary?'btn-orange':'btn-ghost'),onclick:handler});
+  }
+  function message(value,error=false) {
+    state.notice.textContent=value;
+    state.notice.setAttribute('role',error?'alert':'status');
+  }
+  async function run(button,work) {
+    if (button.disabled) return;
+    message('');
+    button.disabled=true;
+    try { await work(); }
+    catch (error) { message(error.message,true); }
+    finally { button.disabled=false; }
+  }
+  function submit(form,title,work) {
+    const save=el('button',form,{type:'submit',className:'btn btn-orange btn-sm',textContent:title});
+    form.onsubmit=event=>{event.preventDefault();run(save,work);};
+  }
+  async function api(path,method='GET',data) {
+    const headers={ ...authH() };
+    if (data!==undefined) headers['Content-Type']='application/json';
+    const res=await artyFetch(base+path,{method,headers,body:data===undefined?undefined:JSON.stringify(data)});
+    if (!res.ok) {
+      const error=await res.json().catch(()=>({}));
+      throw new Error(error.error||T('Could not complete the request.','Impossible de traiter la demande.'));
+    }
+    return res;
+  }
+  async function json(...args) { return (await api(...args)).json(); }
+  async function download(path,name) {
+    const url=URL.createObjectURL(await (await api(path)).blob());
+    const a=el('a',document.body,{href:url,download:name});
+    a.click();
+    a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  const money=cents=>new Intl.NumberFormat(T('en-CA','fr-CA'),{style:'currency',currency:'CAD'}).format(Number(cents||0)/100);
+  const kit={ T,el,field,fill,select,button,message,run,submit,json,download,money };
+
+  function stageChoices(pipeline) { return pipeline.stages.map(stage=>[stage.id,label(stage)]); }
+  function currentPipeline() { return state.pipelines.find(p=>p.id===state.pipeline); }
+
+  async function choose(id) {
+    state.pipeline=id;
+    state.selectedRequest++;
+    state.page=1;
+    state.renewals=false;
+    state.q='';
+    render();
+    await loadBoard();
+  }
+
+  async function loadBoard() {
+    const request=++state.request, block=state.board, pipeline=currentPipeline();
+    try {
+      const response=await json('/pipelines/'+pipeline.id+'/board?'+new URLSearchParams({q:state.q,page:state.page,renewals:state.renewals?'1':'0'}));
+      if (request!==state.request || !block.isConnected) return;
+      block.replaceChildren();
+      if (state.mode==='table') {
+        const scroll=el('div',block,{className:'crm-pipeline-scroll',tabIndex:0,role:'region','aria-label':T('Pipeline table','Tableau de la filière')});
+        const table=el('table',scroll,{className:'crm-pipeline-table'});
+        const head=el('tr',el('thead',table));
+        for (const title of [T('Opportunity','Opportunité'),T('Stage','Étape'),T('Owner','Responsable'),T('Estimated revenue','Revenu estimé'),T('Renewal review','Révision du renouvellement')]) {
+          el('th',head,{textContent:title,scope:'col'});
+        }
+        const rows=el('tbody',table);
+        for (const record of response.records) {
+          const row=el('tr',rows);
+          button(el('td',row),record.name,()=>openOpportunity(record.id));
+          el('td',row,{textContent:stageChoices(pipeline).find(([id])=>id===record.pipelineStage)?.[1]||''});
+          el('td',row,{textContent:record.owner?.name||'—'});
+          el('td',row,{textContent:record.details.amountCents==null?'—':money(record.details.amountCents)});
+          el('td',row,{textContent:record.renewOn||'—'});
+        }
+      } else {
+        const columns=el('div',block,{className:'crm-pipeline-columns',tabIndex:0,role:'region','aria-label':T('Kanban board','Tableau Kanban')});
+        for (const stage of pipeline.stages) {
+          const column=el('section',columns,{className:'crm-pipeline-column'});
+          el('h3',column,{textContent:label(stage)});
+          for (const rec of response.records.filter(record=>record.pipelineStage===stage.id)) {
+            const card=button(column,rec.name,()=>openOpportunity(rec.id));
+            card.classList.add('crm-pipeline-card');
+            if (rec.owner) el('small',card,{textContent:rec.owner.name});
+            if (rec.renewOn) el('small',card,{textContent:T('Renewal review ','Révision du renouvellement ')+rec.renewOn});
+          }
+        }
+      }
+      if (response.records.length===0) el('p',block,{textContent:T('No matching opportunities.','Aucune opportunité correspondante.')});
+      const pages=el('div',block,{className:'crm-pipeline-actions'});
+      if (state.page>1) button(pages,T('Previous','Précédent'),()=>{state.page--;loadBoard();});
+      if (response.more) button(pages,T('Next','Suivant'),()=>{state.page++;loadBoard();});
+    } catch (error) { if (request===state.request) message(error.message,true); }
+  }
+
+  function configure(parent,pipeline) {
+    const form=el('form',parent,{className:'crm-pipeline-editor'});
+    const names=el('div',form,{className:'crm-pipeline-fields'});
+    const en=field(names,T('Pipeline name · English','Nom de la filière · Anglais'),{value:pipeline.en,required:true,maxLength:100});
+    const fr=field(names,T('Pipeline name · French','Nom de la filière · Français'),{value:pipeline.fr,required:true,maxLength:100});
+    const list=el('div',form,{className:'crm-pipeline-settings'});
+    const stages=pipeline.stages.map(item=>({...item}));
+    function draw() {
+      list.replaceChildren();
+      for (const [index,s] of stages.entries()) {
+        const row=el('div',list,{className:'crm-pipeline-stage-settings'});
+        for (const [key,caption] of [['en',T('English stage name','Nom anglais')],['fr',T('French stage name','Nom français')]]) {
+          field(row,caption,{value:s[key],required:true,maxLength:100,oninput:e=>{s[key]=e.target.value;}});
+        }
+        const result=select(row,T('Outcome','Résultat'),[['open',T('Open','En cours')],['won',T('Won','Gagné')],['lost',T('Lost','Perdu')]],s.outcome);
+        result.onchange=e=>{s.outcome=e.target.value;};
+        const actions=el('div',row,{className:'crm-pipeline-actions'});
+        for (const [delta,caption] of [[-1,T('Earlier','Plus tôt')],[1,T('Later','Plus tard')]]) {
+          const move=button(actions,caption,()=>{[stages[index],stages[index+delta]]=[stages[index+delta],stages[index]];draw();});
+          move.disabled=index+delta<0||index+delta>=stages.length;
+        }
+        button(actions,T('Remove','Retirer'),()=>{stages.splice(index,1);draw();});
+      }
+    }
+    draw();
+    button(form,T('Add stage','Ajouter une étape'),()=>{
+      if (stages.length>=24) return;
+      stages.push({id:'custom-'+crypto.randomUUID().slice(0,8),en:'',fr:'',outcome:'open'});
+      draw();
+      list.lastElementChild?.querySelector('input')?.focus();
+    });
+    submit(form,T('Save pipeline','Enregistrer la filière'),async()=>{
+      const saved=await json('/pipelines/'+pipeline.id,'PUT',{en:en.value,fr:fr.value,revision:pipeline.revision,stages});
+      state.pipelines=state.pipelines.map(item=>item.id===saved.id?saved:item);
+      render();
+      await loadBoard();
+      message(T('Pipeline saved.','Filière enregistrée.'));
+    });
+  }
+
+  async function showAgreement(host,record) {
+    const path='/records/'+record.id+'/agreement';
+    const {revisions}=await json(path);
+    const latest=revisions[0];
+    host.replaceChildren();
+    el('h4',host,{textContent:T('Partnership agreement','Entente de partenariat')});
+    if (latest) el('p',host,{textContent:latest.title+' · '+({draft:T('Draft','Brouillon'),signed:T('Signed','Signée'),ended:T('Ended','Terminée')})[latest.status]});
+    const history=el('details',host);
+    el('summary',history,{textContent:T('Agreement history','Historique des ententes')});
+    for (const version of revisions) {
+      const row=el('div',history,{className:'crm-pipeline-actions'});
+      el('span',row,{textContent:'v'+version.revision+' · '+version.title});
+      if (version.attachment_id) button(row,T('Download document','Télécharger le document'),event=>run(event.currentTarget,
+        ()=>download('/records/'+record.id+'/attachments/'+version.attachment_id,record.attachments.find(item=>item.id===version.attachment_id)?.name||'Arty-agreement')));
+    }
+    if (record.archived) return;
+    const form=el('form',host,{className:'crm-pipeline-editor'});
+    const grid=el('div',form,{className:'crm-pipeline-fields'});
+    const title=field(grid,T('Agreement title','Titre de l’entente'),{value:latest?.title||'',maxLength:180,required:true});
+    const status=select(grid,T('Agreement status','Statut de l’entente'),[['draft',T('Draft','Brouillon')],['signed',T('Signed','Signée')],['ended',T('Ended','Terminée')]],latest?.status||'draft');
+    const dates=[
+      ['signedOn','signed_on',T('Signed date','Date de signature')],
+      ['effectiveOn','effective_on',T('Effective date','Date d’entrée en vigueur')],
+      ['endsOn','ends_on',T('End date','Date de fin')],
+      ['renewOn','renew_on',T('Renewal review date','Date de révision du renouvellement')],
+    ].map(([key,stored,name])=>[key,field(grid,name,{type:'date',value:latest?.[stored]||''})]);
+    const file=select(grid,T('Document from attachments','Document joint'),[['','—'],...record.attachments.map(item=>[item.id,item.name])],latest?.attachment_id||'');
+    const notes=field(form,T('Internal notes','Notes internes'),{value:latest?.notes||'',maxLength:4000,rows:2},'textarea');
+    submit(form,T('Save agreement revision','Enregistrer la révision de l’entente'),async()=>{
+      await json(path,'POST',{revision:latest?.revision||0,title:title.value,status:status.value,attachmentId:file.value,notes:notes.value,
+        ...Object.fromEntries(dates.map(([name,control])=>[name,control.value]))});
+      await showAgreement(host,record);
+      await loadBoard();
+      message(T('Agreement recorded.','Entente enregistrée.'));
+    });
+  }
+
+  async function openOpportunity(id) {
+    const request=++state.selectedRequest;
+    try {
+      const record=await json('/records/'+id);
+      if (request!==state.selectedRequest) return;
+      if (record.pipeline && record.pipeline!==state.pipeline) {
+        state.pipeline=record.pipeline; state.page=1; state.q=''; state.renewals=false;
+        render(); await loadBoard();
+        if (request!==state.selectedRequest) return;
+      }
+      const panel=state.detail;
+      panel.replaceChildren();
+      const heading=el('h3',panel,{textContent:record.name,tabIndex:-1});
+      heading.focus();
+      button(panel,T('Open record and attachments','Ouvrir le dossier et les pièces jointes'),()=>window.ARTYSales.openOpportunity(id));
+      if (!record.archived) {
+        const form=el('form',panel,{className:'crm-pipeline-editor'});
+        const grid=el('div',form,{className:'crm-pipeline-fields'});
+        const pipeline=select(grid,T('Pipeline','Filière'),state.pipelines.map(p=>[p.id,label(p)]),record.pipeline||state.pipeline);
+        const stage=select(grid,T('Stage','Étape'),stageChoices(state.pipelines.find(p=>p.id===pipeline.value)),record.pipelineStage||undefined);
+        pipeline.onchange=()=>fill(stage,stageChoices(state.pipelines.find(p=>p.id===pipeline.value)));
+        const reason=field(grid,T('Reason for won or lost','Motif du gain ou de la perte'),{value:record.details.reason||'',maxLength:180});
+        submit(form,T('Save stage','Enregistrer l’étape'),async()=>{
+          await json('/records/'+id+'/pipeline','PATCH',{pipeline:pipeline.value,stage:stage.value,revision:record.revision,reason:reason.value});
+          await openOpportunity(id);
+          await loadBoard();
+        });
+      }
+      if (record.pipeline) {
+        const quote=el('section',panel,{className:'crm-pipeline-section'});
+        if (record.pipeline==='event') {
+          const data=await json('/records/'+id+'/quotes');
+          if (data.eventId) button(quote,T('Open event quote','Ouvrir le devis événementiel'),()=>window.ARTYCRM.openLeadByKey('event',data.eventId));
+          else el('p',quote,{textContent:T('Link an event inquiry to prepare its quote.','Associez une demande d’événement pour préparer son devis.')});
+        } else await window.ARTYQuoteEditor.mount(quote,record,kit);
+        if (record.pipeline==='partnership') {
+          const agreement=el('section',panel,{className:'crm-pipeline-section'});
+          await showAgreement(agreement,record);
+        }
+      }
+    } catch (error) { if (request===state.selectedRequest) message(error.message,true); }
+  }
+
+  function render() {
+    const host=state.view,current=currentPipeline();
+    host.replaceChildren();
+    const nav=el('div',host,{className:'crm-pipeline-actions'});
+    for (const row of state.pipelines) {
+      button(nav,label(row),()=>choose(row.id),row.id===state.pipeline).setAttribute('aria-pressed',String(row.id===state.pipeline));
+    }
+    const form=el('form',host,{className:'crm-pipeline-filters'});
+    const search=field(form,T('Search opportunities','Rechercher une opportunité'),{type:'search',value:state.q,maxLength:100});
+    const modes=select(form,T('View','Vue'),[['board','Kanban'],['table',T('Table','Tableau')]],state.mode);
+    modes.onchange=()=>{state.mode=modes.value;loadBoard();};
+    const reminders=current.id==='partnership'?field(form,T('Renewal review due within 30 days','Révision du renouvellement dans les 30 jours'),{type:'checkbox',checked:state.renewals}):null;
+    submit(form,T('Apply filters','Appliquer les filtres'),async()=>{
+      state.q=search.value; state.page=1; state.renewals=Boolean(reminders?.checked);
+      await loadBoard();
+    });
+    state.board=el('div',host);
+    state.detail=el('article',host,{className:'crm-pipeline-detail'});
+    if (state.canConfigure) {
+      const settings=el('details',host,{className:'crm-pipeline-detail'});
+      el('summary',settings,{textContent:T('Pipeline settings','Paramètres de la filière')});
+      configure(settings,current);
+    }
+  }
+
+  async function mount(host,pipeline) {
+    if (pipeline) { state.pipeline=pipeline; state.page=1; state.q=''; state.renewals=false; }
+    const marker=++state.request;
+    state.selectedRequest=(state.selectedRequest||0)+1;
+    state.notice=el('p',host,{role:'status',className:'crm-sales-notice'});
+    state.view=el('div',host,{className:'crm-pipeline crm-sales'});
+    try {
+      const data=await json('/pipelines');
+      if (marker!==state.request) return;
+      state.pipelines=data.pipelines; state.canConfigure=data.canConfigure;
+      render();
+      await loadBoard();
+    } catch (error) { if (marker===state.request) message(error.message,true); }
+  }
+
+  window.ARTYPipeline={mount,openOpportunity};
+})();

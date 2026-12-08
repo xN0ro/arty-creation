@@ -40,6 +40,10 @@ const { createDatabase } = require('./database-write');
 const marketingOptIn = require('./marketing-opt-in');
 const { ensureState: ensureTutorialState, makeIndex: makeTutorialIndex, suppressLegacyPlayback } = require('./tutorial-catalog');
 const { installTutorialRoutes } = require('./tutorial-routes');
+const crmStandalone = require('./crm-standalone');
+const crmAccess = require('./crm-access');
+const crmAudit = require('./crm-audit');
+const { createCheckout: createQuoteCheckout, isMatchingQuoteIntent } = require('./crm-quote-checkout');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -59,6 +63,7 @@ app.use(createRateLimiter({ windowMs: 5 * 60 * 1000, max: 1200, scope: 'site' })
 app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
+  routeLimits: [{pattern:/^\/api\/admin\/crm\/sales\/records\/[a-f0-9-]{36}\/attachments\/?$/i,maxBytes:3*1024*1024}],
   largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/site-content/about/photos', '/api/admin/tutorials/thumbnail', '/api/orders', '/api/checkout/agreement', '/api/checkout/agreement/pdf']
 }));
 
@@ -72,7 +77,7 @@ app.post('/api/stripe/webhook', bodyParser.raw({ type: 'application/json', limit
 // API and high-risk write endpoints get tighter per-IP limits. Stripe is
 // registered above and therefore is not affected by the generic API limiter.
 app.use('/api', createRateLimiter({ windowMs: 5 * 60 * 1000, max: 500, scope: 'api' }));
-app.use(['/api/users/login', '/api/users/register', '/api/users/google', '/api/users/forgot-password', '/api/users/reset-password'],
+app.use(['/api/users/login', '/api/users/register', '/api/users/google', '/api/users/forgot-password', '/api/users/reset-password', '/api/crm/login'],
   createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30, scope: 'auth' }));
 app.use('/api/contact', createRateLimiter({ windowMs: 10 * 60 * 1000, max: 10, scope: 'contact' }));
 app.use('/api/event-requests', createRateLimiter({ windowMs: 30 * 60 * 1000, max: 10, scope: 'event-request' }));
@@ -104,6 +109,8 @@ app.use(createOptimizedUploadMiddleware({
 
 // Public assets are revalidated/cached instead of being downloaded on every
 // navigation. index.html itself remains short-lived so deploys appear quickly.
+app.use('/api/crm', localeMiddleware);
+crmStandalone.install(app, { readDb:readDB, writeDb:writeDB, getSession, issue:createToken, hash:hashToken, passwordLogin });
 installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView, getTutorialIndex });
 app.use(express.static(PUBLIC_DIR, {
   etag: true,
@@ -119,6 +126,11 @@ app.use(express.static(PUBLIC_DIR, {
 }));
 app.use('/api', localeMiddleware);
 require('./app-server').installExtensionRoutes(app);
+const crmQuotePayments = createQuoteCheckout({
+  readDb:readDB, writeDb:writeDB, stripeReady:isStripeEnabled, stripeEnvironment, stripeRequest,
+  publicUrl:normalizePublicUrl, buildOrderItems, cancelOrder:setCheckoutCancelled, contract:buildSalesQuoteContract,
+});
+require('./crm-sales-routes').install(app, { readDb:readDB, adminOnly, resolveSession, quotePayments:crmQuotePayments, customerAuth:auth });
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.
@@ -460,7 +472,7 @@ function cleanExpiredSessions(db) {
   return db.sessions.length !== before;
 }
 
-const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','account_management','products','inventory','promotions','orders','support','events','categories','marketing','settings'];
+const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_purchase_history','crm_exports','account_management','products','inventory','promotions','orders','support','events','categories','marketing','settings'];
 
 function normalizeStaffPermissions(value) {
   const allowed = new Set(ADMIN_PERMISSION_KEYS);
@@ -485,14 +497,15 @@ function syncUserAccessRole(db, user) {
   return role;
 }
 function adminPermissionRequirement(req) {
-  const path = String(req.originalUrl || req.url || '').split('?')[0].replace(/^\/api\/admin\/?/,'');
+  const path = String(req.route?.path || req.path || '').toLowerCase().replace(/^\/api\/admin\/?/,'');
   const method = String(req.method || 'GET').toUpperCase();
   if (path.startsWith('access-grants')) return '__owner';
   if (path.startsWith('crm/customers') && (path.endsWith('/disable') || path.endsWith('/password-reset') || path.endsWith('/resend-welcome'))) return 'account_management';
   if (path.startsWith('crm/customers')) return 'customers';
   if (path.startsWith('crm/leads')) return 'leads';
+  if (path.startsWith('crm/sales')) return 'leads';
   if (path.startsWith('crm')) return 'crm_dashboard';
-  if (/^event-requests\/[^/]+\/(payment-link|quote-preview)$/.test(path)) return ['events','leads'];
+  if (/^event-requests\/[^/]+\/(payment-link|quote-preview|resend-quote)$/.test(path)) return ['events','leads'];
   if (/^event-requests\/[^/]+\/refund$/.test(path)) return 'events';
   if (path === 'notifications' || path === 'notifications/seen') return ['dashboard','orders','support','leads','events'];
   if (path === 'stats' || path === 'analytics') return 'dashboard';
@@ -550,6 +563,7 @@ function publicStaffGrant(db, grant) {
     email:grant.email,
     name:grant.name || user?.name || '',
     permissions:normalizeStaffPermissions(grant.permissions),
+    crmTeamId:crmAccess.normalizeTeamId(grant.crmTeamId) || '',
     active:grant.active !== false,
     createdAt:grant.createdAt || '',
     updatedAt:grant.updatedAt || '',
@@ -561,7 +575,7 @@ function publicStaffGrant(db, grant) {
   };
 }
 
-function createToken(db, user) {
+function createToken(db, user, audience) {
   const token = crypto.randomBytes(32).toString('hex');
   cleanExpiredSessions(db);
   db.sessions.push({
@@ -570,31 +584,27 @@ function createToken(db, user) {
     email: user.email,
     role: user.role || 'user',
     createdAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString()
+    expiresAt: new Date(Date.now() + (audience === 'crm' ? 8 * 60 * 60 * 1000 : SESSION_TTL_MS)).toISOString(),
+    ...(audience && { audience }),
   });
   return token;
 }
 
+function resolveSession(db, session) {
+  if (!session || (session.expiresAt && !(Date.parse(session.expiresAt) > Date.now()))) return null;
+  const user = (db.users || []).find(item => item.id === session.userId);
+  if (!user || user.accountDisabledAt) return null;
+  return { ...session, name:user.name, email:user.email, role:effectiveAccountRole(db,user), permissions:effectiveAccountPermissions(db,user) };
+}
+
 function getSession(req) {
-  const token = req.headers['authorization']?.replace('Bearer ', '');
+  const fromCookie = !req.get('authorization') && crmStandalone.sessionToken(req);
+  const token = fromCookie || req.get('authorization')?.replace('Bearer ', '');
   if (!token) return null;
   const db = readDB();
   const tokenHash = hashToken(token);
-  const session = (db.sessions || []).find(s => s.tokenHash === tokenHash);
-  if (!session) return null;
-  if (session.expiresAt && new Date(session.expiresAt).getTime() <= Date.now()) {
-    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
-    writeDB(db);
-    return null;
-  }
-  const user = (db.users || []).find(item => item.id === session.userId);
-  if (!user) return null;
-  if (user.accountDisabledAt) {
-    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
-    writeDB(db);
-    return null;
-  }
-  return { ...session, email:user.email, role:effectiveAccountRole(db,user), permissions:effectiveAccountPermissions(db,user) };
+  const session = (db.sessions || []).find(item => item.tokenHash === tokenHash && (item.audience === 'crm') === Boolean(fromCookie));
+  return resolveSession(db, session);
 }
 
 function auth(req, res, next) {
@@ -772,16 +782,23 @@ app.post('/api/users/register', async (req, res) => {
 });
 
 
+async function passwordLogin(input) {
+  const email = String(input?.email || '').trim().toLowerCase();
+  const password = String(input?.password || '');
+  const checked = readDB().users.find(user => String(user.email || '').toLowerCase() === email);
+  if (!checked?.password || !(await bcrypt.compare(password, checked.password))) return null;
+  const db = readDB();
+  const user = db.users.find(item => item.id === checked.id && item.email === checked.email);
+  if (!user || user.password !== checked.password) return null;
+  return { db, user, actor:{ name:user.name, email:user.email, role:effectiveAccountRole(db,user), permissions:effectiveAccountPermissions(db,user) } };
+}
+
 app.post('/api/users/login', async (req, res) => {
   const invalid = () => res.status(401).json({ error: I18n.t('Courriel ou mot de passe invalide') });
   try {
-    const email = String(req.body.email || '').trim().toLowerCase();
-    const password = String(req.body.password || '');
-    const checked = readDB().users.find(user => String(user.email || '').toLowerCase() === email);
-    if (!checked?.password || !(await bcrypt.compare(password, checked.password))) return invalid();
-    const db = readDB();
-    const user = db.users.find(item => item.id === checked.id && item.email === checked.email);
-    if (!user || user.password !== checked.password) return invalid();
+    const credentials = await passwordLogin(req.body);
+    if (!credentials) return invalid();
+    const { db, user } = credentials;
     if (user.accountDisabledAt) return res.status(403).json({ error:I18n.t('Ce compte est temporairement désactivé. Contactez ARTY pour obtenir de l’aide.') });
     if (ownsMailbox(user)) verifyMailbox(db, user);
     if (canPromoteAdmin(db, user)) user.role = 'admin';
@@ -973,6 +990,13 @@ app.get('/api/admin/access-grants', fullAdminOnly, (req,res) => {
   const db=readDB();
   res.json((db.adminAccessGrants || []).map(grant => publicStaffGrant(db,grant)).sort((a,b)=>String(a.name||a.email).localeCompare(String(b.name||b.email))));
 });
+app.get('/api/admin/access-grants/audit', fullAdminOnly, (req,res) => {
+  const events = readDB().crmAuditEvents || [];
+  const end = req.query.before ? events.findIndex(event=>event.id===req.query.before) : events.length;
+  if (end<0) return res.sendStatus(400);
+  const page = events.slice(Math.max(0,end-100),end).reverse();
+  res.set('Cache-Control','private, no-store').json({ events:page, nextBefore:end>100?page.at(-1).id:null });
+});
 app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   const db=readDB(), email=String(req.body.email||'').trim().toLowerCase(), name=String(req.body.name||'').replace(/\s+/g,' ').trim().slice(0,80);
   if (!validEmail(email)) return res.status(400).json({error:I18n.t('Courriel invalide')});
@@ -980,10 +1004,14 @@ app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   if ((db.adminAccessGrants||[]).some(grant=>String(grant.email||'').toLowerCase()===email)) return res.status(400).json({error:I18n.t('Un accès existe déjà pour ce courriel')});
   const permissions=normalizeStaffPermissions(req.body.permissions);
   if (!permissions.length) return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
-  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,active:true,verifiedUserId:null,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
+  const crmTeamId=crmAccess.normalizeTeamId(req.body.crmTeamId ?? '');
+  if(crmTeamId===null)return res.sendStatus(400);
+  const now=new Date().toISOString(), grant={id:'STAFF-'+crypto.randomBytes(6).toString('hex').toUpperCase(),email,name,permissions,crmTeamId,active:true,verifiedUserId:null,createdAt:now,updatedAt:now,createdBy:req.session.email||''};
   const rawToken=createStaffInviteToken(grant);
-  db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);writeDB(db);
-  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
+  db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);
+  crmAudit.record(db,req.session,'staff.invited',grant.id,crmAudit.grantState(grant));
+  writeDB(db);
+  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
   res.json({success:true,grant:publicStaffGrant(db,grant),emailStatus:emailResult.status});
 });
 app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
@@ -991,22 +1019,44 @@ app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
   const permissions=normalizeStaffPermissions(req.body.permissions);
   if(!permissions.length)return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
-  grant.name=String(req.body.name??grant.name??'').replace(/\s+/g,' ').trim().slice(0,80);grant.permissions=permissions;grant.active=req.body.active===undefined?grant.active:req.body.active!==false;grant.updatedAt=new Date().toISOString();
-  const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(grant.email||'').trim().toLowerCase());if(user&&user.role!=='admin')syncUserAccessRole(db,user);
+  const crmTeamId=crmAccess.normalizeTeamId(req.body.crmTeamId ?? grant.crmTeamId ?? '');
+  if(crmTeamId===null)return res.sendStatus(400);
+  const before=crmAudit.grantState(grant);
+  grant.name=String(req.body.name??grant.name??'').replace(/\s+/g,' ').trim().slice(0,80);grant.permissions=permissions;grant.crmTeamId=crmTeamId;
+  grant.active=req.body.active===undefined?grant.active:req.body.active!==false;grant.updatedAt=new Date().toISOString();
+  const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(grant.email||'').trim().toLowerCase());
+  if(!grant.active){delete grant.inviteTokenHash;delete grant.inviteExpiresAt;}
+  if(user && !isFullAdmin(db,user)) {
+    if(grant.verifiedUserId===undefined && grant.acceptedAt && user.role==='staff' && ownsMailbox(user)) grant.verifiedUserId=user.id;
+    syncUserAccessRole(db,user);
+    if(!grant.active) revokeAccountAccess(db,user);
+  }
+  crmAudit.record(db,req.session,'staff.updated',grant.id,{before,after:crmAudit.grantState(grant)});
   writeDB(db);res.json({success:true,grant:publicStaffGrant(db,grant)});
+  if(user && (!grant.active || !permissions.includes('leads'))) app.locals.offboardCrmWorkspace?.(String(user.id));
 });
 app.post('/api/admin/access-grants/:id/resend', fullAdminOnly, async (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
-  grant.active=true;grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);writeDB(db);
-  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);res.json({success:true,emailStatus:emailResult.status,grant:publicStaffGrant(db,grant)});
+  if(grant.active===false)return res.sendStatus(409);
+  grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);
+  crmAudit.record(db,req.session,'staff.invite_resent',grant.id);writeDB(db);
+  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
+  res.json({success:true,emailStatus:emailResult.status,grant:publicStaffGrant(db,grant)});
 });
 app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   const db=readDB(), index=(db.adminAccessGrants||[]).findIndex(item=>String(item.id)===String(req.params.id));
   if(index<0)return res.status(404).json({error:I18n.t('Accès introuvable')});
-  const [removed]=db.adminAccessGrants.splice(index,1);const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(removed.email||'').trim().toLowerCase());if(user&&user.role==='staff')user.role='user';
+  const [removed]=db.adminAccessGrants.splice(index,1);const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(removed.email||'').trim().toLowerCase());
+  if(user&&!isFullAdmin(db,user)){user.role='user';revokeAccountAccess(db,user);}
+  crmAudit.record(db,req.session,'staff.removed',removed.id,crmAudit.grantState(removed));
   writeDB(db);res.json({success:true});
+  if(user) app.locals.offboardCrmWorkspace?.(String(user.id));
 });
+
+function crmEmailAllowed(session) {
+  return session?.audience !== 'crm' || process.env.ARTY_CRM_TRANSACTIONAL_EMAIL === '1';
+}
 app.patch('/api/admin/crm/customers/:email/account', adminOnly, (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
   if(!sessionCanAccessCrmCustomer(db,req.session,email))return res.status(403).json({error:I18n.t('Ce client ne vous est pas assigné')});
@@ -1157,6 +1207,20 @@ function checkoutPolicies(db,items){
   if(items.some(item=>item.type==='event-ticket'))keys.push('publicEvents');
   if(items.some(item=>['custom-photo','custom-studio','custom-bag'].includes(item.type)))keys.push('studio');
   return legal.policySet(db,keys,legacyPublicPolicy('sales'));
+}
+
+function buildSalesQuoteContract(db, snapshot, pipeline) {
+  const items = snapshot.lines.map(line => ({
+    name:line.name, qty:line.quantity, unitPrice:line.unitCents/100, lineTotal:line.lineCents/100,
+    type:line.kitId == null ? 'crm-service' : 'kit',
+  }));
+  const pricing = {
+    items, subtotal:snapshot.subtotalCents/100, discountTotal:snapshot.discountCents/100,
+    shippingTotal:snapshot.shippingCents/100, total:snapshot.totalCents/100, needsShipping:snapshot.needsShipping,
+    taxLines:snapshot.taxLines.map(line=>({code:line.code,label:line.code,amount:line.amountCents/100})),
+  };
+  return agreements.makeOrderSnapshot({pricing, identity:{name:snapshot.recipient,email:snapshot.email,company:snapshot.company},
+    address:snapshot.address, business:contractMerchant(db), policies:checkoutPolicies(db,items), provider:pipeline==='product'?'Stripe':''});
 }
 
 function checkoutProposal(db, body, session) {
@@ -1898,6 +1962,7 @@ function buildTicketEmailHTML(booking, event) {
   });
 }
 function sendResendEmail(payload, idempotencyKey) {
+  if (process.env.ARTY_CRM_MAIL_DISABLED === '1') return Promise.resolve({ status:'disabled' });
   if (process.env.ARTY_EMAIL_MODE === 'log') return Promise.resolve({ status: 'sent', id: `log-${Date.now()}` });
   if (!transactionalEmailIsConfigured()) return Promise.resolve({ status: 'not_configured', retryable:false, deliveryUncertain:false, error: I18n.t('Configuration courriel incomplète') });
   const body = JSON.stringify(payload);
@@ -2547,6 +2612,7 @@ function createStripePaymentIntentForEventQuote(request) {
 }
 
 function eventMatchesIntent(request, intent) {
+  if (request.crmTestQuote && intent.livemode !== false) return false;
   return stripeState.validIntent(intent,{
     reference:request.paymentReference,amount:request.quoteAmount,ownerKey:'eventRequestId',ownerId:request.id,
     allowUnlinked:Boolean(request.quotePaymentSetup && intent.metadata?.quoteSetupKey === request.quotePaymentSetup.key)
@@ -2593,7 +2659,7 @@ function eventQuoteEmailBreakdown(request) {
   const subtotal=money(request.quoteSubtotal??request.quoteAmount??0),shipping=money(request.quoteShipping||0),taxLines=Array.isArray(request.quoteTaxLines)?request.quoteTaxLines:[];
   return `${emailAmountSummary(I18n.t('Sous-total'),`${I18n.currency(subtotal.toFixed(2))} CAD`)}${shipping?emailAmountSummary(I18n.t('Livraison / déplacement'),`${I18n.currency(shipping.toFixed(2))} CAD`):''}${taxLines.map(line=>emailAmountSummary(`${line.label} ${line.rate}%`,`${I18n.currency(money(line.amount).toFixed(2))} CAD`)).join('')}${emailAmountSummary(I18n.t('Total à payer'),`${I18n.currency(money(request.quoteAmount).toFixed(2))} CAD`)}`;
 }
-function sendEventQuotePaymentLinkEmail(request) {
+function sendEventQuotePaymentLinkEmail(request, resendKey = '') {
   return withLocale(request.locale, async () => {
 
   return sendTransactionalEmail({
@@ -2602,7 +2668,7 @@ function sendEventQuotePaymentLinkEmail(request) {
       legal.t(request.locale,'Devis révisé — ','Revised quote — ')+request.reference+' · '+request.quoteRevision:
       I18n.msg`Votre devis ARTY est prêt — ${request.reference}`,
     attachments:request.quoteSnapshot?await contractAttachments({reference:request.reference,language:request.locale,snapshot:request.quoteSnapshot}):[],
-    idempotencyKey:`event-quote-link-${request.id}-${hashToken(request.paymentLinkUrl || '').slice(0,16)}`,
+    idempotencyKey:`event-quote-link-${request.id}-${hashToken(request.paymentLinkUrl || '').slice(0,16)}${resendKey}`,
     replyTo:'events',
     html:emailShell({
       title:I18n.t('Votre devis personnalisé est prêt'),
@@ -2772,9 +2838,37 @@ app.get('/api/event-requests/mine',auth,async(req,res)=>{
     quoteRefundedTotal:money(item.quoteRefundedTotal||0),quoteRefundPendingTotal:money(item.quoteRefundPendingTotal||0),quoteNetPaid:money(item.quoteNetPaid??Math.max(0,Number(item.paymentAmountReceived||item.quoteAmount||0)-Number(item.quoteRefundedTotal||0))),
     quoteRefundStatus:item.quoteRefundStatus||'none',refunds:(item.quoteRefunds||[]).filter(refund=>['succeeded','pending','requires_action'].includes(String(refund.providerStatus||refund.status||''))).map(refund=>({id:refund.id,amount:money(refund.amount),reason:refund.reason||'',status:refund.providerStatus||refund.status||'',createdAt:refund.createdAt||'',completedAt:refund.completedAt||''})),
     status:item.quoteRefundStatus==='refunded'?'remboursée':item.quotePaymentStatus==='paid'?'payée':(item.status||'nouvelle'),paymentStatus:item.quotePaymentStatus||'not_created',
-    paidAt:item.quotePaidAt||'',createdAt:item.createdAt||'',updatedAt:item.updatedAt||item.createdAt||''
+    paidAt:item.quotePaidAt||'',createdAt:item.createdAt||'',updatedAt:item.updatedAt||item.createdAt||'',
+    quoteAvailable:Boolean(item.quoteSnapshot),quoteRevision:item.quoteRevision||null,quoteStage:item.quoteStage||'',
   }));
   res.json(rows);
+});
+
+function accountEventQuote(req) {
+  const db=readDB(), user=db.users.find(row=>row.id===req.session.userId);
+  if(!user || user.accountDisabledAt) return null;
+  return (db.eventRequests || []).find(row=>String(row.id)===req.params.id && row.userId===user.id && row.quoteSnapshot);
+}
+
+app.get('/api/event-requests/:id/account-quote',auth,(req,res)=>{
+  const request=accountEventQuote(req);
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  if(!request)return res.sendStatus(404);
+  const snapshot=request.quoteAgreement?.snapshot || request.quoteSnapshot;
+  res.json({ ...publicEventQuoteView(request), proposal:{fr:agreements.agreementBody(snapshot,'fr',request.reference),
+    en:agreements.agreementBody(snapshot,'en',request.reference)},
+    activeLink:eventQuoteTokenIsValid(request)?request.paymentLinkUrl:undefined });
+});
+
+app.get('/api/event-requests/:id/account-quote.pdf',auth,async(req,res)=>{
+  const request=accountEventQuote(req);
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  if(!request)return res.sendStatus(404);
+  const agreement=request.quoteAgreement || {reference:request.reference,snapshot:request.quoteSnapshot};
+  try {
+    const bytes=await agreements.agreementPdf({...agreement,paidAt:request.quotePaidAt},I18n.normalize(req.query.lang||req.locale));
+    return res.type('application/pdf').attachment('arty-event-proposal.pdf').send(bytes);
+  } catch { return res.sendStatus(500); }
 });
 
 function buildEventQuoteSnapshot(db,request) {
@@ -2916,6 +3010,7 @@ app.post('/api/event-quotes/:token/payment', async (req, res) => {
     const initial = readDB();
     const request = findEventRequestByPaymentToken(initial,req.params.token);
     if (!request || !eventQuoteTokenIsValid(request) || request.status === 'fermée') return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
+    if (request.crmTestQuote && stripeEnvironment() !== 'test') return res.sendStatus(503);
     if (request.quotePaidAt) return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
     if (request.quoteRevision && !request.quoteAgreement) return res.status(409).json({
       code:'agreement_required',error:I18n.t('Consultez et acceptez le devis en vigueur avant de payer.')
@@ -3840,15 +3935,38 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
 app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.eventRequests||[]).find(item=>item.id===parseInt(req.params.id));
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
-  const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
-  if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase())return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
+  if(!canManageEventQuote(db,req.session,request))return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   const pricing=eventQuotePricing(db,request,req.body||{});
   if(pricing.error)return res.status(400).json({error:pricing.error});
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
-  res.json({success:true,...pricing});
+  if(req.session.audience==='crm') {
+    const draft = applyEventQuotePricing({...request},pricing);
+    draft.quoteRevision=(Number(request.quoteRevision)||0)+1;
+    draft.quoteDescription=legal.text(req.body.quoteDescription,3000);
+    draft.quoteDetails=eventQuoteDetails(req.body.quoteDetails);
+    const snapshot=buildEventQuoteSnapshot(db,draft);
+    res.set('Cache-Control','private, no-store');
+    return res.json({success:true,...pricing,proposal:{fr:agreements.agreementBody(snapshot,'fr',request.reference),en:agreements.agreementBody(snapshot,'en',request.reference)}});
+  }
+  return res.json({success:true,...pricing});
 });
 const eventQuoteOperations = new Set();
+
+function canManageEventQuote(db, session, request) {
+  if (!session) return false;
+  if (session.audience === 'crm') return crmStandalone.eventAccess(db,session,request);
+  return crmAccess.has(session,'events') || sessionHasCrmManagerAccess(session) ||
+    crmAccess.emailKey(request.crm?.owner) === crmAccess.emailKey(session.email);
+}
+
+function eventQuoteDetails(input) {
+  return ['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn',
+    'paymentTerms','paymentTermsEn','cancellations','cancellationsEn','responsibilities','responsibilitiesEn'].reduce((result,key)=>{
+    result[key]=legal.text(input?.[key],/^(conditions|paymentTerms|cancellations|responsibilities)/.test(key)?2800:500);
+    return result;
+  },{});
+}
 
 function claimEventQuoteOperation(id) {
   const key = String(id);
@@ -3956,10 +4074,10 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   let db = readDB();
   let request = (db.eventRequests || []).find(item => item.id === parseInt(req.params.id));
   if (!request) return res.status(404).json({ error:I18n.t('Demande non trouvée') });
-  const hasEventsPermission=req.session?.role==='admin'||(req.session?.permissions||[]).includes('events');
-  if(!hasEventsPermission&&!sessionHasCrmManagerAccess(req.session)&&String(request.crm?.owner||'').trim().toLowerCase()!==String(req.session?.email||'').trim().toLowerCase()){
+  if(!canManageEventQuote(db,req.session,request)){
     return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   }
+  if(req.session.audience==='crm' && (process.env.ARTY_CRM_QUOTE_PAYMENTS!=='1' || stripeEnvironment()!=='test'))return res.sendStatus(503);
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });
   if(['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||'')))return res.status(409).json({error:I18n.t('Ce devis est déjà payé ou en cours de remboursement')});
   const pricing=eventQuotePricing(db,request,req.body||{});
@@ -3978,8 +4096,7 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     if (!latestRequest || latestRequest.quotePaidAt || eventQuotePaymentKey(latestRequest) !== eventQuotePaymentKey(request)) {
       return res.status(409).json({error:I18n.t('Le paiement du devis a changé. Actualisez la demande.')});
     }
-    if(latestSession.role!=='admin'&&!latestSession.permissions?.includes('events')&&
-      !sessionHasCrmManagerAccess(latestSession)&&String(latestRequest.crm?.owner||'').trim().toLowerCase()!==String(latestSession.email||'').trim().toLowerCase()){
+    if(!canManageEventQuote(db,latestSession,latestRequest)){
       return res.sendStatus(403);
     }
     request = latestRequest;
@@ -4011,14 +4128,11 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     request.quotePaymentStatus = 'ready';
     request.status = 'paiement prêt';
     request.updatedAt = new Date().toISOString();
-    request.quoteDetails = ['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn',
-      'paymentTerms','paymentTermsEn','cancellations','cancellationsEn','responsibilities','responsibilitiesEn'].reduce((result,key)=>{
-      result[key]=legal.text(req.body?.quoteDetails?.[key],/^(conditions|paymentTerms|cancellations|responsibilities)/.test(key)?2800:500);
-      return result;
-    },{});
+    request.quoteDetails = eventQuoteDetails(req.body?.quoteDetails);
+    request.crmTestQuote=latestSession.audience==='crm';
     request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
     writeDB(db);
-    const emailResult = await sendEventQuotePaymentLinkEmail(request);
+    const emailResult = crmEmailAllowed(latestSession)?await sendEventQuotePaymentLinkEmail(request):{status:'disabled'};
     const latest = readDB();
     const saved = (latest.eventRequests || []).find(item => item.id === request.id);
     if (saved && saved.paymentTokenHash === request.paymentTokenHash) {
@@ -4033,6 +4147,26 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   } finally {
     operation();
   }
+});
+app.post('/api/admin/event-requests/:id/resend-quote',adminOnly,async(req,res)=>{
+  const db=readDB(), request=paymentTarget(db,'event',req.params.id);
+  if(!request || !canManageEventQuote(db,req.session,request))return res.sendStatus(404);
+  if(!request.quoteSnapshot || !eventQuoteTokenIsValid(request) || !request.paymentLinkUrl || request.quotePaidAt || request.status==='fermée')return res.sendStatus(409);
+  if(!crmEmailAllowed(req.session))return res.json({emailStatus:'disabled',revision:request.quoteRevision});
+  const release=claimEventQuoteOperation(request.id);
+  if(!release)return res.sendStatus(409);
+  try {
+    const attempt=Math.floor(Date.now()/300000);
+    const result=await sendEventQuotePaymentLinkEmail(request,'-resend-'+attempt);
+    mutateDB(latest=>{
+      const row=paymentTarget(latest,'event',request.id);
+      if(!row || row.paymentTokenHash!==request.paymentTokenHash || row.quoteResendAttempt===attempt)return false;
+      if(result.status==='sent')row.quoteResendAttempt=attempt;
+      crmAudit.record(latest,req.session,'event.quote_resent',String(request.id),{revision:request.quoteRevision,result:result.status});
+    });
+    return res.json({emailStatus:result.status,revision:request.quoteRevision});
+  } catch { return res.sendStatus(502); }
+  finally { release(); }
 });
 app.post('/api/admin/event-requests/:id/refund',adminOnly,(req,res)=>refundPayment('event',req,res));
 app.delete('/api/admin/event-requests/:id', adminOnly, (req, res) => {
@@ -4987,9 +5121,9 @@ async function syncPendingEventRefunds(request) {
   return changed;
 }
 function orderMatchesIntent(order, intent) {
-  return stripeState.validIntent(intent, {
+  return isMatchingQuoteIntent(order,intent) && stripeState.validIntent(intent, {
     reference:order.paymentReference, amount:order.total, ownerKey:'orderId', ownerId:order.id,
-    mode:order.paymentEnvironment, allowUnlinked:Boolean(order.paymentSetup)
+    mode:order.paymentEnvironment, allowUnlinked:Boolean(order.paymentSetup || order.crmCheckoutExpires)
   });
 }
 
@@ -5088,6 +5222,8 @@ function recordStripeEvent(db, event) {
       if (request?.quotePaymentStatus === 'paid' && !request.paymentResolution?.required) work.eventId = request.id;
     }
     work.matched = Boolean(order || request);
+  } else if (event.type === 'checkout.session.expired') {
+    work.matched = crmQuotePayments.expire(db, object);
   } else if (['refund.created','refund.updated','refund.failed','charge.refund.updated'].includes(event.type)) {
     const outcome = applyStripeRefund(db,object);
     work.matched = Boolean(outcome);

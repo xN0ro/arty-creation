@@ -1,0 +1,275 @@
+'use strict';
+
+const path = require('node:path');
+const express = require('express');
+const access = require('./crm-access');
+const crm = require('./crm-core');
+const workflow = require('./crm-workflow');
+const audit = require('./crm-audit');
+const { ownsMailbox } = require('./account-ownership');
+
+const cookie = 'arty_crm_session';
+const directory = path.join(__dirname, 'crm-ui');
+const sales = /^\/api\/admin\/crm\/sales(?:\/|$)/i;
+const grants = /^\/api\/admin\/access-grants(?:\/|$)/i;
+const eventQuote = /^\/api\/admin\/event-requests\/[^/]+\/(?:quote-preview|payment-link|resend-quote)$/i;
+const cookieRoute = /^\/api\/crm(?:\/|$)/i;
+const permissions = ['crm_dashboard', 'leads', 'customers', 'events', 'orders', 'support'];
+
+function settings(req) {
+  if (process.env.ARTY_CRM_ENABLED !== '1') return null;
+  const host = req.get('host');
+  const configured = process.env.ARTY_CRM_ORIGIN;
+  try {
+    const origin = new URL(configured || `http://${host}`);
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
+    if (origin.host.toLowerCase() !== host?.toLowerCase() || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return null;
+    if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && loopback && process.env.NODE_ENV !== 'production')) return null;
+    if (!configured && !loopback) return null;
+    return { origin: origin.origin, secure: origin.protocol === 'https:', dedicated: !loopback };
+  } catch { return null; }
+}
+
+function sameOrigin(req, config) {
+  return req.get('origin') === config.origin;
+}
+
+function sessionToken(req) {
+  const config = settings(req);
+  if (!config || ![cookieRoute, sales, grants, eventQuote].some(pattern => pattern.test(req.path))) return '';
+  if (!['GET', 'HEAD'].includes(req.method) && !sameOrigin(req, config)) return '';
+  return new RegExp(`(?:^|;\\s*)${cookie}=([a-f0-9]{64})(?:;|$)`).exec(req.get('cookie') || '')?.[1] || '';
+}
+
+function allowed(actor) {
+  return actor?.role === 'admin' || permissions.some(permission => access.has(actor, permission));
+}
+
+function eventAccess(db, actor, row) {
+  return access.has(actor, 'events') || (access.has(actor, 'leads') && access.forActor(db, actor).owns(row.crm || {}));
+}
+
+function customerDb(db, actor, key, scope) {
+  const assignment = (db.crmCustomerAssignments || {})[key];
+  const user = (db.users || []).find(item => access.emailKey(item.email) === key);
+  if (!scope.all && (!assignment || !scope.owns(assignment))) return null;
+  const history = scope.all || access.has(actor, 'crm_purchase_history');
+  const linked = scope.all || Boolean(user && String(assignment?.accountUserId) === String(user.id));
+  const ownsEmail = item => access.emailKey(item.email) === key;
+  return {
+    users: linked && user ? [user] : [],
+    crmCustomers: { [key]: db.crmCustomers?.[key] },
+    crmCustomerAssignments: assignment ? { [key]: assignment } : {},
+    crmLeads: (db.crmLeads || []).filter(item => ownsEmail(item) && scope.owns(item.crm || {})),
+    eventRequests: (db.eventRequests || []).filter(item => ownsEmail(item) && eventAccess(db, actor, item)),
+    orders: history && linked ? (db.orders || []).filter(item => (user && String(item.userId) === String(user.id)) ||
+      access.emailKey(item.customer?.email || item.guestEmail) === key) : [],
+    bookings: history && linked ? (db.bookings || []).filter(item => access.emailKey(item.email || item.customer?.email) === key) : [],
+  };
+}
+
+function overview(db, actor, scope) {
+  const today = workflow.clock().slice(0, 10);
+  const leads = access.has(actor, 'leads') ? crm.buildLeads(db).filter(row => scope.owns(row)) : [];
+  const tasks = leads.flatMap(row => (row.tasks || []).filter(task => task.status === 'open' && task.dueAt)
+    .map(task => ({ id: row.id, kind: row.kind, name: row.name || row.title, date: task.dueAt, title: task.note || task.type })));
+  const events = (db.eventRequests || []).filter(row => eventAccess(db, actor, row)).map(row => ({
+    id: row.id, kind: 'event', name: row.name, title: row.eventType, date: row.preferredDate,
+    status: row.status, quoteStatus: row.quoteStage || '', reference: row.reference,
+  }));
+  return {
+    date:today,
+    today: tasks.filter(row => row.date.slice(0, 10) === today),
+    overdue: tasks.filter(row => row.date.slice(0, 10) < today),
+    upcoming: tasks.filter(row => row.date.slice(0, 10) > today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 30),
+    leads: leads.filter(row => row.status === 'new').slice(0, 12).map(row => ({
+      id: row.id, kind: row.kind, title: row.title, name: row.name, date: row.createdAt,
+    })),
+    events: events.filter(row => row.date && row.date >= today).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 12),
+    quotes: events.filter(row => ['sent', 'viewed', 'accepted', 'payment_pending', 'modification_requested'].includes(row.quoteStatus)).slice(0, 12),
+  };
+}
+
+function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin }) {
+  function shell(req, res, next) {
+    if (!settings(req)) return next();
+    res.set({
+      'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    }).sendFile(path.join(directory, 'index.html'));
+  }
+  app.get('/', (req, res, next) => settings(req)?.dedicated ? shell(req, res, next) : next());
+  app.get('/crm', shell);
+  const assets = express.static(directory, { index: false, redirect: false });
+  app.use('/crm-assets', (req, res, next) => settings(req) && req.path !== '/index.html' ? assets(req, res, next) : res.sendStatus(404));
+
+  function context(req, res, next) {
+    const config = settings(req);
+    if (!config) return res.sendStatus(404);
+    res.set('Cache-Control', 'private, no-store');
+    if (!['GET', 'HEAD'].includes(req.method) && !sameOrigin(req, config)) return res.sendStatus(403);
+    req.crmConfig = config;
+    return next();
+  }
+  function member(req, res, next) {
+    const actor = getSession(req);
+    if (!actor || actor.audience !== 'crm') return res.sendStatus(401);
+    if (!allowed(actor)) return res.sendStatus(403);
+    req.crmActor = actor;
+    return next();
+  }
+  const publicActor = actor => ({ name: actor.name, email: actor.email, role: actor.role, permissions: actor.permissions });
+  const cookieOptions = config => ({ httpOnly: true, secure: config.secure, sameSite: 'strict', path: '/api' });
+
+  app.post('/api/crm/login', context, async (req, res, next) => {
+    try {
+      const credentials = await passwordLogin(req.body);
+      if (!credentials) return res.sendStatus(401);
+      const { db, user, actor } = credentials;
+      if (user.accountDisabledAt || !allowed(actor)) return res.sendStatus(403);
+      const previous = sessionToken(req);
+      if (previous) db.sessions = db.sessions.filter(row => row.tokenHash !== hash(previous));
+      const token = issue(db, user, 'crm');
+      writeDb(db);
+      return res.cookie(cookie, token, { ...cookieOptions(req.crmConfig), maxAge: 8 * 60 * 60 * 1000 }).json(publicActor(actor));
+    } catch (error) { return next(error); }
+  });
+  app.get('/api/crm/session', context, member, (req, res) => res.json(publicActor(req.crmActor)));
+  app.post('/api/crm/logout', context, (req, res) => {
+    const token = sessionToken(req);
+    if (token) {
+      const db = readDb();
+      const digest = hash(token);
+      db.sessions = db.sessions.filter(row => row.audience !== 'crm' || row.tokenHash !== digest);
+      writeDb(db);
+    }
+    res.clearCookie(cookie, cookieOptions(req.crmConfig)).sendStatus(204);
+  });
+
+  app.get('/api/crm/overview', context, member, (req, res) => {
+    const db = readDb();
+    res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
+  });
+
+  app.get('/api/crm/customer-owners', context, member, (req, res) => {
+    const scope=access.forActor(readDb(),req.crmActor);
+    if(!scope.all)return res.sendStatus(403);
+    return res.json(scope.people.map(({id,name,email})=>({id,name,email})));
+  });
+
+  app.put('/api/crm/customers/:email/assignment', context, member, (req, res) => {
+    const db=readDb(), actor=req.crmActor;
+    const scope=access.forActor(db,actor);
+    if(!scope.all)return res.sendStatus(403);
+    const key=access.emailKey(req.params.email);
+    const user=db.users.find(row=>access.emailKey(row.email)===key && ownsMailbox(row) && !row.accountDisabledAt);
+    if(!user && !crm.customerDetail(db,key))return res.sendStatus(404);
+    const assignee=scope.assignee(req.body?.owner);
+    if(assignee===undefined)return res.sendStatus(400);
+    db.crmCustomerAssignments ||= {};
+    const previous=db.crmCustomerAssignments[key];
+    const assignment=assignee ? {owner:assignee.email,ownerUserId:assignee.id,accountUserId:user?.id ?? null,updatedAt:new Date().toISOString()} : null;
+    if(assignment)db.crmCustomerAssignments[key]=assignment;
+    else delete db.crmCustomerAssignments[key];
+    audit.assignmentChange(db,actor,user ? 'customer:'+user.id : 'customer-without-account',previous,assignment);
+    writeDb(db);
+    return res.json({assignment});
+  });
+
+  app.get('/api/crm/exports/leads.csv', context, member, (req, res) => {
+    const actor=req.crmActor;
+    if(!access.has(actor,'leads') || !access.has(actor,'crm_exports'))return res.sendStatus(403);
+    const db=readDb(), scope=access.forActor(db,actor);
+    const rows=crm.buildLeads(db).filter(row=>scope.owns(row));
+    const csvCell=value=>{
+      const raw=String(value??'');
+      const safe=/^(?:[\t\r\n]|\s*[=+@-])/.test(raw)?"'"+raw:raw;
+      return '"'+safe.replace(/"/g,'""')+'"';
+    };
+    const header=['ID','Type','Name','Email','Status','Owner','Created'];
+    audit.record(db,actor,'leads.exported','crm',{count:rows.length});
+    writeDb(db);
+    return res.attachment('arty-leads.csv').type('text/csv').send([header,...rows.map(row=>[
+      row.id,row.kind,row.name,row.email,row.status,row.owner,row.createdAt,
+    ])].map(row=>row.map(csvCell).join(',')).join('\r\n'));
+  });
+
+  app.get('/api/crm/website/:kind', context, member, (req, res) => {
+    const db = readDb();
+    const actor = req.crmActor;
+    const scope = access.forActor(db, actor);
+    const kind = req.params.kind;
+    let rows;
+    if (kind === 'events' && (access.has(actor, 'events') || access.has(actor, 'leads'))) {
+      rows = (db.eventRequests || []).filter(row => eventAccess(db, actor, row)).map(row => ({
+        id: row.id, name: row.name, title: row.eventType, date: row.preferredDate, status: row.status,
+      }));
+    } else if (kind === 'customers' && access.has(actor, 'customers')) {
+      rows = scope.all ? crm.buildCustomerIndex(db) : Object.entries(access.customerAssignments(db, scope)).map(([email]) => {
+        const customer = crm.customerDetail(customerDb(db, actor, email, scope), email);
+        return { email, name: customer?.summary?.name || customer?.account?.name || email };
+      });
+      rows = rows.map(row => ({ id: row.email, name: row.name, title: row.email }));
+    } else if (kind === 'orders' && access.has(actor, 'orders')) {
+      rows = (db.orders || []).map(row => ({ id: row.id, title: row.id, name: row.customer?.name, date: row.createdAt, status: row.paymentStatus }));
+    } else if (kind === 'support' && access.has(actor, 'support')) {
+      rows = (db.supportRequests || []).map(row => ({ id: row.id, title: row.subject || row.topic, name: row.customer?.name || row.name,
+        date: row.createdAt, status: row.status }));
+    } else return res.sendStatus(403);
+    const query = String(req.query.q || '').trim().toLowerCase().slice(0, 120);
+    res.json(rows.filter(row => !query || [row.id, row.name, row.title].some(item => String(item || '').toLowerCase().includes(query)))
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 100));
+  });
+
+  app.get('/api/crm/website/:kind/:id', context, member, (req, res) => {
+    const db = readDb();
+    const actor = req.crmActor;
+    const scope = access.forActor(db, actor);
+    const { kind, id } = req.params;
+    const byId = key => (db[key] || []).find(item => String(item.id) === id);
+    if (kind === 'events') {
+      const row = byId('eventRequests');
+      if (!row || !eventAccess(db, actor, row)) return res.sendStatus(404);
+      const { name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription, quoteSubtotal,
+        quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus,
+        paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote } = row;
+      const finances = access.has(actor, 'events') || access.has(actor, 'leads');
+      return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
+        ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
+    }
+    if (kind === 'customers' && access.has(actor, 'customers')) {
+      const key = access.emailKey(id);
+      const filtered = customerDb(db, actor, key, scope);
+      const customer = filtered && crm.customerDetail(filtered, key);
+      if (!customer) return res.sendStatus(404);
+      const { account, orders, bookings, eventRequests, notes, tags } = customer;
+      return res.json({ name: account?.name || customer.summary.name, accountId:account?.id, email: key, phone: customer.summary.phone, notes, tags:tags||customer.summary.tags,
+        owner:db.crmCustomerAssignments?.[key]?.owner, timeline:customer.timeline.slice(0,100).map(({at,type,detail,status,label})=>({at,type,detail,status,label})),
+        orders: (orders || []).map(({ id, status, total, paymentStatus, refundedTotal, createdAt }) => ({ id, status, total, paymentStatus, refundedTotal, createdAt })),
+        bookings: (bookings || []).map(({ id, status, eventName, date }) => ({ id, status, eventName, date })),
+        events: (eventRequests || []).map(({ id, status, eventType, preferredDate }) => ({ id, status, eventType, preferredDate })),
+      });
+    }
+    if (kind === 'orders' && access.has(actor, 'orders')) {
+      const row = byId('orders');
+      if (row) {
+        const { customer, status, paymentStatus, total, refundedTotal, createdAt } = row;
+        return res.json({ id, name: customer?.name, status, paymentStatus, total, refundedTotal, createdAt });
+      }
+    }
+    if (kind === 'support' && access.has(actor, 'support')) {
+      const row = byId('supportRequests');
+      if (row) {
+        const { customer, name, subject, topic, status, message, adminReply, createdAt } = row;
+        return res.json({ id, name: customer?.name || name, title: subject || topic, status, message, adminReply, createdAt });
+      }
+    }
+    if (kind === 'leads' && access.has(actor, 'leads')) {
+      const row = crm.buildLeads(db).find(item => item.key === id && scope.owns(item));
+      if (row) return res.json({ id: row.id, kind: row.kind, name: row.name, title: row.title, status: row.status, tasks: row.tasks, activities: row.activities });
+    }
+    return res.sendStatus(404);
+  });
+}
+
+module.exports = { install, sessionToken, eventAccess };

@@ -1,0 +1,32 @@
+:root { color-scheme: light; --ink:#24403b; --rust:#ae3b22; --pale:#edf2ee; --border:#d9e0d9; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:#f7f4ed; font-family:system-ui,sans-serif; }
+.quote-brand { padding:18px max(20px, calc((100vw - 880px) / 2)); font-weight:850; background:#fff; border-top:5px solid var(--rust); }
+.quote-shell { max-width:860px; margin:clamp(12px,4vw,52px) auto; padding:clamp(16px,5vw,48px); background:#fff; border:1px solid var(--border); border-radius:24px; overflow-wrap:anywhere; }
+.quote-shell h1 { font-size:clamp(1.75rem,5vw,3rem); line-height:1.08; margin:8px 0 14px; letter-spacing:-.035em; }
+.quote-shell h2 { font-size:1rem; }
+.quote-state { display:inline-block; background:var(--pale); padding:5px 9px; border-radius:8px; font-size:.83rem; font-weight:750; }
+.quote-context { color:#53635e; }
+.quote-description { white-space:pre-wrap; }
+.quote-items { display:grid; gap:0; margin-block:24px; padding:0; list-style:none; border-top:1px solid var(--border); }
+.quote-items li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 14px; padding:12px 0; border-bottom:1px solid var(--border); }
+.quote-items small { display:block; color:#53635e; }
+.quote-money { max-width:330px; margin-inline-start:auto; }
+.quote-money div { display:flex; justify-content:space-between; gap:14px; padding:6px 0; }
+.quote-money dd { margin:0; text-align:right; }
+.quote-money .quote-total { margin-top:6px; padding:12px; border-radius:10px; background:#f8ece6; font-weight:800; }
+.quote-actions { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin-top:14px; }
+.quote-actions label { display:grid; gap:4px; font-size:.85rem; }
+.quote-actions input { border:1px solid #a5b3aa; border-radius:8px; font:inherit; padding:.7rem; color:inherit; }
+.quote-actions button { border:1px solid #a5b3aa; border-radius:9px; padding:.65rem .9rem; background:#fff; color:inherit; font:inherit; font-weight:750; cursor:pointer; }
+.quote-actions button.primary { border-color:var(--rust); background:var(--rust); color:#fff; }
+.quote-actions button:disabled { opacity:.65; cursor:wait; }
+.quote-shell [role="alert"] { color:#a22819; font-weight:650; }
+:focus-visible { outline:2px solid #16665b; outline-offset:3px; }
+@media (max-width:900px) { .quote-shell { margin-inline:12px; } }
+@media (max-width:390px) { .quote-items li { grid-template-columns:1fr; } .quote-actions label,.quote-actions input { width:100%; } }
+.quote-terms{margin:1rem 0;padding:1rem;border:1px solid #ddd7e5;border-radius:.5rem}
+.quote-terms summary{cursor:pointer;font-weight:650}
+.quote-terms table{width:100%;text-align:left}
+.quote-actions input[type=checkbox]{min-width:auto;width:auto;margin:.25rem;display:inline-block}
+#quote-root textarea{display:block;width:100%;min-height:4rem;margin:.5rem 0}
