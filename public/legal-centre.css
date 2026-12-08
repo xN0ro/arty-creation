@@ -173,3 +173,36 @@
 @media(max-width:820px){.quote-layout{grid-template-columns:minmax(0,1fr)}.quote-sidebar{position:static;grid-row:1}.quote-progress li{flex-direction:column;align-items:flex-start;gap:5px}.quote-total-card{padding:17px}.quote-experience .agreement-record dl{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}}
 @media(max-width:430px){.quote-header-right{gap:4px}.quote-header-right>span{font-size:.68rem}.quote-status{font-size:.7rem;padding:5px 8px}.quote-hero h1{font-size:1.65rem}.quote-progress li{font-size:.66rem}.quote-progress li>span{width:24px;height:24px}.quote-facts{grid-template-columns:1fr 1fr}.quote-facts>div{padding:11px 13px}.quote-experience .agreement-tools .btn{font-size:.75rem}.quote-experience .agreement-record table{font-size:.73rem}}
 @media print{.quote-experience{box-shadow:none!important;border:0!important}.quote-hero,.quote-facts,.quote-sidebar,.quote-section-head,.quote-acceptance,.quote-experience [data-feedback]{display:none!important}.quote-layout{display:block;padding:0}.quote-experience .agreement-record{border:0;padding:0}.quote-experience .agreement-record section{break-inside:auto}}
+
+/* Quote terms are available on demand; payment acknowledgement is its own view. */
+.quote-contract-terms{margin:14px 0 0;border:1px solid #d8e5e1;border-radius:10px;background:#f5faf8}
+.quote-contract-terms>summary{padding:12px 14px;cursor:pointer;font-weight:650;color:#165863;font-size:.88rem;text-decoration:underline;text-underline-offset:3px;scroll-margin-top:115px}
+.quote-contract-terms-body{padding:0 14px 16px}
+.quote-contract-terms-body>section:first-child{margin-top:0}
+.quote-terms-link{border:0;background:none;padding:4px 0;color:#165863;font:inherit;font-size:.86rem;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.quote-terms-link:focus-visible,.quote-contract-terms>summary:focus-visible{outline:2px solid #177e8b;outline-offset:3px}
+.quote-result{max-width:630px;margin:10px auto 40px;padding:clamp(22px,5vw,48px);background:#fff;border:1px solid #dfe8e3;border-radius:24px;box-shadow:0 18px 60px rgba(35,57,57,.09);text-align:center;color:#243b3b;overflow-wrap:anywhere}
+.quote-result-brand{display:inline-flex;margin:0 0 22px}
+.quote-result-brand img{width:104px;height:48px;object-fit:contain}
+.quote-result-icon{width:82px;height:82px;display:grid;place-items:center;margin:0 auto 18px;background:#e9f6ef;color:#247d51;border-radius:50%;border:1px solid #cbe8d5}
+.quote-result.is-adjusted .quote-result-icon{background:#f3f6f5;color:#426466;border-color:#dce8e5}
+.quote-result-status{color:#247d51;text-transform:uppercase;letter-spacing:.08em;font-weight:750;font-size:.75rem}
+.quote-result.is-adjusted .quote-result-status{color:#426466}
+.quote-result h1{font-size:clamp(1.8rem,4.5vw,2.65rem);line-height:1.13;margin:12px 0;color:#173f46}
+.quote-result h1:focus{outline:none}
+.quote-result-message{font-size:.98rem;color:#516867;line-height:1.65;max-width:450px;margin:0 auto 24px}
+.quote-result-summary{text-align:left;background:#f7faf9;border:1px solid #dce8e4;border-radius:14px;padding:18px 20px;margin:0 0 24px}
+.quote-result-ref,.quote-result-event-status{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:.8rem;color:#506d6b}
+.quote-result-ref strong,.quote-result-event-status strong{color:#174f56}
+.quote-result-summary h2{font-size:1.22rem;margin:9px 0 0;color:#173f46}
+.quote-result-date{font-size:.83rem;color:#516867;margin:5px 0 10px}
+.quote-result-summary .event-quote-price-breakdown{background:white;margin:14px 0 0}
+.quote-result-summary .event-quote-price-breakdown>div{gap:10px;flex-wrap:wrap}
+.quote-result-summary .event-quote-price-breakdown .total strong{color:#176b60}
+.quote-result-event-status{margin-top:14px;border-top:1px solid #dce8e4;padding-top:12px}
+.quote-result-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 16px}
+.quote-result-actions a{justify-content:center;white-space:normal}
+.quote-result-pdf,.quote-result-help a{color:#165863;text-decoration:underline;text-underline-offset:3px;font-size:.85rem}
+.quote-result-help{margin:20px 0 0;font-size:.8rem;color:#516867}
+@media(max-width:480px){.quote-result{border-radius:16px;padding:23px 17px}.quote-result-actions{grid-template-columns:1fr}.quote-result-icon{width:68px;height:68px}.quote-result-summary{padding:14px}.quote-result-brand{margin-bottom:14px}}
+@media print{.quote-contract-terms{border:0;background:white}.quote-contract-terms>summary{display:none}.quote-contract-terms-body{padding:0}.quote-result-actions,.quote-result-help,.quote-result-pdf{display:none!important}}
