@@ -33,6 +33,7 @@ if (require.main === module) {
   const port = process.env.PORT || 3000;
   const listener = server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
   server.app.locals.startCrmWorkspaceJobs?.(listener);
+  server.app.locals.startCrmAutomationJobs?.(listener);
   server.startPostEventReviews();
   server.startCheckoutReconciliation();
 }

@@ -71,7 +71,7 @@ const nav = [
     ['partnerships','company','Partnerships','Partenariats','leads'], ['support','support','Customer service','Service à la clientèle','support'],
   ]],
   [['Management','Gestion'], [
-    ['reports','opportunity','Reports','Rapports','crm_dashboard'], ['team','lead','Team management','Gestion d’équipe','owner'],
+    ['reports','opportunity','Reports','Rapports','crm_dashboard'], ['automation','tasks','Task automation','Automatisation des tâches','leads'], ['team','lead','Team management','Gestion d’équipe','owner'],
     ['notifications','bell','Notifications','Notifications'], ['settings','settings','Settings','Paramètres'],
     ['workspace','settings','Integrations','Intégrations','leads'],
   ]],
@@ -114,7 +114,7 @@ function button(parent, label, action, options = {}) {
 function field(parent, label, options = {}) {
   const wrapper = element('label',parent,{class:'field' + (options.wide ? ' wide' : '')});
   element('span',wrapper,{text:label});
-  const input = element(options.tag || 'input',wrapper,options.attrs || {});
+  const input = element(options.tag || 'input',wrapper,{'aria-label':label,...options.attrs});
   if (options.value != null) input.value = options.value;
   return input;
 }
@@ -293,7 +293,15 @@ async function navigate(key, focus = false, detail = null) {
     else if (['pipelines','quotes','agreements','partnerships'].includes(key)) {
       if (key==='quotes') await quoteIndex(content);
       else await window.ARTYPipeline.mount(content,key==='partnerships' || key==='agreements' ? 'partnership' : undefined);
-    } else if (['inbox','calendar','workspace'].includes(key)) await window.ARTYWorkspace.mount(content);
+    } else if (key==='inbox') await window.ARTYOperations.inbox(content);
+    else if (key==='calendar') await window.ARTYOperations.calendar(content);
+    else if (key==='workspace') await window.ARTYWorkspace.mount(content);
+    else if (key==='automation') await window.ARTYManagement.automation(content);
+    else if (key==='reports'&&allowed('leads')) await window.ARTYManagement.reports(content);
+    else if (key==='tasks') {
+      await window.ARTYOperations.tasks(content);
+      await dashboard(content,key);
+    }
     else if (commerceSections.includes(key)) await websiteList(content,key);
     else if (key==='team') team(content);
     else if (key==='settings') {
@@ -301,6 +309,7 @@ async function navigate(key, focus = false, detail = null) {
       const tools = element('div',panel,{class:'detail-body actions'});
       settingsButtons(tools);
       button(tools,T('Sign out','Déconnexion'),signOut,{icon:'exit'});
+      if(currentUser.role==='admin')await window.ARTYManagement.readiness(content);
     } else await dashboard(content,key);
   } catch(error) {
     if (request!==pageVersion) return;
@@ -388,6 +397,8 @@ async function dashboard(content,key) {
   if (['day','tasks'].includes(key)) {
     links(right,T('Upcoming follow-ups','Prochains suivis'),'calendar',tasks(data.upcoming,row=>row.date>now),openTask,{map:task});
   }
+  if (key==='day'&&allowed('leads')) void window.ARTYOperations.tasks(left,{todayOnly:true,compact:true});
+  if (key==='notifications'&&allowed('leads')) void window.ARTYOperations.tasks(right,{todayOnly:true,compact:true});
   if (['overview','day'].includes(key) && activity?.agenda?.length) {
     links(right,T('Upcoming meetings','Prochaines réunions'),'calendar',activity.agenda,
       row=>window.ARTYWorkspace.open(row.opportunityId),{map:row=>({...row,subtitle:row.name})});
@@ -452,8 +463,11 @@ async function showDetail(content,{kind,id}) {
   if (kind==='customers') {
     if (record.accountId && allowed('leads')) {
       const associated=await api(salesPath+'/website/'+encodeURIComponent(record.accountId)+'/contacts').catch(()=>[]);
-      if (associated.length) links(stack,T('Linked sales contacts','Contacts commerciaux associés'),'contact',associated,
-        row=>window.ARTYSales.open('contact',row.id));
+      if (associated.length) {
+        links(stack,T('Linked sales contacts','Contacts commerciaux associés'),'contact',associated,
+          row=>window.ARTYSales.open('contact',row.id));
+        if(associated.length===1)void window.ARTYOperations.record(stack,{...associated[0],kind:'contact'});
+      }
     }
     if (currentUser.role==='admin') {
       const options=await api('/api/crm/customer-owners');
@@ -487,6 +501,7 @@ async function showDetail(content,{kind,id}) {
       for (const row of record.tasks) describe(body,[[date(row.dueAt),row.note || row.type]]);
     }
   }
+  window.ARTYOperations.webRecord(stack,kind,record);
 }
 
 function eventEditor(parent,record) {
@@ -597,6 +612,11 @@ function openDialog(title) {
 }
 function createDialog() {
   const body=openDialog(T('Create a record','Créer un dossier'));
+  button(body,T('Task','Tâche'),async()=>{
+    dialog.close();
+    await navigate('tasks',true);
+    window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
+  },{icon:'tasks'});
   for (const [key,kind] of Object.entries(salesKinds)) {
     if(key==='sales') continue;
     const item=navItems.get(key);

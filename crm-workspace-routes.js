@@ -83,6 +83,27 @@ function install(app,{pool,readDb,resolveSession,route}) {
       doNotContact:Boolean(context.contact.details.doNotContact||context.contact.details.consent==='opted_out')},
       drafts:items,attachments:attachments.rows,...tracks});
   });
+  add('get','/inbox',async(req,res,person)=>{
+    const status=await accounts.status(person.id);
+    if(status.status!=='connected'||!status.syncAllowed||!status.features.includes('sync'))return res.json({enabled:false,threads:[]});
+    const page=f.number(Number(req.query.page||1),10000);
+    if(page===0)f.invalid();
+    const people=[person.id,...person.scope.people.map(user=>user.id)];
+    const {rows}=await pool.query(`SELECT t.provider_id AS id,t.subject,t.unread,t.updated_at AS "updatedAt",
+      o.id AS "opportunityId",o.name AS "opportunityName",c.name AS "contactName"
+      FROM arty_crm.workspace_thread t JOIN arty_crm.workspace_watch w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id
+      JOIN arty_crm.sales_record o ON o.id=w.opportunity_id JOIN arty_crm.sales_record c ON c.id=w.contact_id
+      WHERE t.user_id=$1 AND w.active AND o.archived_at IS NULL AND c.archived_at IS NULL
+        AND o.contact_id=c.id AND c.details->>'email'=w.contact_email
+        AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))
+        AND (NOT $4 OR t.unread) ORDER BY t.updated_at DESC,t.provider_id LIMIT 41 OFFSET $5`,
+    [person.id,person.scope.all,people,req.query.unread==='1',(page-1)*40]);
+    const latest=accounts.checkMember(person.id,req.session.tokenHash);
+    const fresh=await accounts.status(person.id);
+    if(latest.scope.all!==person.scope.all || latest.scope.people.map(user=>user.id).sort().join()!==person.scope.people.map(user=>user.id).sort().join()||
+      fresh.status!=='connected'||!fresh.syncAllowed||!fresh.features.includes('sync'))f.missing();
+    return res.json({enabled:true,threads:rows.slice(0,40),more:rows.length>40});
+  });
   add('get','/drafts/:id',async(req,res,person)=>res.json(await drafts.read(person,id(req))));
   add('put','/drafts/:id',async(req,res,person)=>res.json(await drafts.edit(person,id(req),body(req))));
   add('post','/drafts/:id/send',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req))));

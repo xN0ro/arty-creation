@@ -7,7 +7,8 @@
     "start": "node server.js",
     "test": "node --test test/*.test.js",
     "crm:db": "node scripts/crm-db.cjs",
-    "test:crm-postgres": "node --test --test-concurrency=1 test/crm-postgres.cjs test/crm-sales-postgres.cjs test/crm-quotes-postgres.cjs test/crm-workspace-postgres.cjs",
+    "crm:review": "node scripts/crm-review.cjs",
+    "test:crm-postgres": "node --test --test-concurrency=1 test/crm-postgres.cjs test/crm-sales-postgres.cjs test/crm-quotes-postgres.cjs test/crm-workspace-postgres.cjs test/crm-operations-postgres.cjs",
     "test:crm-ui": "node --test test/crm-sales-dom.cjs test/crm-pipelines-dom.cjs test/crm-google-workspace-dom.cjs"
   },
   "dependencies": {

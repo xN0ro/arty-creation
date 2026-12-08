@@ -28,7 +28,7 @@ function meetings(pool,connections) {
   function output(row,person) {
     return {id:row.id,opportunityId:row.opportunity_id,title:row.title,details:row.details,kind:row.kind,startsAt:row.starts_at,
       endsAt:row.ends_at,reminderMinutes:row.reminder_minutes,status:row.status,syncState:row.sync_state,revision:row.revision,canEdit:row.user_id===person.id,
-      owner:row.user_id===person.id?person.name:person.scope.people.find(p=>p.id===row.user_id)?.name||'',
+      localOnly:row.sync_enabled===false, owner:row.user_id===person.id?person.name:person.scope.people.find(p=>p.id===row.user_id)?.name||'',
       calendarUrl:row.user_id===person.id?safeLink(row.provider_link):''};
   }
   async function scope(client,person,id) {
@@ -42,7 +42,7 @@ function meetings(pool,connections) {
     return rows.filter(row=>person.scope.canAssign||row.user_id===person.id).map(row=>output(row,person));
   }
   async function save(person,id,body) {
-    await connections.linked(person.id,'calendar');
+    if(body.sync!==undefined&&typeof body.sync!=='boolean')f.invalid();
     const opportunityId=f.uuid(body.opportunityId), title=f.text(body.title,180),details=f.text(body.details||'',3000);
     const kind=f.text(body.kind,20), starts=date(body.startsAt),ends=date(body.endsAt);
     const reminder=f.number(body.reminderMinutes,10080);
@@ -53,27 +53,30 @@ function meetings(pool,connections) {
       const {rows:[existing]}=await client.query(`SELECT * FROM ${table} WHERE id=$1 FOR UPDATE`,[id]);
       if(existing&&(existing.user_id!==person.id||existing.opportunity_id!==opportunityId))f.missing();
       if(existing ? existing.status!=='active'||body.revision!==existing.revision : body.revision!==0)f.conflict('This activity changed. Reload it and try again.', 'Cette activité a changé. Rechargez-la et réessayez.');
-      const {rows:[saved]}=await client.query(`INSERT INTO ${table} (id,user_id,opportunity_id,title,details,kind,starts_at,ends_at,reminder_minutes,provider_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO UPDATE SET title=excluded.title,details=excluded.details,
+      const sync=existing?.sync_enabled ?? body.sync ?? true;
+      if(sync)await connections.linked(person.id,'calendar',client);
+      const {rows:[saved]}=await client.query(`INSERT INTO ${table} (id,user_id,opportunity_id,title,details,kind,starts_at,ends_at,reminder_minutes,provider_id,sync_enabled,sync_state)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO UPDATE SET title=excluded.title,details=excluded.details,
         kind=excluded.kind,starts_at=excluded.starts_at,ends_at=excluded.ends_at,reminder_minutes=excluded.reminder_minutes,
-        revision=${table}.revision+1,updated_at=now(),next_sync_at=now(),sync_state='pending' WHERE ${table}.user_id=excluded.user_id RETURNING *`,
-      [id,person.id,opportunityId,title,details,kind,starts,ends,reminder,g.hash('arty-workspace:'+person.id+':'+id).slice(0,40)]);
+        revision=${table}.revision+1,updated_at=now(),next_sync_at=now(),sync_state=excluded.sync_state WHERE ${table}.user_id=excluded.user_id RETURNING *`,
+      [id,person.id,opportunityId,title,details,kind,starts,ends,reminder,g.hash('arty-workspace:'+person.id+':'+id).slice(0,40),sync,sync?'pending':'paused']);
       if(!saved) f.missing();
       await writeHistory(client,{actorId:person.id},opportunityId,existing?'workspaceRescheduled':'workspaceMeeting');
       return output(saved,person);
     });
   }
   async function change(person,id,input,retry=false) {
-    await connections.linked(person.id,'calendar');
     return transaction(pool,async client=>{
       const {rows:[row]}=await client.query(`SELECT * FROM ${table} WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,person.id]);
       if(!row)f.missing();
       await scope(client,connections.checkMember(person.id),row.opportunity_id);
       f.revision(input,row);
+      if(retry&&!row.sync_enabled)f.invalid();
+      if(row.sync_enabled)await connections.linked(person.id,'calendar',client);
       if(retry&&!['attention','paused'].includes(row.sync_state)) return output(row,person);
       if(!retry&&row.status==='cancelled')return output(row,person);
-      const {rows:[saved]}=await client.query(`UPDATE ${table} SET status=$2,sync_state='pending',next_sync_at=now(),
-        revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *`,[id,retry?row.status:'cancelled']);
+      const {rows:[saved]}=await client.query(`UPDATE ${table} SET status=$2,sync_state=$3,next_sync_at=now(),
+        revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *`,[id,retry?row.status:'cancelled',row.sync_enabled?'pending':'paused']);
       if(!retry)await writeHistory(client,{actorId:person.id},row.opportunity_id,'workspaceCancelled');
       return output(saved,person);
     });
@@ -82,7 +85,7 @@ function meetings(pool,connections) {
   async function process() {
     if(!g.config())return;
     const {rows:[row]}=await pool.query(`WITH candidate AS (SELECT m.id FROM ${table} m
-      JOIN arty_crm.workspace_connection c ON m.user_id=c.user_id WHERE m.sync_state='pending' AND m.next_sync_at<=now()
+      JOIN arty_crm.workspace_connection c ON m.user_id=c.user_id WHERE m.sync_enabled AND m.sync_state='pending' AND m.next_sync_at<=now()
         AND (m.lease_until IS NULL OR m.lease_until<now()) AND c.status='connected' AND 'calendar'=ANY(c.features)
       ORDER BY m.next_sync_at FOR UPDATE OF m SKIP LOCKED LIMIT 1)
       UPDATE ${table} m SET lease_until=now()+interval '2 minutes',lease_token=gen_random_uuid() FROM candidate WHERE m.id=candidate.id RETURNING m.*`);

@@ -3,6 +3,8 @@
 const access = require('./crm-access');
 const crm = require('./crm-core');
 const f = require('./crm-sales-fields');
+const { createTasks, recordWorkspace } = require('./crm-sales-tasks');
+const draftAssist=require('./crm-draft-assist');
 
 const base = '/api/admin/crm/sales';
 
@@ -64,7 +66,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
       return { id: String(user.id), name: String(user.name || key), email: key, canOpenHistory: true };
     };
     return {
-      actorId, email, scope, ids, people, website,
+      actor, actorId, email, scope, ids, people, website,
       accessKey: JSON.stringify([actor.role, [...(actor.permissions || [])].sort(), ids, scope.canAssign]),
       legacy: (kind, id) => legacySource(db, scope, kind, id, people),
       websiteByEmail: value => {
@@ -77,13 +79,16 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   const sales = pool && require('./crm-sales').createService(pool, authorize);
   const pipelines = pool && require('./crm-pipelines').createPipelines(pool,authorize,sales.change);
   const quotes = pool && require('./crm-quotes').createQuotes(pool,authorize,sales.change,readDb,quotePayments);
+  const tasks = pool && createTasks(pool,authorize,sales.change);
+  const automation = pool && require('./crm-sales-automation')(pool,authorize,sales.change,readDb);
+  const reports = pool && require('./crm-sales-reports')(pool,authorize,sales.change,readDb);
   if (pool) app.locals.closeCrmSales = () => pool.end();
 
   async function ready() {
     if (!pool) throw new f.SalesError(503, 'The sales database is not enabled here.', 'La base commerciale n’est pas activée ici.');
     if (!prepared) {
       prepared = pool.query(`SELECT current_database() AS name, EXISTS(
-        SELECT 1 FROM arty_crm.schema_migration WHERE name='005_quote_account_and_legal.sql'
+        SELECT 1 FROM arty_crm.schema_migration WHERE name='008_sales_targets.sql'
       ) AS migrated`)
         .then(({ rows: [db] }) => {
           if (db.name !== name || !db.migrated) throw new Error('Sales database setup is incomplete');
@@ -94,6 +99,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     }
     await prepared;
   }
+  app.locals.crmDatabaseReady=ready;
 
   function handler(action, staff) {
     return async (req, res) => {
@@ -115,6 +121,23 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     };
   }
   const route = (method,suffix,action) => app[method](base+suffix,adminOnly,handler(action,true));
+  if(pool){
+    let active=false;
+    const tick=async()=>{
+      if(active)return;
+      active=true;
+      try {await ready();await automation.scheduled();}
+      catch(error){console.error('CRM task automations unavailable',error.code||error.name);}
+      finally {active=false;}
+    };
+    app.locals.startCrmAutomationJobs=listener=>{
+      if(process.env.ARTY_CRM_ENABLED!=='1'||process.env.ARTY_CRM_AUTOMATION_ENABLED!=='1')return;
+      const timer=setInterval(tick,60000);
+      timer.unref();
+      listener.once('close',()=>clearInterval(timer));
+      void tick();
+    };
+  }
   if(pool)require('./crm-workspace-routes').install(app,{pool,readDb,resolveSession,route});
   const customer = (method,suffix,action) => app[method]('/api/sales-quote'+suffix,handler(async(req,res)=>{
     const token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')||'')?.[1];
@@ -169,6 +192,23 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     return res.json({tasks:tasks.rows,quotes:quotes.rows,agenda:agenda.rows});
   });
   route('get', '/records', async (req, res) => res.json(await sales.list(req, req.query)));
+  route('get','/tasks',async(req,res)=>res.json(await tasks.list(req,{
+    recordId:req.query.record, mine:req.query.team!=='1', completed:req.query.completed==='1',
+  })));
+  route('put','/tasks/:id',async(req,res)=>res.json(await tasks.save(req,f.uuid(req.params.id),f.object(req.body))));
+  route('get','/automation',async(req,res)=>res.json(await automation.list(req)));
+  route('put','/automation/:trigger',async(req,res)=>res.json(await automation.save(req,req.params.trigger,f.object(req.body))));
+  route('post','/automation/:trigger/run',async(req,res)=>res.json(await automation.run(req,req.params.trigger)));
+  route('get','/draft-assist',(_req,res)=>res.json({enabled:Boolean(draftAssist.configuration())}));
+  route('post','/draft-assist',async(req,res)=>{
+    const ctx=authorize(req);
+    const result=await draftAssist.draft(req.body);
+    if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+    return res.json(result);
+  });
+  route('get','/reports',async(req,res)=>res.json(await reports.overview(req)));
+  route('put','/reports/targets/:id',async(req,res)=>res.json(await reports.saveTarget(req,f.text(req.params.id,160),f.object(req.body))));
+  route('get','/records/:id/workspace',async(req,res)=>res.json(await recordWorkspace(pool,authorize,req,f.uuid(req.params.id))));
   route('post', '/records', async (req, res) => res.status(201).json(await sales.create(req, f.object(req.body))));
   route('post', '/legacy', async (req, res) => res.json(await sales.legacyConvert(req, f.object(req.body))));
   route('get', '/records/:id', async (req, res) => res.json(await sales.detail(req, f.uuid(req.params.id), req.query)));

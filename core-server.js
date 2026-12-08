@@ -110,7 +110,8 @@ app.use(createOptimizedUploadMiddleware({
 // Public assets are revalidated/cached instead of being downloaded on every
 // navigation. index.html itself remains short-lived so deploys appear quickly.
 app.use('/api/crm', localeMiddleware);
-crmStandalone.install(app, { readDb:readDB, writeDb:writeDB, getSession, issue:createToken, hash:hashToken, passwordLogin, publicUrl:normalizePublicUrl });
+crmStandalone.install(app, { readDb:readDB, writeDb:writeDB, getSession, issue:createToken, hash:hashToken, passwordLogin,
+  publicUrl:normalizePublicUrl, supportMessages });
 installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView, getTutorialIndex });
 app.use(express.static(PUBLIC_DIR, {
   etag: true,
@@ -1056,6 +1057,10 @@ app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
 
 function crmEmailAllowed(session) {
   return session?.audience !== 'crm' || process.env.ARTY_CRM_TRANSACTIONAL_EMAIL === '1';
+}
+
+function crmEditConflict(req, record) {
+  return req.session?.audience==='crm' && req.body?.expectedUpdatedAt!==(record.updatedAt||'');
 }
 app.patch('/api/admin/crm/customers/:email/account', adminOnly, (req,res) => {
   const db=readDB(),email=String(req.params.email||'').trim().toLowerCase(),user=(db.users||[]).find(u=>String(u.email||'').trim().toLowerCase()===email);
@@ -3017,16 +3022,20 @@ app.post('/api/admin/event-requests/:id/agreement-confirmation',fullAdminOnly,as
   if(!request?.quoteAgreement || request.quotePaymentStatus!=='paid' || request.paymentResolution?.required ||
     !request.preferredDate||!request.eventTime||!request.location)return res.sendStatus(409);
   if(!request.quoteConfirmedAt){
+    if(crmEditConflict(req,request))return res.sendStatus(409);
     request.quoteConfirmedAt=new Date().toISOString();
+    request.updatedAt=request.quoteConfirmedAt;
     request.quoteStage='confirmed';
     legal.audit(db,'event-confirmed',req.session.email,{reference:request.reference,revision:request.quoteRevision});
     writeDB(db);
     const lang=request.quoteAgreement.language;
     try{
-      await sendTransactionalEmail({to:request.email,replyTo:'events',idempotencyKey:'event-confirmed-'+request.id+'-'+request.quoteRevision,
-        subject:legal.t(lang,'Événement confirmé — ','Event confirmed — ')+request.reference,
-        text:[request.eventType,request.preferredDate,request.eventTime,request.location].filter(Boolean).join(' · ')+'\n\n'+policyEmailUrl('private-events',lang),
-        attachments:await contractAttachments(request.quoteAgreement,request.quotePaidAt)});
+      if(crmEmailAllowed(req.session)){
+        await sendTransactionalEmail({to:request.email,replyTo:'events',idempotencyKey:'event-confirmed-'+request.id+'-'+request.quoteRevision,
+          subject:legal.t(lang,'Événement confirmé — ','Event confirmed — ')+request.reference,
+          text:[request.eventType,request.preferredDate,request.eventTime,request.location].filter(Boolean).join(' · ')+'\n\n'+policyEmailUrl('private-events',lang),
+          attachments:await contractAttachments(request.quoteAgreement,request.quotePaidAt)});
+      }
     }catch(error){console.error('Event confirmation delivery failed:',error.name);}
   }
   res.json(publicEventQuoteView(request));
@@ -3342,6 +3351,7 @@ app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
   const db = readDB();
   const request = (db.supportRequests || []).find(item => String(item.id) === String(req.params.id));
   if (!request) return res.status(404).json({ error: I18n.t('Demande non trouvée') });
+  if (crmEditConflict(req,request))return res.sendStatus(409);
   const now=new Date().toISOString(),previousStatus=String(request.status||'nouvelle'),previousReply=String(request.adminReply||''),previousAssignedTo=String(request.assignedTo||'');
   const status = String(req.body.status ?? request.status ?? 'nouvelle').trim().toLowerCase();
   const priority=String(req.body.priority ?? request.priority ?? 'normal').trim().toLowerCase();
@@ -3365,8 +3375,9 @@ app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
     request.history.push({type:'staff_reply',from:previousStatus,to:status,at:now,by:req.session.email||'admin'});
   }
   writeDB(db);
-  const emailResult = adminReply && adminReply !== previousReply ? await sendSupportReplyEmail(request) : { status:'not_needed' };
-  res.json({ success: true, request:supportAdminView(db,request), emailStatus:emailResult.status });
+  const emailResult = adminReply && adminReply !== previousReply ?
+    crmEmailAllowed(req.session)?await sendSupportReplyEmail(request):{status:'disabled'} : { status:'not_needed' };
+  res.json({ success:true, request:req.session.audience==='crm'?customerSupportView(request):supportAdminView(db,request), emailStatus:emailResult.status });
 });
 app.post('/api/admin/support-requests/:id/reply',adminOnly,async(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
@@ -3385,11 +3396,12 @@ app.post('/api/admin/support-requests/:id/reply',adminOnly,async(req,res)=>{
 app.post('/api/admin/support-requests/:id/note',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
+  if(crmEditConflict(req,request))return res.sendStatus(409);
   const body=String(req.body.note||'').trim().slice(0,2400);if(body.length<2)return res.status(400).json({error:I18n.t('Ajoutez une note')});
   const note={id:`NOTE-${Date.now().toString(36).toUpperCase()}`,body,at:new Date().toISOString(),by:req.session.email||'admin'};
   request.internalNotes=Array.isArray(request.internalNotes)?request.internalNotes:[];request.internalNotes.push(note);request.updatedAt=note.at;
   request.history=Array.isArray(request.history)?request.history:[];request.history.push({type:'internal_note',from:'',to:'',at:note.at,by:note.by});
-  writeDB(db);res.json({success:true,request:supportAdminView(db,request)});
+  writeDB(db);res.json({success:true,request:req.session.audience==='crm'?{id:request.id,updatedAt:request.updatedAt}:supportAdminView(db,request)});
 });
 app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   const db = readDB();
@@ -3401,6 +3413,7 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   if (!allowed.includes(status)) return res.status(400).json({ error: I18n.t('Statut invalide') });
 
   const order = db.orders[i];
+  if (crmEditConflict(req,order))return res.sendStatus(409);
   if (status === 'remboursée' && order.refundStatus !== 'refunded') return res.status(409).json({error:I18n.t('Utilisez le remboursement Stripe pour confirmer le remboursement.')});
   const fulfillment = ['payée','préparation','expédiée','livrée'].includes(status);
   const oldStatus = order.status;
@@ -3463,8 +3476,8 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   if (status === 'livrée' && !order.deliveredAt) order.deliveredAt = new Date().toISOString();
   order.updatedAt = new Date().toISOString();
   writeDB(db);
-  const delivery = fulfillment && (status === 'payée' || oldStatus === 'annulée') ? await deliverPaidOrderCommunications(order.id, 'admin-payment') : { status:'not_sent', tickets:[] };
-  const statusDelivery = status !== 'payée' && (oldStatus !== status || (status === 'expédiée' && trackingChanged)) ? await deliverOrderStatusEmail(order.id, status, 'admin-status') : { status:'not_needed' };
+  const delivery = crmEmailAllowed(req.session) && fulfillment && (status === 'payée' || oldStatus === 'annulée') ? await deliverPaidOrderCommunications(order.id, 'admin-payment') : { status:'not_sent', tickets:[] };
+  const statusDelivery = crmEmailAllowed(req.session) && status !== 'payée' && (oldStatus !== status || (status === 'expédiée' && trackingChanged)) ? await deliverOrderStatusEmail(order.id, status, 'admin-status') : { status:'not_needed' };
   const latestOrder = (readDB().orders || []).find(item => String(item.id) === String(order.id)) || order;
   res.json({ success: true, order:latestOrder, emailStatus:delivery.status, statusEmailStatus:statusDelivery.status, tickets:delivery.tickets });
 });
@@ -3940,6 +3953,7 @@ app.patch('/api/admin/event-requests/:id', adminOnly, async (req, res) => {
   const i = (db.eventRequests || []).findIndex(r => r.id === parseInt(req.params.id));
   if (i === -1) return res.status(404).json({ error: I18n.t('Non trouvé') });
   const current = db.eventRequests[i];
+  if(crmEditConflict(req,current))return res.sendStatus(409);
   const permitted=req.session.role==='admin'||req.session.permissions?.includes('events')||
     sessionHasCrmManagerAccess(req.session)||String(current.crm?.owner||'').toLowerCase()===req.session.email.toLowerCase();
   if(!permitted)return res.sendStatus(403);

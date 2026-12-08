@@ -339,6 +339,7 @@
       const title = el('h3', state.detail, { textContent:record.name, tabIndex:-1 });
       if (record.archived) el('p', state.detail, { textContent:record.merged ? T('Merged record', 'Dossier fusionné') : T('Archived record', 'Dossier archivé') });
       controlsFor(state.detail, record);
+      if(!record.archived)window.ARTYOperations?.record(state.detail,record);
       if (!record.archived) edit(state.detail, record);
       detailPanels(state.detail, record, historyPage, linkPage);
       title.focus();

@@ -140,8 +140,8 @@ function connections(pool,readDb,resolveSession) {
         WHERE user_id=$1 AND generation=$2`,[id,link.generation]);
     }
   }
-  async function linked(id,feature) {
-    const cfg=required(), person=checkMember(id), row=await lookup(id);
+  async function linked(id,feature,client=pool) {
+    const cfg=required(), person=checkMember(id), row=await lookup(id,client);
     if (row?.status!=='connected'||!row.features.includes(feature)||person.email!==row.email||!emailMatches(cfg,person)||
         (feature==='sync'&&!cfg.syncAllowed)||(feature==='send'&&!cfg.sendEnabled)) throw denied();
     return {cfg,row,person};

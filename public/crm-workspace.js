@@ -148,8 +148,17 @@
     try{
       const data=await api(opportunityPath()+'/'+state.tab);
       if(epoch!==state.epoch||!area.isConnected)return;
-      if(state.tab==='mail')mailPanel(area,data);
-      else calendarPanel(area,data);
+      const intent=state.intent;
+      state.intent=null;
+      if(state.tab==='mail'){
+        const editor=mailPanel(area,data);
+        const target=intent?.threadId&&data.threads.find(item=>item.id===intent.threadId);
+        if(target)await thread(editor,data,target);
+        else if(intent?.compose)await composer(editor,data);
+      } else {
+        const editor=calendarPanel(area,data);
+        if(intent?.schedule)meeting(editor);
+      }
     }catch(error){if(epoch===state.epoch)el('p',area,{role:'alert',textContent:error.message});}
   }
 
@@ -175,7 +184,9 @@
   async function thread(area,record,thread) {
     const path=opportunityPath()+'/threads/'+encodeURIComponent(thread.id)+'/read';
     const data=await api(path,'POST',{});
+    if(!area.isConnected)return;
     await status();
+    if(!area.isConnected)return;
     area.replaceChildren();
     el('h4',area,{textContent:data.subject||T('Conversation','Conversation')});
     for(const message of data.messages){
@@ -225,6 +236,7 @@
       el('small',row,{textContent:[label(entry.status),entry.sendAt&&human(entry.sendAt)].filter(Boolean).join(' · ')});
       actionDraft(row,entry);
     }
+    return editor;
   }
 
   function plainPaste(event) {
@@ -279,6 +291,36 @@
       if(!subject.readOnly)subject.value=item.subject;
       editor.innerHTML=item.html;
     };
+    if(mode==='new'){
+      const drafts={
+        quote:{label:T('Proposal follow-up','Suivi du devis'),body:T('I’m following up on the Arty proposal. Do you have any questions or changes you’d like us to review?','Je fais un suivi sur la proposition Arty. Avez-vous des questions ou des modifications à nous faire parvenir?')},
+        meeting:{label:T('Meeting follow-up','Suivi de rencontre'),body:T('Thank you for taking the time to meet. Here are the next steps we discussed.','Merci d’avoir pris le temps de nous rencontrer. Voici les prochaines étapes dont nous avons discuté.')},
+        event:{label:T('Confirming event details','Confirmation des détails'),body:T('Could you confirm the preferred date, venue and number of participants so we can prepare for your event?','Pourriez-vous confirmer la date souhaitée, le lieu et le nombre de participants afin que nous puissions préparer votre événement?')},
+      };
+      const assist=controls(T('Draft starters','Exemples de brouillons'),[['','—'],...Object.entries(drafts).map(([key,value])=>[key,value.label])],templateArea);
+      assist.onchange=()=>{
+        const draft=drafts[assist.value];
+        if(!draft)return;
+        if((subject.value||editor.textContent.trim())&&!confirm(T('Replace the subject and draft text?','Remplacer l’objet et le texte du brouillon?'))){assist.value='';return;}
+        subject.value=draft.label;
+        editor.replaceChildren();
+        el('p',editor,{textContent:T('Hello ','Bonjour ')+record.contact.name+','});
+        el('p',editor,{textContent:draft.body});
+      };
+      void api('/draft-assist','GET',undefined,sales).then(config=>{
+        if(!config.enabled||!templateArea.isConnected)return;
+        button(templateArea,T('Suggest an alternate draft','Proposer un autre brouillon'),event=>act(event.currentTarget,async()=>{
+          if(!assist.value){assist.focus();return;}
+          if((subject.value||editor.textContent.trim())&&!confirm(T('Replace the subject and draft text?','Remplacer l’objet et le texte du brouillon?')))return;
+          const suggestion=await api('/draft-assist','POST',{purpose:assist.value,language:I18n.language?.()==='fr'?'fr':'en'},sales);
+          if(!editor.isConnected)return;
+          subject.value=suggestion.subject;
+          editor.replaceChildren();
+          el('p',editor,{textContent:T('Hello ','Bonjour ')+record.contact.name+','});
+          for(const line of suggestion.body.split(/\n+/).filter(Boolean))el('p',editor,{textContent:line});
+        }));
+      }).catch(()=>{});
+    }
     const templateName=field(templateArea,T('Template name','Nom du modèle'),{maxLength:120});
     button(templateArea,T('Save as template','Enregistrer comme modèle'),event=>act(event.currentTarget,async()=>{
       const item=await api('/templates/'+crypto.randomUUID(),'PUT',{title:templateName.value,subject:subject.value,html:editor.innerHTML});
@@ -332,11 +374,11 @@
     el('h4',top,{textContent:T('CRM meetings and reminders','Rencontres et rappels CRM')});
     const room=el('section',host,{className:'crm-workspace-editor'});
     const own=state.account.status==='connected'&&state.account.features.includes('calendar');
-    if(own)button(top,T('New activity','Nouvelle activité'),()=>meeting(room),true);
+    button(top,T('New activity','Nouvelle activité'),()=>meeting(room),true);
     for(const item of items){
       const card=el('article',host,{className:'crm-workspace-item'});
       el('strong',card,{textContent:item.title});
-      el('small',card,{textContent:[label(item.kind),human(item.startsAt),item.owner||'',label(item.syncState),item.status==='cancelled'?label('cancelled'):''].filter(Boolean).join(' · ')});
+      el('small',card,{textContent:[label(item.kind),human(item.startsAt),item.owner||'',item.localOnly?T('CRM only','CRM uniquement'):label(item.syncState),item.status==='cancelled'?label('cancelled'):''].filter(Boolean).join(' · ')});
       if(item.details)el('p',card,{textContent:item.details});
       const actions=el('div',card,{className:'crm-workspace-actions'});
       if(item.calendarUrl){
@@ -344,7 +386,7 @@
         if(['https://calendar.google.com','https://www.google.com'].includes(url.origin))
           el('a',actions,{href:url.href,target:'_blank',rel:'noopener noreferrer',textContent:T('Open Calendar event','Ouvrir l’événement Agenda')});
       }
-      if(!own||!item.canEdit)continue;
+      if((!own&&!item.localOnly)||!item.canEdit)continue;
       const path='/calendar/'+item.id;
       if(item.status!=='cancelled'){
         button(actions,T('Reschedule','Replanifier'),()=>meeting(room,item));
@@ -353,10 +395,11 @@
           await api(path+'/cancel','POST',{revision:item.revision});await refreshRecord();
         }));
       }
-      if(['attention','paused'].includes(item.syncState))button(actions,T('Retry sync','Réessayer la synchronisation'),event=>act(event.currentTarget,async()=>{
+      if(!item.localOnly&&['attention','paused'].includes(item.syncState))button(actions,T('Retry sync','Réessayer la synchronisation'),event=>act(event.currentTarget,async()=>{
         await api(path+'/retry','POST',{revision:item.revision});await refreshRecord();
       }));
     }
+    return room;
   }
 
   function meeting(host,item) {
@@ -369,10 +412,13 @@
     const end=field(grid,T('End (local time)','Fin (heure locale)'),{type:'datetime-local',value:dateLocal(item?.endsAt||Date.now()+35*60000),required:true});
     const reminder=field(grid,T('Reminder minutes','Minutes avant le rappel'),{type:'number',min:'0',max:'10080',value:item?.reminderMinutes??15});
     const details=field(form,T('Activity details','Détails de l’activité'),{rows:2,maxLength:3000,value:item?.details||''},'textarea');
+    const canSync=state.account.status==='connected'&&state.account.features.includes('calendar');
+    const sync=!item&&canSync?field(form,T('Sync to my Google Calendar','Synchroniser dans mon agenda Google'),{type:'checkbox'}):null;
     const save=el('button',form,{type:'submit',className:'btn btn-orange btn-sm',textContent:T('Save activity','Enregistrer l’activité')});
     form.onsubmit=event=>{event.preventDefault();act(save,async()=>{
       await api('/calendar/'+(item?.id||crypto.randomUUID()),'PUT',{opportunityId:state.ref.id,title:title.value,kind:kind.value,details:details.value,
-        startsAt:new Date(start.value).toISOString(),endsAt:new Date(end.value).toISOString(),reminderMinutes:Number(reminder.value),revision:item?.revision||0});
+        startsAt:new Date(start.value).toISOString(),endsAt:new Date(end.value).toISOString(),reminderMinutes:Number(reminder.value),
+        revision:item?.revision||0,...(!item&&{sync:sync?.checked===true})});
       await refreshRecord();
     });};
   }
@@ -400,5 +446,10 @@
       status().then(refreshRecord).catch(error=>feedback(error.message,true));
     }
   });
-  window.ARTYWorkspace={ mount,open:async id=>{await window.ARTYCRM.section('workspace');await open(id);} };
+  window.ARTYWorkspace={ mount,open:async (id,options={})=>{
+    await window.ARTYCRM.section('workspace');
+    state.tab=options.tab||'mail';
+    state.intent=options;
+    await open(id);
+  } };
 })();

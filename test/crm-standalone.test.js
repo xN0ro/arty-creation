@@ -125,6 +125,36 @@ test('customer account access survives event quote token expiry',async()=>{
   assert.equal((await request('/api/event-requests/2/agreement.pdf',{token})).status,404);
 });
 
+test('CRM operations use canonical website records with optimistic conflict checks and staff boundaries',async()=>{
+  const db=readDB();
+  db.supportRequests=[{id:'fixture-ticket',subject:'Synthetic support',message:'Question about delivery',status:'nouvelle',
+    customer:{email:'shopper@example.test'},createdAt:verified}];
+  writeDB(db);
+  const owner=await login('owner');
+  const manager=await login('manager');
+  const path='/api/admin/support-requests/fixture-ticket';
+  const changes={expectedUpdatedAt:'',status:'répondue',adminReply:'The requested information is ready.'};
+  assert.equal((await request(path,{method:'PATCH',body:changes,cookie:manager})).status,403);
+  const reply=await request(path,{method:'PATCH',body:changes,cookie:owner});
+  assert.equal(reply.status,200);
+  assert.equal((await reply.json()).emailStatus,'disabled');
+  assert.equal((await request(path,{method:'PATCH',body:changes,cookie:owner})).status,409);
+  const ticket=await (await request('/api/crm/website/support/fixture-ticket',{cookie:owner})).json();
+  assert.equal(ticket.messages.filter(message=>message.role==='staff').length,1);
+  const note=await request(path+'/note',{body:{expectedUpdatedAt:ticket.updatedAt,note:'Synthetic internal note'},cookie:owner});
+  assert.equal(note.status,200);
+  const order=await request('/api/admin/orders/fixture-order/status',{method:'PUT',cookie:owner,body:{
+    expectedUpdatedAt:'',status:'en attente de paiement',tracking:{number:'REVIEW-1'},
+  }});
+  assert.equal(order.status,200);
+  assert.equal(readDB().orders[0].tracking.number,'REVIEW-1');
+  assert.equal((await request('/api/admin/orders/fixture-order/refund',{cookie:owner,body:{}})).status,401);
+  const event=await request('/api/admin/event-requests/1',{method:'PATCH',cookie:owner,
+    body:{expectedUpdatedAt:'',status:'contactée',adminNote:'Synthetic event note'}});
+  assert.equal(event.status,200);
+  assert.equal(readDB().eventRequests[0].status,'contactée');
+});
+
 test('an invitation created in Arty Admin provides the same credentials and permissions in the CRM',async t=>{
   const variables={ARTY_CRM_MAIL_DISABLED:'0',RESEND_API_KEY:'re_synthetic_crm',EMAIL_FROM:'Arty <sender@example.test>',ARTY_PUBLIC_URL:origin};
   const previous=Object.fromEntries(Object.keys(variables).map(key=>[key,process.env[key]]));

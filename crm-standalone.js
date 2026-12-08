@@ -13,6 +13,11 @@ const directory = path.join(__dirname, 'crm-ui');
 const sales = /^\/api\/admin\/crm\/sales(?:\/|$)/i;
 const eventQuote = /^\/api\/admin\/event-requests\/[^/]+\/(?:quote-preview|payment-link|resend-quote)$/i;
 const cookieRoute = /^\/api\/crm(?:\/|$)/i;
+const webOperations = {
+  PATCH: [/^\/api\/admin\/support-requests\/[^/]+$/i, /^\/api\/admin\/event-requests\/\d+$/i],
+  PUT: [/^\/api\/admin\/orders\/[^/]+\/status$/i],
+  POST: [/^\/api\/admin\/support-requests\/[^/]+\/note$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
+};
 
 function settings(req) {
   if (process.env.ARTY_CRM_ENABLED !== '1') return null;
@@ -34,7 +39,7 @@ function sameOrigin(req, config) {
 
 function sessionToken(req) {
   const config = settings(req);
-  if (!config || ![cookieRoute, sales, eventQuote].some(pattern => pattern.test(req.path))) return '';
+  if (!config || ![cookieRoute, sales, eventQuote, ...(webOperations[req.method] || [])].some(pattern => pattern.test(req.path))) return '';
   if (!['GET', 'HEAD'].includes(req.method) && !sameOrigin(req, config)) return '';
   return new RegExp(`(?:^|;\\s*)${cookie}=([a-f0-9]{64})(?:;|$)`).exec(req.get('cookie') || '')?.[1] || '';
 }
@@ -88,7 +93,7 @@ function overview(db, actor, scope) {
   };
 }
 
-function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin, publicUrl }) {
+function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin, publicUrl, supportMessages }) {
   function shell(req, res, next) {
     if (!settings(req)) return next();
     res.set({
@@ -163,6 +168,19 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   app.get('/api/crm/overview', context, member, (req, res) => {
     const db = readDb();
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
+  });
+
+  app.get('/api/crm/readiness', context, member, async (req, res) => {
+    if(req.crmActor.role!=='admin')return res.sendStatus(403);
+    let database=false;
+    try {if(app.locals.crmDatabaseReady){await app.locals.crmDatabaseReady();database=true;}} catch { /* Configuration details stay on the server. */ }
+    if(getSession(req)?.role!=='admin')return res.sendStatus(403);
+    res.json({database, origin:req.crmConfig.secure?'https':'loopback',
+      crmMail:process.env.ARTY_CRM_MAIL_DISABLED!=='1'&&process.env.ARTY_CRM_TRANSACTIONAL_EMAIL==='1',
+      testCheckout:process.env.ARTY_CRM_QUOTE_PAYMENTS==='1',
+      gmailSend:process.env.ARTY_WORKSPACE_SEND_ENABLED==='1', gmailSync:process.env.ARTY_WORKSPACE_ALLOW_GMAIL_SYNC==='1',
+      taskRules:process.env.ARTY_CRM_AUTOMATION_ENABLED==='1',
+    });
   });
 
   app.get('/api/crm/customer-owners', context, member, (req, res) => {
@@ -246,9 +264,10 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       if (!row || !eventAccess(db, actor, row)) return res.sendStatus(404);
       const { name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription, quoteSubtotal,
         quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus,
-        paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote } = row;
+        paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt } = row;
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
+        updatedAt, quoteConfirmedAt, hasAgreement:Boolean(row.quoteAgreement),
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {
@@ -267,15 +286,19 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     if (kind === 'orders' && access.has(actor, 'orders')) {
       const row = byId('orders');
       if (row) {
-        const { customer, status, paymentStatus, total, refundedTotal, createdAt } = row;
-        return res.json({ id, name: customer?.name, status, paymentStatus, total, refundedTotal, createdAt });
+        const { customer, status, paymentStatus, total, refundedTotal, createdAt, updatedAt, tracking, refunds, statusHistory } = row;
+        return res.json({ id, name: customer?.name, status, paymentStatus, total, refundedTotal, createdAt, updatedAt,
+          tracking, refunds:(refunds||[]).map(({id,amount,status,providerStatus,createdAt})=>({id,amount,status:providerStatus||status,createdAt})),
+          history:(statusHistory||[]).slice(-50).map(({to,at})=>({to,at})) });
       }
     }
     if (kind === 'support' && access.has(actor, 'support')) {
       const row = byId('supportRequests');
       if (row) {
-        const { customer, name, subject, topic, status, message, adminReply, createdAt } = row;
-        return res.json({ id, name: customer?.name || name, title: subject || topic, status, message, adminReply, createdAt });
+        const { customer, name, subject, topic, status, createdAt, updatedAt, priority, internalNotes } = row;
+        return res.json({ id, name: customer?.name || name, title: subject || topic, status, priority, createdAt, updatedAt,
+          messages:supportMessages(row).slice(-80).map(({id,role,body,at})=>({id,role,body,at})),
+          notes:(internalNotes||[]).slice(-50).map(({id,body,at,by})=>({id,body,at,by})) });
       }
     }
     if (kind === 'leads' && access.has(actor, 'leads')) {
