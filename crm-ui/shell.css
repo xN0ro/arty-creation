@@ -121,8 +121,6 @@ h1, h2, h3, p { margin: 0; }
 .field { display: grid; align-content: start; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
 .field input, .field select, .field textarea, dialog input[type="search"] { min-height: 37px; width: 100%; padding: 7px 9px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 7px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.features { display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 9px; }
-.features label { display: flex; gap: 6px; align-items: center; }
 dialog { width: min(560px,calc(100% - 26px)); max-height: calc(100dvh - 35px); overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); background: var(--panel); box-shadow: var(--shadow); }
 dialog::backdrop { background: #19132875; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
@@ -138,6 +136,7 @@ dialog::backdrop { background: #19132875; }
 .login-main .actions { justify-content: flex-end; }
 .login-form { align-self: center; justify-self: center; width: min(100%,350px); display: grid; gap: 16px; padding: 35px 0; }
 .login-form h2 { font-size: 29px; letter-spacing: -.045em; }
+.login-form > p:not(.notice) { color: var(--muted); }
 .login-form .primary { min-height: 43px; margin-top: 3px; }
 .mobile-only { display: none; }
 :root .crm-sales, :root .crm-pipeline, :root .crm-workspace { color: var(--text); }

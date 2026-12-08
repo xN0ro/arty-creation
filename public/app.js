@@ -152,6 +152,7 @@ async function handleRoute(){
     }
     document.getElementById('mainFooter').style.display='none';
     await loadAdminData();
+    if(currentUser?.role==='admin'&&new URLSearchParams(location.search).get('staff')==='access')document.getElementById('adminAccessTab')?.click();
     if (reviewsPanel?.style.display === 'block' && currentUser?.role === 'admin') window.ArtyPostEventAdmin?.open();
     if (tutorialPanel?.style.display === 'block') await window.ArtyTutorialAdmin?.open();
     if(currentUser?.role==='admin'&&document.getElementById('adminLegalPanel')?.style.display==='block')window.ArtyLegalAdmin?.open();
@@ -2982,17 +2983,55 @@ function switchProfileTab(tab){
 }
 function switchPTab(tab){switchProfileTab(tab)}
 function profilePrivateEventPathLabel(path){return {inventory:I18n.t('Kits du catalogue'),custom:I18n.t('Création Studio personnalisée'),expert:I18n.t('Accompagnement expert')}[path]||I18n.t('Événement privé')}
+function profilePrivateQuoteMeta(request){
+  if(request.quoteRefundStatus==='refunded'||request.quoteRefundStatus==='partial_refund'||request.quoteRefundStatus==='refund_pending'||request.paymentStatus==='refunded'||request.paymentStatus==='refund_pending')return privateEventPaymentMeta(request);
+  const en=I18n.language()==='en';
+  if(request.confirmedAt&&request.paymentStatus==='paid')return {label:en?'Event confirmed':'Événement confirmé',className:'paid'};
+  if(request.paymentStatus==='paid')return privateEventPaymentMeta(request);
+  const stages={sent:['À accepter','Awaiting acceptance'],viewed:['À accepter','Awaiting acceptance'],modification_requested:['Modification demandée','Changes requested'],accepted:['Contrat accepté','Agreement accepted'],payment_pending:['Paiement en attente','Payment pending'],declined:['Devis refusé','Proposal declined'],cancelled:['Devis annulé','Proposal cancelled']};
+  if(request.paymentStatus==='processing')return {label:en?'Payment processing':'Paiement en cours',className:'pending'};
+  if(request.quoteExpiresAt&&Date.parse(request.quoteExpiresAt)<=Date.now()&&!['declined','cancelled'].includes(request.agreementStage))return {label:en?'Quote expired':'Devis expiré',className:'pending'};
+  const stage=stages[request.agreementStage];return stage?{label:stage[en?1:0],className:'pending'}:privateEventPaymentMeta(request);
+}
+function profilePrivateQuoteActions(request){
+  const en=I18n.language()==='en',id=safeAttr(request.id);
+  return (request.quoteLinkAvailable?'<button type="button" data-profile-quote-open="'+id+'">'+(request.acceptedAt&&!['paid','refund_pending','refunded'].includes(request.paymentStatus)?(en?'View payment':'Voir le paiement'):(en?'View proposal':'Voir le devis'))+'</button>':'')+
+    (request.quoteDocumentAvailable?'<button type="button" data-profile-quote-pdf="'+id+'">'+(request.acceptedAt?(en?'Download agreement':'Télécharger le contrat'):(en?'Download proposal':'Télécharger le devis'))+'</button>':'');
+}
+function bindProfilePrivateQuoteActions(root){
+  root.querySelectorAll('[data-profile-quote-open]').forEach(button=>button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+      const response=await artyFetch('/api/event-requests/'+encodeURIComponent(button.dataset.profileQuoteOpen)+'/quote-link',{headers:authH()});
+      if(!response.ok)throw new Error();
+      const data=await response.json();
+      if(!/^#\/event-quote\/[a-zA-Z0-9_-]{16,160}$/.test(data.path||''))throw new Error();
+      closeProfileOrder();navigate(data.path);
+    }catch{showToast(I18n.language()==='en'?'This quote is no longer available. Contact Arty for assistance.':'Ce devis n’est plus disponible. Contactez Arty.','error');}
+    finally{button.disabled=false;}
+  }));
+  root.querySelectorAll('[data-profile-quote-pdf]').forEach(button=>button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+      const response=await artyFetch('/api/event-requests/'+encodeURIComponent(button.dataset.profileQuotePdf)+'/agreement.pdf?lang='+I18n.language(),{headers:authH()});
+      if(!response.ok)throw new Error();
+      window.ArtyAgreements.saveBlob(await response.blob(),'arty-event-agreement.pdf');
+    }catch{showToast(I18n.language()==='en'?'The agreement is unavailable.':'Le contrat est indisponible.','error');}
+    finally{button.disabled=false;}
+  }));
+}
 function renderProfilePrivateEvents(){
   const wrap=document.getElementById('privateEventPurchasesWrap');if(!wrap)return;
   if(!profilePrivateEvents.length){wrap.innerHTML=I18n.html`<div class="account-empty compact">${profileIcon('calendar')}<h3>Aucun événement privé</h3><p>Vos demandes et devis privés apparaîtront ici.</p></div>`;return}
   wrap.innerHTML=profilePrivateEvents.map(request=>{
-    const paymentMeta=privateEventPaymentMeta(request),preview=request.customKit?.paintedPreview||(request.inventoryItems||[])[0]?.image||'logoarty.png';
-    return I18n.html`<article class="account-order-card account-private-event-row"><div class="account-order-card-main"><img src="${safeAttr(preview)}" alt=""><div class="account-order-copy"><div class="account-order-topline"><span>${safeText(request.reference||I18n.t('Événement privé'))}</span><span class="account-status ${paymentMeta.className}">${safeText(paymentMeta.label)}</span></div><h3>${safeText(request.eventType||I18n.t('Événement privé'))}</h3><p>${safeText(request.preferredDate||I18n.t('Date à confirmer'))} · ${Number(request.guests)||1} personne${Number(request.guests)>1?'s':''} · ${safeText(profilePrivateEventPathLabel(request.servicePath))}</p></div><div class="account-order-actions">${Number(request.quoteAmount)>0?`<strong>${I18n.currency(toMoney(Number(request.quoteRefundedTotal)>0?request.quoteNetPaid:request.quoteAmount))}</strong>${Number(request.quoteRefundedTotal)>0?`<small class="account-refund-summary">${I18n.t('Remboursé')}: ${I18n.currency(toMoney(request.quoteRefundedTotal))}</small>`:''}`:''}<button type="button" onclick="viewProfilePrivateEvent('${safeAttr(request.id)}')">${safeText(I18n.t('Voir les détails'))}</button></div></div></article>`;
+    const paymentMeta=profilePrivateQuoteMeta(request),preview=request.customKit?.paintedPreview||(request.inventoryItems||[])[0]?.image||'logoarty.png';
+    return I18n.html`<article class="account-order-card account-private-event-row"><div class="account-order-card-main"><img src="${safeAttr(preview)}" alt=""><div class="account-order-copy"><div class="account-order-topline"><span>${safeText(request.reference||I18n.t('Événement privé'))}</span><span class="account-status ${paymentMeta.className}">${safeText(paymentMeta.label)}</span></div><h3>${safeText(request.eventType||I18n.t('Événement privé'))}</h3><p>${safeText(request.preferredDate||I18n.t('Date à confirmer'))} · ${Number(request.guests)||1} personne${Number(request.guests)>1?'s':''} · ${safeText(profilePrivateEventPathLabel(request.servicePath))}</p></div><div class="account-order-actions">${Number(request.quoteAmount)>0?`<strong>${I18n.currency(toMoney(Number(request.quoteRefundedTotal)>0?request.quoteNetPaid:request.quoteAmount))}</strong>${Number(request.quoteRefundedTotal)>0?`<small class="account-refund-summary">${I18n.t('Remboursé')}: ${I18n.currency(toMoney(request.quoteRefundedTotal))}</small>`:''}`:''}<button type="button" onclick="viewProfilePrivateEvent('${safeAttr(request.id)}')">${safeText(I18n.t('Voir les détails'))}</button>${profilePrivateQuoteActions(request)}</div></div></article>`;
   }).join('');
+  bindProfilePrivateQuoteActions(wrap);
 }
 function viewProfilePrivateEvent(eventId){
   const request=profilePrivateEvents.find(item=>String(item.id)===String(eventId)),modal=document.getElementById('profileOrderModal'),detail=document.getElementById('profileOrderDetail');if(!request||!modal||!detail)return;
-  const paymentMeta=privateEventPaymentMeta(request),paid=['paid','refund_pending','refunded'].includes(String(request.paymentStatus||'')),address=request.address||{};
+  const paymentMeta=profilePrivateQuoteMeta(request),paid=['paid','refund_pending','refunded'].includes(String(request.paymentStatus||'')),address=request.address||{};
   const items=(request.inventoryItems||[]).map(item=>I18n.html`<div class="account-detail-item"><img src="${safeAttr(item.image||'logoarty.png')}" alt=""><div><strong>${safeText(item.name)}</strong><span>Quantité : ${Number(item.quantity)||1}</span></div></div>`).join('');
   const custom=request.customKit?I18n.html`<div class="account-detail-item">${request.customKit.paintedPreview?`<img src="${safeAttr(request.customKit.paintedPreview)}" alt="">`:`<img src="logoarty.png" alt="">`}<div><strong>${safeText(request.customKit.productLabel||I18n.t('Création personnalisée'))}</strong><small>${safeText([request.customKit.sizeLabel,request.customKit.orientation].filter(Boolean).join(' · '))}</small><span>Quantité : ${Number(request.customKit.quantity)||1}</span></div></div>`:'';
   const taxLines=(request.quoteTaxLines||[]).map(line=>I18n.html`<div><span>${safeText(line.label)} ${Number(line.rate)||0}%</span><strong>${I18n.currency(toMoney(line.amount))}</strong></div>`).join('');
@@ -3000,42 +3039,16 @@ function viewProfilePrivateEvent(eventId){
     <div class="account-private-event-facts account-private-event-modal-facts"><div><small>Date</small><strong>${safeText([request.preferredDate,request.eventTime].filter(Boolean).join(' · ')||I18n.t('À confirmer'))}</strong></div><div><small>Participants</small><strong>${Number(request.guests)||1}</strong></div><div><small>Solution</small><strong>${safeText(profilePrivateEventPathLabel(request.servicePath))}</strong></div></div>
     <div class="account-detail-grid"><section><h3>${I18n.t('Détails de l’événement')}</h3><div class="account-detail-items">${items}${custom}${!items&&!custom&&request.expertBrief?`<div class="account-private-event-brief">${safeText(request.expertBrief)}</div>`:''}</div>
     ${request.quoteDescription?`<div class="account-private-event-brief"><strong>${I18n.t('Détails du devis')}</strong><p>${safeText(request.quoteDescription)}</p></div>`:''}
-    ${Number(request.quoteAmount)>0?`<div class="account-detail-totals"><div><span>${I18n.t('Sous-total')}</span><strong>${I18n.currency(toMoney(request.quoteSubtotal))}</strong></div><div><span>${I18n.t('Livraison / déplacement')}</span><strong>${I18n.currency(toMoney(request.quoteShipping))}</strong></div>${taxLines}<div class="total"><span>${I18n.t(['paid','refund_pending','refunded'].includes(request.paymentStatus)?'Total payé':'Total à payer')}</span><strong>${I18n.currency(toMoney(request.quoteAmount))}</strong></div>${Number(request.quoteRefundedTotal)>0?`<div class="discount"><span>${I18n.t('Remboursé')}</span><strong>− ${I18n.currency(toMoney(request.quoteRefundedTotal))}</strong></div>`:''}${Number(request.quoteRefundPendingTotal)>0?`<div><span>${I18n.t('Remboursement en cours')}</span><strong>${I18n.currency(toMoney(request.quoteRefundPendingTotal))}</strong></div>`:''}${Number(request.quoteRefundedTotal)>0?`<div class="total"><span>${I18n.t('Montant net')}</span><strong>${I18n.currency(toMoney(request.quoteNetPaid))}</strong></div>`:''}</div>${(request.refunds||[]).length?`<div class="account-private-event-refunds"><strong>${I18n.t('Historique des remboursements')}</strong>${request.refunds.map(refund=>`<div><span>${profileDate(refund.completedAt||refund.createdAt,true)} · ${safeText(refund.reason||I18n.t('Remboursement'))}</span><strong>− ${I18n.currency(toMoney(refund.amount))}</strong></div>`).join('')}</div>`:''}`:''}</section>
-    <aside><div class="account-detail-address">${profileIcon('location')}<div><span>${I18n.t('Lieu de l’événement')}</span><strong>${safeText(address.line1||request.location||I18n.t('À confirmer'))}</strong><p>${safeText([address.city,address.province,address.postal].filter(Boolean).join(', '))}<br>${safeText(address.country||'')}</p></div></div>${paid&&request.paidAt?`<div class="account-detail-help"><h3>${safeText(paymentMeta.label)}</h3><p>${I18n.t('Payé le')} ${profileDate(request.paidAt,true)}${Number(request.quoteRefundedTotal)>0?` · ${I18n.t('Remboursé')}: ${I18n.currency(toMoney(request.quoteRefundedTotal))}`:''}</p></div>`:''}</aside></div>`;
-  if(request.quoteAvailable){
-    const actions=document.createElement('div');
-    actions.className='account-detail-help';
-    const pdf=document.createElement('button');
-    pdf.type='button';
-    pdf.className='btn btn-ghost';
-    pdf.textContent=I18n.language()==='en'?'Download quote or agreement':'Télécharger le devis ou le contrat';
-    const quotePath='/api/event-requests/'+encodeURIComponent(request.id)+'/account-quote';
-    pdf.onclick=()=>downloadProfileQuote(quotePath+'.pdf','Arty-event-quote.pdf');
-    actions.append(pdf);
-    detail.append(actions);
-    artyFetch(quotePath,{headers:authH()}).then(response=>response.ok?response.json():null).then(quote=>{
-      if(!quote?.activeLink||!actions.isConnected)return;
-      const link=new URL(quote.activeLink,location.origin);
-      if(link.origin!==location.origin||!link.hash.startsWith('#/event-quote/'))return;
-      const open=document.createElement('a');
-      open.className='btn btn-teal';
-      open.textContent=I18n.language()==='en'?'Open active quote':'Ouvrir le devis actif';
-      open.href=link.href;
-      actions.append(open);
-    }).catch(()=>{});
-  }
+    ${Number(request.quoteAmount)>0?`<div class="account-detail-totals"><div><span>${I18n.t('Sous-total')}</span><strong>${I18n.currency(toMoney(request.quoteSubtotal))}</strong></div><div><span>${I18n.t('Livraison / déplacement')}</span><strong>${I18n.currency(toMoney(request.quoteShipping))}</strong></div>${Number(request.quoteDiscount)>0?`<div><span>${I18n.t('Rabais')}</span><strong>− ${I18n.currency(toMoney(request.quoteDiscount))}</strong></div>`:''}${taxLines}<div class="total"><span>${I18n.t(['paid','refund_pending','refunded'].includes(request.paymentStatus)?'Total payé':'Total à payer')}</span><strong>${I18n.currency(toMoney(request.quoteAmount))}</strong></div>${Number(request.quoteRefundedTotal)>0?`<div class="discount"><span>${I18n.t('Remboursé')}</span><strong>− ${I18n.currency(toMoney(request.quoteRefundedTotal))}</strong></div>`:''}${Number(request.quoteRefundPendingTotal)>0?`<div><span>${I18n.t('Remboursement en cours')}</span><strong>${I18n.currency(toMoney(request.quoteRefundPendingTotal))}</strong></div>`:''}${Number(request.quoteRefundedTotal)>0?`<div class="total"><span>${I18n.t('Montant net')}</span><strong>${I18n.currency(toMoney(request.quoteNetPaid))}</strong></div>`:''}</div>${(request.refunds||[]).length?`<div class="account-private-event-refunds"><strong>${I18n.t('Historique des remboursements')}</strong>${request.refunds.map(refund=>`<div><span>${profileDate(refund.completedAt||refund.createdAt,true)} · ${safeText(refund.reason||I18n.t('Remboursement'))}</span><strong>− ${I18n.currency(toMoney(refund.amount))}</strong></div>`).join('')}</div>`:''}`:''}</section>
+    <aside><div class="account-detail-address">${profileIcon('location')}<div><span>${I18n.t('Lieu de l’événement')}</span><strong>${safeText(address.line1||request.location||I18n.t('À confirmer'))}</strong><p>${safeText([address.city,address.province,address.postal].filter(Boolean).join(', '))}<br>${safeText(address.country||'')}</p></div></div>${paid&&request.paidAt?`<div class="account-detail-help"><h3>${safeText(paymentMeta.label)}</h3><p>${I18n.t('Payé le')} ${profileDate(request.paidAt,true)}${Number(request.quoteRefundedTotal)>0?` · ${I18n.t('Remboursé')}: ${I18n.currency(toMoney(request.quoteRefundedTotal))}`:''}</p></div>`:''}<div class="profile-quote-documents">${profilePrivateQuoteActions(request)}</div></aside></div>`;
+  bindProfilePrivateQuoteActions(detail);
   modal.hidden=false;document.body.style.overflow='hidden';
 }
 async function downloadProfileQuote(path,filename){
   try{
     const response=await artyFetch(path,{headers:authH()});
     if(!response.ok)throw new Error();
-    const url=URL.createObjectURL(await response.blob());
-    const link=document.createElement('a');
-    link.href=url;
-    link.download=filename;
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    window.ArtyAgreements.saveBlob(await response.blob(),filename);
   }catch{showToast(I18n.language()==='en'?'Could not download this document.':'Impossible de télécharger ce document.','error');}
 }
 async function renderProfileSalesQuotes(wrap){
@@ -3541,10 +3554,14 @@ async function renderEventQuotePaymentPage(token){
 function eventQuotePriceBreakdownHTML(quote){
   const taxLines=(quote.quoteTaxLines||[]).map(line=>`<div><span>${safeText(line.label)} ${Number(line.rate)||0}%</span><strong>${I18n.currency(toMoney(line.amount))}</strong></div>`).join('');
   const refunded=Number(quote.quoteRefundedTotal||0),pending=Number(quote.quoteRefundPendingTotal||0),net=Number(quote.quoteNetPaid??Math.max(0,Number(quote.quoteAmount||0)-refunded));
-  return `<div class="event-quote-price-breakdown"><div><span>${I18n.t('Sous-total')}</span><strong>${I18n.currency(toMoney(quote.quoteSubtotal??quote.quoteAmount))}</strong></div><div><span>${I18n.t('Livraison / déplacement')}</span><strong>${I18n.currency(toMoney(quote.quoteShipping||0))}</strong></div>${taxLines}<div class="total"><span>${I18n.t(['paid','refund_pending','refunded'].includes(quote.paymentStatus)?'Total payé':'Total à payer')}</span><strong>${I18n.currency(toMoney(quote.quoteAmount))} CAD</strong></div>${refunded>0?`<div><span>${I18n.t('Remboursé')}</span><strong>− ${I18n.currency(toMoney(refunded))}</strong></div>`:''}${pending>0?`<div><span>${I18n.t('Remboursement en cours')}</span><strong>${I18n.currency(toMoney(pending))}</strong></div>`:''}${refunded>0?`<div class="total"><span>${I18n.t('Montant net')}</span><strong>${I18n.currency(toMoney(net))} CAD</strong></div>`:''}</div>`;
+  return `<div class="event-quote-price-breakdown"><div><span>${I18n.t('Sous-total')}</span><strong>${I18n.currency(toMoney(quote.quoteSubtotal??quote.quoteAmount))}</strong></div><div><span>${I18n.t('Livraison / déplacement')}</span><strong>${I18n.currency(toMoney(quote.quoteShipping||0))}</strong></div>${Number(quote.quoteDiscount)>0?`<div><span>${I18n.t('Rabais')}</span><strong>− ${I18n.currency(toMoney(quote.quoteDiscount))}</strong></div>`:''}${taxLines}<div class="total"><span>${I18n.t(['paid','refund_pending','refunded'].includes(quote.paymentStatus)?'Total payé':(['declined','cancelled'].includes(quote.agreementStage)?'Total':'Total à payer'))}</span><strong>${I18n.currency(toMoney(quote.quoteAmount))} CAD</strong></div>${refunded>0?`<div><span>${I18n.t('Remboursé')}</span><strong>− ${I18n.currency(toMoney(refunded))}</strong></div>`:''}${pending>0?`<div><span>${I18n.t('Remboursement en cours')}</span><strong>${I18n.currency(toMoney(pending))}</strong></div>`:''}${refunded>0?`<div class="total"><span>${I18n.t('Montant net')}</span><strong>${I18n.currency(toMoney(net))} CAD</strong></div>`:''}</div>`;
 }
 function renderEventQuotePaymentContent(){
   const container=document.getElementById('eventQuotePageContent'),quote=currentEventQuote;if(!container||!quote)return;
+  if(['paid','refund_pending','refunded'].includes(String(quote.paymentStatus||''))){
+    window.ArtyAgreements.renderPaidQuote(container,quote,currentEventQuoteToken,{totals:eventQuotePriceBreakdownHTML});
+    return;
+  }
   if(quote.proposal){
     window.ArtyAgreements.renderQuote(container,quote,currentEventQuoteToken,{
       update:data=>{currentEventQuote=data;renderEventQuotePaymentContent();},
@@ -3552,7 +3569,6 @@ function renderEventQuotePaymentContent(){
     });
     return;
   }
-  if(['paid','refund_pending','refunded'].includes(String(quote.paymentStatus||''))){const refunded=quote.quoteRefundStatus==='refunded'||quote.paymentStatus==='refunded',partial=quote.quoteRefundStatus==='partial_refund'||Number(quote.quoteRefundedTotal)>0;container.innerHTML=I18n.html`<div class="event-payment-success"><span>${eventExperienceIcon('check')}</span><div class="section-tag">${refunded?I18n.t('Remboursement confirmé'):partial?I18n.t('Paiement ajusté'):I18n.t('Paiement confirmé')}</div><h1>${refunded?I18n.t('Votre paiement a été remboursé.'):I18n.t('Merci, votre événement est confirmé.')}</h1><p>${refunded?I18n.t('Le remboursement a été envoyé au mode de paiement original.'):I18n.msg`Nous avons reçu votre paiement pour la demande ${safeText(quote.reference)}.`}</p>${eventQuotePriceBreakdownHTML(quote)}<div>${refunded?I18n.t('Le délai d’apparition du remboursement dépend de votre institution financière.'):I18n.t('Notre équipe communiquera avec vous pour finaliser la production et les détails de l’événement.')}</div><a href="#/profile" class="btn btn-orange">Voir dans mon compte</a></div>`;return}
   const items=(quote.inventoryItems||[]).map(item=>I18n.html`<div class="event-payment-item">${item.image?`<img src="${safeAttr(item.image)}" alt="">`:''}<span><strong>${safeText(item.name)}</strong><small>Quantité ${Number(item.quantity)||1}</small></span></div>`).join('');
   const custom=quote.customKit?I18n.html`<div class="event-payment-item"><span><strong>${safeText(quote.customKit.productLabel||I18n.t('Kit personnalisé'))}</strong><small>${safeText([quote.customKit.sizeLabel,quote.customKit.orientation].filter(Boolean).join(' · ')||I18n.t('Format à confirmer'))} · ${Number(quote.customKit.quantity)||1} exemplaire(s)</small></span></div>`:'';
   container.innerHTML=I18n.html`<div class="event-payment-shell"><header><a href="#/" class="event-payment-brand"><img src="logoarty.png" alt="ARTY"></a><span>Paiement sécurisé</span></header><div class="event-payment-grid"><main><div class="section-tag">Devis ${safeText(quote.reference)}</div><h1>${safeText(quote.eventName)}</h1><p class="event-payment-intro">Vérifiez la proposition convenue avec l’équipe ARTY avant de procéder au paiement.</p><div class="event-payment-facts"><div><span>Invités</span><strong>${Number(quote.guests)||1}</strong></div><div><span>Date</span><strong>${safeText(quote.preferredDate||I18n.t('À confirmer'))}</strong></div><div><span>Lieu</span><strong>${safeText(quote.location||I18n.t('À confirmer'))}</strong></div></div><section><h3>Solution retenue</h3><p>${safeText(quote.servicePathLabel)}</p>${items}${custom}${quote.expertBrief?`<div class="event-payment-brief">${safeText(quote.expertBrief)}</div>`:''}</section>${quote.quoteDescription?I18n.html`<section><h3>Détails du devis</h3><div class="event-payment-brief">${safeText(quote.quoteDescription)}</div></section>`:''}</main><aside><span>Montant à payer</span>${eventQuotePriceBreakdownHTML(quote)}<p>Le paiement est traité par Stripe. ARTY ne reçoit pas votre numéro complet de carte.</p><label class="checkout-policy-check"><input type="checkbox" id="eventQuotePolicy"> J’accepte les <a href="#/policies">politiques d’achat</a> et la <a href="#/privacy">politique de confidentialité</a>.</label><button type="button" class="btn btn-orange" id="eventQuotePrepareButton" onclick="prepareEventQuotePayment()">Continuer au paiement</button><div class="event-quote-stripe" id="eventQuoteStripePanel" hidden><div id="event-quote-payment-element"></div><div id="eventQuotePaymentMessage"></div><button type="button" class="btn btn-orange" id="eventQuotePayButton" onclick="confirmEventQuotePayment()">Payer ${I18n.currency(toMoney(quote.quoteAmount))}</button></div></aside></div></div>`;

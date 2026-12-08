@@ -16,6 +16,7 @@ let notice;
 let layout;
 let navButtons;
 let dialog;
+let website = {};
 window.currentUser = null;
 window.I18n = { language: () => language };
 window.authH = () => ({});
@@ -166,6 +167,7 @@ function login() {
   settingsButtons(element('div',main,{class:'actions'}));
   const form = element('form',main,{class:'login-form'});
   element('h2',form,{text:T('Sign in','Se connecter')});
+  element('p',form,{text:T('Use the email and password for your Arty staff account.','Utilisez le courriel et le mot de passe de votre compte d’équipe Arty.')});
   const status = element('p',form,{class:'notice',role:'alert'});
   const email = field(form,T('Work email','Courriel professionnel'),{attrs:{type:'email',required:'',autocomplete:'username',maxlength:'240'}});
   const password = field(form,T('Password','Mot de passe'),{attrs:{type:'password',required:'',autocomplete:'current-password'}});
@@ -182,7 +184,9 @@ function login() {
       submit.disabled = false;
     }
   });
-  const recovery = element('a',form,{href:'/index.html?lang='+language+'#/forgot-password',text:T('Reset your account password','Réinitialiser votre mot de passe')});
+  const recoveryUrl = new URL(website.passwordRecoveryUrl || '/index.html#/forgot-password',location.origin);
+  recoveryUrl.searchParams.set('lang',language);
+  const recovery = element('a',form,{href:recoveryUrl.href,text:T('Reset your account password','Réinitialiser votre mot de passe')});
   recovery.rel = 'noreferrer';
 }
 
@@ -291,7 +295,7 @@ async function navigate(key, focus = false, detail = null) {
       else await window.ARTYPipeline.mount(content,key==='partnerships' || key==='agreements' ? 'partnership' : undefined);
     } else if (['inbox','calendar','workspace'].includes(key)) await window.ARTYWorkspace.mount(content);
     else if (commerceSections.includes(key)) await websiteList(content,key);
-    else if (key==='team') await team(content);
+    else if (key==='team') team(content);
     else if (key==='settings') {
       const panel = panelFor(content,T('Appearance and language','Apparence et langue'),'settings');
       const tools = element('div',panel,{class:'detail-body actions'});
@@ -571,52 +575,14 @@ async function quoteIndex(content) {
   button(content,T('Open sales pipelines','Ouvrir les filières de vente'),()=>navigate('pipelines',true),{icon:'pipelines'});
 }
 
-const grantsPath='/api/admin/access-grants';
-const permissionLabels={
-  crm_dashboard:['CRM overview','Vue CRM'], leads:['Sales records','Dossiers commerciaux'], crm_manager:['Team sales scope','Équipe commerciale'],
-  customers:['Customers','Clients'], crm_purchase_history:['Assigned customer purchase history','Historique d’achat des clients assignés'],
-  crm_exports:['CRM exports','Exports CRM'], account_management:['Account management','Gestion des comptes'],
-  events:['Events','Événements'], orders:['Orders','Commandes'], support:['Customer service','Service à la clientèle'],
-};
-async function team(content) {
-  const rows=await api(grantsPath);
-  links(content,T('Staff access','Accès du personnel'),'lead',rows,row=>editGrant(row),{
-    map:row=>({...row,title:row.name||row.email,subtitle:row.email,badge:row.active?T('Active','Actif'):T('Inactive','Inactif')}),
-  });
-  const actions=element('div',content,{class:'detail-body actions'});
-  button(actions,T('Invite staff','Inviter un membre'),()=>editGrant(),{class:'button primary',icon:'add'});
-}
-function editGrant(record) {
-  const body=openDialog(record?T('Staff access','Accès du personnel'):T('Invite staff','Inviter un membre'));
-  const form=element('form',body,{class:'stack'});
-  const email=field(form,T('Work email','Courriel professionnel'),{value:record?.email,attrs:{type:'email',required:'',...(record&&{readonly:''})}});
-  const name=field(form,T('Name','Nom'),{value:record?.name,attrs:{maxlength:'80'}});
-  const teamId=field(form,T('Team identifier','Identifiant de l’équipe'),{value:record?.crmTeamId,attrs:{pattern:'[a-zA-Z0-9_\\-]{0,48}'}});
-  const enabled=record && field(form,T('Active','Actif'),{attrs:{type:'checkbox'}});
-  if(enabled) enabled.checked=record.active;
-  const checkboxes=element('div',form,{class:'features'});
-  const selected=new Set(record?.permissions||[]);
-  for(const [key,word] of Object.entries(permissionLabels)){
-    const label=element('label',checkboxes);
-    const control=element('input',label,{type:'checkbox'});
-    control.checked=selected.has(key);
-    control.onchange=()=>control.checked?selected.add(key):selected.delete(key);
-    element('span',label,{text:T(...word)});
-  }
-  const result=element('p',form,{class:'notice',role:'alert'});
-  const actions=element('div',form,{class:'actions'});
-  const save=element('button',actions,{class:'button primary',type:'submit',text:T('Save','Enregistrer')});
-  form.onsubmit=async event=>{
-    event.preventDefault();
-    save.disabled=true;
-    try{
-      await api(grantsPath+(record?'/'+encodeURIComponent(record.id):''),record?'PUT':'POST',{
-        email:email.value,name:name.value,crmTeamId:teamId.value,permissions:[...selected],...(enabled&&{active:enabled.checked}),
-      });
-      dialog.close();
-      navigate('team',true);
-    }catch(error){text(result,error.message);save.disabled=false;}
-  };
+function team(content) {
+  const panel=panelFor(content,T('Staff access','Accès du personnel'),'lead');
+  const body=element('div',panel,{class:'detail-body'});
+  element('p',body,{text:T('Manage staff invitations, teams and permissions in Arty Admin.','Gérez les invitations, les équipes et les permissions dans l’administration Arty.')});
+  const href=new URL(website.staffAdminUrl || '/index.html?staff=access#/admin',location.origin);
+  href.searchParams.set('lang',language);
+  const actions=element('div',body,{class:'actions'});
+  element('a',actions,{href:href.href,class:'button primary',text:T('Open Staff access in Arty Admin','Ouvrir Accès équipe dans l’administration Arty')});
 }
 
 function openDialog(title) {
@@ -697,7 +663,6 @@ window.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&mobileOpen) toggleSidebar();
 });
 document.addEventListener('DOMContentLoaded',async()=>{
-  try { window.currentUser=await api('/api/crm/session'); }
-  catch { window.currentUser=null; }
+  [website,window.currentUser]=await Promise.all([api('/api/crm/config').catch(()=>({})),api('/api/crm/session').catch(()=>null)]);
   render();
 });

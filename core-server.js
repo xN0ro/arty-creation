@@ -110,7 +110,7 @@ app.use(createOptimizedUploadMiddleware({
 // Public assets are revalidated/cached instead of being downloaded on every
 // navigation. index.html itself remains short-lived so deploys appear quickly.
 app.use('/api/crm', localeMiddleware);
-crmStandalone.install(app, { readDb:readDB, writeDb:writeDB, getSession, issue:createToken, hash:hashToken, passwordLogin });
+crmStandalone.install(app, { readDb:readDB, writeDb:writeDB, getSession, issue:createToken, hash:hashToken, passwordLogin, publicUrl:normalizePublicUrl });
 installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, publicEventView, getTutorialIndex });
 app.use(express.static(PUBLIC_DIR, {
   etag: true,
@@ -1011,7 +1011,7 @@ app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);
   crmAudit.record(db,req.session,'staff.invited',grant.id,crmAudit.grantState(grant));
   writeDB(db);
-  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
+  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
   res.json({success:true,grant:publicStaffGrant(db,grant),emailStatus:emailResult.status});
 });
 app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
@@ -1041,7 +1041,7 @@ app.post('/api/admin/access-grants/:id/resend', fullAdminOnly, async (req,res) =
   if(grant.active===false)return res.sendStatus(409);
   grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);
   crmAudit.record(db,req.session,'staff.invite_resent',grant.id);writeDB(db);
-  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
+  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
   res.json({success:true,emailStatus:emailResult.status,grant:publicStaffGrant(db,grant)});
 });
 app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
@@ -2464,7 +2464,7 @@ function eventRequestEmailSummary(request) {
     : request.servicePath === 'custom'
       ? I18n.msg`${escapeEmailHTML(request.customKit?.productLabel || request.customKit?.sizeLabel || I18n.t('Format à confirmer'))} · ${Math.max(1, Number(request.customKit?.quantity) || request.guests || 1)} kit(s)`
       : escapeEmailHTML(request.expertBrief || request.message || I18n.t('Concept à discuter avec le client'));
-  return emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22;font-size:17px">${escapeEmailHTML(request.eventType)}</strong>${request.preferredDate ? escapeEmailHTML(request.preferredDate) : I18n.t('Date à confirmer')} · ${request.guests} personne${request.guests > 1 ? 's' : ''}<br>${escapeEmailHTML(request.location || I18n.t('Lieu à confirmer'))}<br><br><span style="color:#168b9c;font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase">Solution choisie</span><br><strong>${escapeEmailHTML(path)}</strong><br>${solution}`,'teal');
+  return emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22;font-size:17px">${escapeEmailHTML(request.eventType)}</strong>${request.preferredDate ? escapeEmailHTML(request.preferredDate) : I18n.t('Date à confirmer')}${request.eventTime?' · '+escapeEmailHTML(request.eventTime):''} · ${request.guests} personne${request.guests > 1 ? 's' : ''}<br>${escapeEmailHTML(request.location || I18n.t('Lieu à confirmer'))}<br><br><span style="color:#168b9c;font-size:11px;font-weight:800;letter-spacing:1px;text-transform:uppercase">Solution choisie</span><br><strong>${escapeEmailHTML(path)}</strong><br>${solution}`,'teal');
 }
 function sendEventRequestReceiptEmail(request) {
   return withLocale(request.locale, () => {
@@ -2555,7 +2555,24 @@ function applyEventQuotePricing(request,pricing) {
 }
 function publicEventQuoteView(request) {
   const customKit = request.customKit || {};
+  const snapshot=request.quoteAgreement?.snapshot || request.quoteSnapshot;
   return {
+    quoteExpiresAt:request.paymentLinkExpiresAt || '',
+    agreementLanguage:request.quoteAgreement?.language || '',
+    proposalSummary:snapshot ? {
+      name:snapshot.event?.name || request.eventType || '',
+      date:snapshot.event?.date || '',
+      time:snapshot.event?.time || '',
+      venue:snapshot.event?.venue || '',
+      guests:snapshot.event?.participants || 0,
+      duration:snapshot.event?.duration || '',
+      customer:snapshot.customer?.name || '',
+      company:snapshot.customer?.company || '',
+      email:snapshot.merchant?.email || businessEmailAddress('info'),
+      phone:snapshot.merchant?.phone || '',
+      expiresAt:snapshot.expiresAt || request.paymentLinkExpiresAt || ''
+    } : null,
+    quoteDiscount:money(request.quoteDiscount || 0),
     reference:request.reference,
     revision:request.quoteRevision || null,
     agreementStage:request.quoteStage || 'legacy',
@@ -2655,9 +2672,9 @@ function syncEventRequestCalendar(requestId) {
   return require('./crm-calendar-sync').sync({kind:'event',id:requestId,read:readDB,write:writeDB});
 }
 
-function eventQuoteEmailBreakdown(request) {
+function eventQuoteEmailBreakdown(request,paid=false) {
   const subtotal=money(request.quoteSubtotal??request.quoteAmount??0),shipping=money(request.quoteShipping||0),taxLines=Array.isArray(request.quoteTaxLines)?request.quoteTaxLines:[];
-  return `${emailAmountSummary(I18n.t('Sous-total'),`${I18n.currency(subtotal.toFixed(2))} CAD`)}${shipping?emailAmountSummary(I18n.t('Livraison / déplacement'),`${I18n.currency(shipping.toFixed(2))} CAD`):''}${taxLines.map(line=>emailAmountSummary(`${line.label} ${line.rate}%`,`${I18n.currency(money(line.amount).toFixed(2))} CAD`)).join('')}${emailAmountSummary(I18n.t('Total à payer'),`${I18n.currency(money(request.quoteAmount).toFixed(2))} CAD`)}`;
+  return `${emailAmountSummary(I18n.t('Sous-total'),`${I18n.currency(subtotal.toFixed(2))} CAD`)}${Number(request.quoteDiscount)>0?emailAmountSummary(legal.t(request.locale,'Rabais','Discount'),`− ${I18n.currency(money(request.quoteDiscount).toFixed(2))} CAD`):''}${shipping?emailAmountSummary(I18n.t('Livraison / déplacement'),`${I18n.currency(shipping.toFixed(2))} CAD`):''}${taxLines.map(line=>emailAmountSummary(`${line.label} ${line.rate}%`,`${I18n.currency(money(line.amount).toFixed(2))} CAD`)).join('')}${emailAmountSummary(paid?I18n.t('Total payé'):I18n.t('Total à payer'),`${I18n.currency(money(request.quoteAmount).toFixed(2))} CAD`)}`;
 }
 function sendEventQuotePaymentLinkEmail(request, resendKey = '') {
   return withLocale(request.locale, async () => {
@@ -2677,7 +2694,7 @@ function sendEventQuotePaymentLinkEmail(request, resendKey = '') {
       preheader:I18n.msg`Votre devis ${request.reference} est prêt.`,
       content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventRequestEmailSummary(request)}${request.quoteDescription ? emailTextPanel(request.quoteDescription,'neutral') : ''}${eventQuoteEmailBreakdown(request)}<p>${legal.t(request.locale,'Consultez la proposition et ses modalités avant de l’accepter et de payer.',
         'Review the proposal and its terms before accepting and paying.')}</p>`,
-      ctaLabel:legal.t(request.locale,'Consulter la proposition','Review the proposal'),
+      ctaLabel:legal.t(request.locale,'Consulter et accepter le devis','Review and accept proposal'),
       ctaUrl:request.paymentLinkUrl,
       footer:I18n.msg`Référence ${request.reference}. Le lien est personnel et expire le ${new Date(request.paymentLinkExpiresAt).toLocaleDateString(I18n.locale())}.`
     })
@@ -2686,21 +2703,22 @@ function sendEventQuotePaymentLinkEmail(request, resendKey = '') {
   });
 }
 function sendEventQuotePaidEmail(request) {
-  return withLocale(request.locale, () => {
+  return withLocale(request.locale, async () => {
 
   return sendTransactionalEmail({
     to:request.email,
     subject:I18n.msg`Paiement reçu — devis ${request.reference}`,
     idempotencyKey:`event-quote-paid-${request.id}`,
     replyTo:'events',
+    attachments:request.quoteAgreement?await contractAttachments(eventAgreementDocument(request),request.quotePaidAt):[],
     html:emailShell({
       title:I18n.t('Paiement reçu'),
       intro:legal.t(request.locale,'Votre paiement a été reçu. Notre équipe confirmera les détails de l’événement.',
         'Your payment was received. Our team will confirm the event details.'),
       preheader:I18n.msg`Paiement confirmé pour ${request.reference}.`,
-      content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventQuoteEmailBreakdown(request)}${emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22">${escapeEmailHTML(request.eventType)}</strong>Référence ${escapeEmailHTML(request.reference)}`,'success')}<p>Notre équipe communiquera avec vous pour finaliser la production, la livraison et les détails de l’événement.</p>`,
-      ctaLabel:I18n.t('Visiter ARTY'),
-      ctaUrl:normalizePublicUrl(),
+      content:I18n.html`<p>Bonjour ${escapeEmailHTML(request.name)},</p>${eventQuoteEmailBreakdown(request,true)}${emailPanel(I18n.html`<strong style="display:block;margin-bottom:5px;color:#332b22">${escapeEmailHTML(request.eventType)}</strong>Référence ${escapeEmailHTML(request.reference)}`,'success')}<p>Notre équipe communiquera avec vous pour finaliser la production, la livraison et les détails de l’événement.</p>`,
+      ctaLabel:legal.t(request.locale,'Consulter mon compte','View my account'),
+      ctaUrl:`${normalizePublicUrl()}/?lang=${I18n.language()}#/profile`,
       footer:I18n.msg`Confirmation de paiement pour la demande ${request.reference}.`
     })
   });
@@ -2819,6 +2837,47 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
   res.json({ success:true, reference:request.reference, emailStatus:delivery.customer });
 });
 
+// Return the existing secure link only to the verified owner, never in the account listing.
+function profileEventQuotePath(request) {
+  if(!eventQuoteTokenIsValid(request)||request.status==='fermée')return '';
+  try {
+    const hash=new URL(String(request.paymentLinkUrl||''),'https://example.invalid').hash;
+    const match=/^#\/event-quote\/([a-zA-Z0-9_-]{16,160})$/.exec(hash);
+    return match&&hashToken(match[1])===request.paymentTokenHash?'#/event-quote/'+match[1]:'';
+  }catch{return '';}
+}
+function ownedVerifiedEventRequest(req) {
+  const db=readDB(),user=(db.users||[]).find(row=>row.id===req.session.userId);
+  if(!ownsMailbox(user))return null;
+  return (db.eventRequests||[]).find(row=>String(row.id)===String(req.params.id)&&row.userId===user.id)||null;
+}
+function eventAgreementDocument(request) {
+  const record=request.quoteAgreement||(request.quoteSnapshot?{reference:request.reference,snapshot:request.quoteSnapshot}:null);
+  if(!record)return null;
+  return {...record,paidAt:request.quotePaidAt||'',
+    ...(request.quotePaidAt?{eventPaymentSummary:{
+      received:money(request.paymentAmountReceived??request.quoteAmount??0),
+      refunded:money(request.quoteRefundedTotal||0),
+      pending:money(request.quoteRefundPendingTotal||0),
+      net:money(request.quoteNetPaid??Math.max(0,Number(request.paymentAmountReceived??request.quoteAmount??0)-Number(request.quoteRefundedTotal||0)))
+    }}:{})};
+}
+app.get('/api/event-requests/:id/quote-link',auth,(req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  const request=ownedVerifiedEventRequest(req),path=request&&profileEventQuotePath(request);
+  if(!path)return res.sendStatus(404);
+  res.json({path});
+});
+app.get('/api/event-requests/:id/agreement.pdf',auth,async(req,res)=>{
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
+  const request=ownedVerifiedEventRequest(req),document=request&&eventAgreementDocument(request);
+  if(!document)return res.sendStatus(404);
+  try{
+    const language=document.language||I18n.normalize(req.query.lang||req.locale);
+    const bytes=await agreements.agreementPdf(document,language);
+    res.type('application/pdf').attachment('arty-event-agreement.pdf').send(bytes);
+  }catch{res.sendStatus(500);}
+});
 app.get('/api/event-requests/mine',auth,async(req,res)=>{
   const db=readDB(),user=db.users.find(item=>item.id===req.session.userId);
   if (ownsMailbox(user) && (db.eventRequests||[]).some(item=>!item.userId && String(item.email||'').trim().toLowerCase()===String(user.email).toLowerCase())) { verifyMailbox(db,user); writeDB(db); }
@@ -2827,7 +2886,17 @@ app.get('/api/event-requests/mine',auth,async(req,res)=>{
   const session = getSession(req);
   if (!session?.userId || session.userId !== user.id) return res.sendStatus(401);
   const owned = (readDB().eventRequests || []).filter(item => item.userId === session.userId);
+  const verified=ownsMailbox(user);
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
   const rows=owned.sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt)).map(item=>({
+    quoteLinkAvailable:verified && Boolean(profileEventQuotePath(item)),
+    quoteDocumentAvailable:verified && Boolean(item.quoteAgreement || item.quoteSnapshot),
+    agreementStage:item.quoteStage || '',
+    revision:item.quoteRevision || null,
+    acceptedAt:item.quoteAgreement?.acceptedAt || '',
+    confirmedAt:item.quoteConfirmedAt || '',
+    quoteExpiresAt:item.paymentLinkExpiresAt || '',
+    quoteDiscount:money(item.quoteDiscount || 0),
     id:item.id,reference:item.reference||'',eventType:item.eventType||'',preferredDate:item.preferredDate||'',eventTime:item.eventTime||'',
     guests:Number(item.guests||0),location:item.location||'',address:eventQuoteAddress(item),servicePath:item.servicePath||'expert',
     servicePathLabel:eventRequestPathLabel(item.servicePath),inventoryItems:(item.inventoryItems||[]).map(x=>({name:x.name,quantity:x.quantity,image:x.image||''})),
@@ -2838,37 +2907,9 @@ app.get('/api/event-requests/mine',auth,async(req,res)=>{
     quoteRefundedTotal:money(item.quoteRefundedTotal||0),quoteRefundPendingTotal:money(item.quoteRefundPendingTotal||0),quoteNetPaid:money(item.quoteNetPaid??Math.max(0,Number(item.paymentAmountReceived||item.quoteAmount||0)-Number(item.quoteRefundedTotal||0))),
     quoteRefundStatus:item.quoteRefundStatus||'none',refunds:(item.quoteRefunds||[]).filter(refund=>['succeeded','pending','requires_action'].includes(String(refund.providerStatus||refund.status||''))).map(refund=>({id:refund.id,amount:money(refund.amount),reason:refund.reason||'',status:refund.providerStatus||refund.status||'',createdAt:refund.createdAt||'',completedAt:refund.completedAt||''})),
     status:item.quoteRefundStatus==='refunded'?'remboursée':item.quotePaymentStatus==='paid'?'payée':(item.status||'nouvelle'),paymentStatus:item.quotePaymentStatus||'not_created',
-    paidAt:item.quotePaidAt||'',createdAt:item.createdAt||'',updatedAt:item.updatedAt||item.createdAt||'',
-    quoteAvailable:Boolean(item.quoteSnapshot),quoteRevision:item.quoteRevision||null,quoteStage:item.quoteStage||'',
+    paidAt:item.quotePaidAt||'',createdAt:item.createdAt||'',updatedAt:item.updatedAt||item.createdAt||''
   }));
   res.json(rows);
-});
-
-function accountEventQuote(req) {
-  const db=readDB(), user=db.users.find(row=>row.id===req.session.userId);
-  if(!user || user.accountDisabledAt) return null;
-  return (db.eventRequests || []).find(row=>String(row.id)===req.params.id && row.userId===user.id && row.quoteSnapshot);
-}
-
-app.get('/api/event-requests/:id/account-quote',auth,(req,res)=>{
-  const request=accountEventQuote(req);
-  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
-  if(!request)return res.sendStatus(404);
-  const snapshot=request.quoteAgreement?.snapshot || request.quoteSnapshot;
-  res.json({ ...publicEventQuoteView(request), proposal:{fr:agreements.agreementBody(snapshot,'fr',request.reference),
-    en:agreements.agreementBody(snapshot,'en',request.reference)},
-    activeLink:eventQuoteTokenIsValid(request)?request.paymentLinkUrl:undefined });
-});
-
-app.get('/api/event-requests/:id/account-quote.pdf',auth,async(req,res)=>{
-  const request=accountEventQuote(req);
-  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'});
-  if(!request)return res.sendStatus(404);
-  const agreement=request.quoteAgreement || {reference:request.reference,snapshot:request.quoteSnapshot};
-  try {
-    const bytes=await agreements.agreementPdf({...agreement,paidAt:request.quotePaidAt},I18n.normalize(req.query.lang||req.locale));
-    return res.type('application/pdf').attachment('arty-event-proposal.pdf').send(bytes);
-  } catch { return res.sendStatus(500); }
 });
 
 function buildEventQuoteSnapshot(db,request) {
@@ -2920,7 +2961,7 @@ app.get('/api/event-quotes/:token/proposal.pdf',async(req,res)=>{
   if(!request||!eventQuoteTokenIsValid(request)||!request.quoteSnapshot)return res.sendStatus(404);
   try{
     const language=I18n.normalize(req.query.lang || request.quoteAgreement?.language || req.locale);
-    const bytes=await agreements.agreementPdf(request.quoteAgreement || {reference:request.reference,snapshot:request.quoteSnapshot},language);
+    const bytes=await agreements.agreementPdf(eventAgreementDocument(request),language);
     res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'})
       .type('application/pdf').attachment('arty-event-proposal.pdf').send(bytes);
   }catch{res.sendStatus(500);}

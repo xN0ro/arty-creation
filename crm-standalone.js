@@ -11,10 +11,8 @@ const { ownsMailbox } = require('./account-ownership');
 const cookie = 'arty_crm_session';
 const directory = path.join(__dirname, 'crm-ui');
 const sales = /^\/api\/admin\/crm\/sales(?:\/|$)/i;
-const grants = /^\/api\/admin\/access-grants(?:\/|$)/i;
 const eventQuote = /^\/api\/admin\/event-requests\/[^/]+\/(?:quote-preview|payment-link|resend-quote)$/i;
 const cookieRoute = /^\/api\/crm(?:\/|$)/i;
-const permissions = ['crm_dashboard', 'leads', 'customers', 'events', 'orders', 'support'];
 
 function settings(req) {
   if (process.env.ARTY_CRM_ENABLED !== '1') return null;
@@ -36,13 +34,13 @@ function sameOrigin(req, config) {
 
 function sessionToken(req) {
   const config = settings(req);
-  if (!config || ![cookieRoute, sales, grants, eventQuote].some(pattern => pattern.test(req.path))) return '';
+  if (!config || ![cookieRoute, sales, eventQuote].some(pattern => pattern.test(req.path))) return '';
   if (!['GET', 'HEAD'].includes(req.method) && !sameOrigin(req, config)) return '';
   return new RegExp(`(?:^|;\\s*)${cookie}=([a-f0-9]{64})(?:;|$)`).exec(req.get('cookie') || '')?.[1] || '';
 }
 
-function allowed(actor) {
-  return actor?.role === 'admin' || permissions.some(permission => access.has(actor, permission));
+function staffMember(actor) {
+  return actor?.role === 'admin' || actor?.role === 'staff';
 }
 
 function eventAccess(db, actor, row) {
@@ -90,7 +88,7 @@ function overview(db, actor, scope) {
   };
 }
 
-function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin }) {
+function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin, publicUrl }) {
   function shell(req, res, next) {
     if (!settings(req)) return next();
     res.set({
@@ -114,19 +112,35 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin 
   function member(req, res, next) {
     const actor = getSession(req);
     if (!actor || actor.audience !== 'crm') return res.sendStatus(401);
-    if (!allowed(actor)) return res.sendStatus(403);
+    if (!staffMember(actor)) return res.sendStatus(403);
     req.crmActor = actor;
     return next();
   }
   const publicActor = actor => ({ name: actor.name, email: actor.email, role: actor.role, permissions: actor.permissions });
   const cookieOptions = config => ({ httpOnly: true, secure: config.secure, sameSite: 'strict', path: '/api' });
 
+  app.get('/api/crm/config', context, (req, res) => {
+    const fallback = req.crmConfig.dedicated ? 'https://creationarty.com' : req.crmConfig.origin;
+    let website = new URL(fallback);
+    try {
+      const configured = new URL(publicUrl());
+      if (['https:', 'http:'].includes(configured.protocol) && !configured.username && !configured.password) website = configured;
+    } catch { /* Use the local storefront or Arty's public site when a URL is unconfigured. */ }
+    if (website.origin === req.crmConfig.origin && req.crmConfig.dedicated) website.pathname = '/index.html';
+    website.search = '';
+    website.hash = '/forgot-password';
+    const passwordRecoveryUrl = website.href;
+    website.searchParams.set('staff', 'access');
+    website.hash = '/admin';
+    return res.json({ passwordRecoveryUrl, staffAdminUrl:website.href });
+  });
+
   app.post('/api/crm/login', context, async (req, res, next) => {
     try {
       const credentials = await passwordLogin(req.body);
       if (!credentials) return res.sendStatus(401);
       const { db, user, actor } = credentials;
-      if (user.accountDisabledAt || !allowed(actor)) return res.sendStatus(403);
+      if (user.accountDisabledAt || !staffMember(actor)) return res.sendStatus(403);
       const previous = sessionToken(req);
       if (previous) db.sessions = db.sessions.filter(row => row.tokenHash !== hash(previous));
       const token = issue(db, user, 'crm');

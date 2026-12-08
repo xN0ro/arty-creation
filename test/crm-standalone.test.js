@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { EventEmitter } = require('node:events');
+const https = require('node:https');
 const bcrypt = require('bcryptjs');
 
 const temp = mkdtempSync(join(tmpdir(),'arty-standalone-'));
@@ -48,10 +50,10 @@ after(async()=>{
 });
 
 function request(path,options={}) {
-  const {body,cookie,method=body?'POST':'GET',from=origin,token}=options;
+  const {body,cookie,method=body?'POST':'GET',from=origin,token,redirect='manual'}=options;
   return fetch(origin+path,{method,headers:{...(['GET','HEAD'].includes(method)?{}:{Origin:from}),
     ...(body&&{'Content-Type':'application/json'}),...(cookie&&{Cookie:cookie}),...(token&&{Authorization:'Bearer '+token})},
-  ...(body&&{body:JSON.stringify(body)})});
+  ...(body&&{body:JSON.stringify(body)}),redirect});
 }
 async function login(name) {
   const response=await request('/api/crm/login',{body:{email:name+'@example.test',password}});
@@ -77,6 +79,7 @@ test('staff-only sign-in issues an origin-bound cookie and logout revokes its se
   const raw=cookie.split('=')[1];
   assert.equal((await request('/api/users/me',{token:raw})).status,401);
   assert.equal((await request('/api/admin/crm/summary',{token:raw})).status,401);
+  assert.equal((await request('/api/admin/access-grants',{cookie})).status,401);
   assert.equal((await request('/api/crm/logout',{cookie,body:{},from:'https://unrelated.example.test'})).status,403);
   assert.equal((await request('/api/crm/logout',{cookie,body:{}})).status,204);
   assert.equal((await request('/api/crm/session',{cookie})).status,401);
@@ -102,19 +105,80 @@ test('team scope and explicit prospect-to-customer assignment protect website da
   assert.equal(csv.status,200);
   assert.doesNotMatch(await csv.text(),/Other request/);
   assert(readDB().crmAuditEvents.some(row=>row.action==='leads.exported'&&row.actorUserId==='2'));
-  assert.equal((await request('/api/admin/access-grants/rep',{cookie:owner,method:'PUT',body:{permissions:['leads'],active:false}})).status,200);
+  const admin=await request('/api/users/login',{body:{email:'owner@example.test',password}});
+  const {token}=await admin.json();
+  assert.equal((await request('/api/admin/access-grants/rep',{token,method:'PUT',body:{permissions:['leads'],active:false}})).status,200);
   assert.equal((await request('/api/crm/session',{cookie:rep})).status,401);
 });
 
 test('customer account access survives event quote token expiry',async()=>{
   const user=await request('/api/users/login',{body:{email:'shopper@example.test',password}});
   const {token}=await user.json();
-  const quote=await request('/api/event-requests/3/account-quote',{token});
-  assert.equal(quote.status,200);
-  const data=await quote.json();
-  assert(!data.activeLink);
-  const pdf=await request('/api/event-requests/3/account-quote.pdf',{token});
+  const profile=await request('/api/event-requests/mine',{token});
+  const quote=(await profile.json()).find(row=>row.id===3);
+  assert.equal(quote.quoteLinkAvailable,false);
+  assert.equal(quote.quoteDocumentAvailable,true);
+  assert.equal((await request('/api/event-requests/3/quote-link',{token})).status,404);
+  const pdf=await request('/api/event-requests/3/agreement.pdf',{token});
   assert.equal(pdf.status,200);
   assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
-  assert.equal((await request('/api/event-requests/2/account-quote.pdf',{token})).status,404);
+  assert.equal((await request('/api/event-requests/2/agreement.pdf',{token})).status,404);
+});
+
+test('an invitation created in Arty Admin provides the same credentials and permissions in the CRM',async t=>{
+  const variables={ARTY_CRM_MAIL_DISABLED:'0',RESEND_API_KEY:'re_synthetic_crm',EMAIL_FROM:'Arty <sender@example.test>',ARTY_PUBLIC_URL:origin};
+  const previous=Object.fromEntries(Object.keys(variables).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,variables);
+  t.after(()=>{
+    for(const [key,value] of Object.entries(previous)){
+      if(value===undefined)delete process.env[key];
+      else process.env[key]=value;
+    }
+  });
+  const sent=new Map();
+  t.mock.method(https,'request',(options,callback)=>{
+    assert.equal(options.hostname,'api.resend.com');
+    const outgoing=new EventEmitter();
+    let body='';
+    outgoing.setTimeout=()=>outgoing;
+    outgoing.write=chunk=>{body+=chunk;};
+    outgoing.end=()=>queueMicrotask(()=>{
+      sent.set(options.headers['Idempotency-Key'],JSON.parse(body));
+      const incoming=new EventEmitter();
+      incoming.statusCode=200;
+      callback(incoming);
+      incoming.emit('data','{"id":"synthetic-message"}');
+      incoming.emit('end');
+    });
+    return outgoing;
+  });
+  const admin=await request('/api/users/login',{body:{email:'owner@example.test',password}});
+  const {token}=await admin.json();
+  const email='new-staff@example.test';
+  const created=await request('/api/admin/access-grants',{token,body:{email,name:'New Staff',permissions:['products'],crmTeamId:'studio'}});
+  assert.equal(created.status,200);
+  const {grant,emailStatus}=await created.json();
+  assert.equal(emailStatus,'sent');
+  assert.equal(grant.crmTeamId,'studio');
+  const pending=await request('/api/crm/login',{body:{email,password}});
+  assert.equal(pending.status,401);
+  const invite=[...sent.values()].find(mail=>mail.to.includes(email));
+  const invitationToken=invite.html.match(/staff-invite\/accept\?token=([a-f0-9]{64})/)[1];
+  const accepted=await request('/api/staff-invite/accept?token='+invitationToken);
+  assert.equal(accepted.status,302);
+  assert.match(accepted.headers.get('location'),/#\/forgot-password$/);
+  assert.equal((await request('/api/users/forgot-password',{body:{email}})).status,200);
+  const reset=[...sent.values()].find(mail=>mail.html.includes('#/reset-password?token='));
+  const resetToken=reset.html.match(/#\/reset-password\?token=([a-f0-9]{64})/)[1];
+  assert.equal((await request('/api/users/reset-password',{body:{token:resetToken,password,confirmPassword:password}})).status,200);
+  const websiteLogin=await request('/api/users/login',{body:{email,password}});
+  assert.equal((await websiteLogin.json()).user.role,'staff');
+  const cookie=await login('new-staff');
+  assert.equal((await request('/api/crm/website/orders',{cookie})).status,403);
+  const grantPath='/api/admin/access-grants/'+grant.id;
+  assert.equal((await request(grantPath,{token,method:'PUT',body:{permissions:['orders']}})).status,200);
+  assert.equal((await request('/api/crm/website/orders',{cookie})).status,200);
+  assert.equal((await request(grantPath,{token,method:'DELETE'})).status,200);
+  assert.equal((await request('/api/crm/session',{cookie})).status,401);
+  assert.equal(readDB().users.filter(user=>user.email===email).length,1);
 });
