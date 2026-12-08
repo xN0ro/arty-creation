@@ -172,6 +172,14 @@ async function agreementPdf(agreement,language=agreement.language||'fr'){
   heading(t(language,'Totaux en dollars canadiens','Totals in Canadian dollars'));
   for(const [name,amount] of rows(s,language))doc.text(name+'  '+currency(amount,language));
   if(s.paymentMethod)doc.text(t(language,'Paiement','Payment')+' · '+s.paymentMethod);
+  if(agreement.eventPaymentSummary){
+    const payment=agreement.eventPaymentSummary;
+    heading(t(language,'Historique de paiement','Payment confirmation'));
+    doc.text(t(language,'Montant reçu','Amount received')+'  '+currency(payment.received,language));
+    if(payment.refunded>0)doc.text(t(language,'Remboursé','Refunded')+'  '+currency(payment.refunded,language));
+    if(payment.pending>0)doc.text(t(language,'Remboursement en cours','Refund pending')+'  '+currency(payment.pending,language));
+    doc.text(t(language,'Montant net reçu','Net amount received')+'  '+currency(payment.net,language));
+  }
   for(const policy of s.policies){
     const version=policy.locales[language];heading(version.title);
     doc.fontSize(8).text(policy.id+(policy.effectiveDate?' · '+policy.effectiveDate:'')).moveDown(.5).fontSize(10);

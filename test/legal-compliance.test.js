@@ -273,3 +273,62 @@ test('analytics and written marketing attribution require corresponding signed c
   assert.equal(saved.firstTouch.gclid,undefined);
   assert.equal(saved.firstTouch.landingPage,undefined);
 });
+
+test('private quote email, payment and verified customer profile use the same event',async()=>{
+  const customerToken='quote-owner-session',otherToken='quote-other-session',unverifiedToken='quote-unverified-session';
+  const event={...eventRow(),userId:null};
+  const seed=h.server.readDB();
+  h.seed({
+    users:[...seed.users,
+      {id:201,email:event.email,name:'Example Customer',role:'user',provider:'local',emailVerifiedAt:'2026-01-01T00:00:00Z'},
+      {id:202,email:'other@example.test',name:'Other',role:'user',provider:'local',emailVerifiedAt:'2026-01-01T00:00:00Z'},
+      {id:203,email:'unverified@example.test',name:'Unverified',role:'user',provider:'local'}],
+    sessions:[...seed.sessions,
+      {userId:201,email:event.email,tokenHash:h.hash(customerToken)},
+      {userId:202,email:'other@example.test',tokenHash:h.hash(otherToken)},
+      {userId:203,email:'unverified@example.test',tokenHash:h.hash(unverifiedToken)}],
+    eventRequests:[event]
+  });
+  const issued=await issue();
+  assert.equal(issued.status,200,JSON.stringify(issued.data));
+  const token=tokenOf(issued),url='/event-quotes/'+token,base='/event-requests/41';
+  assert.equal(issued.data.emailStatus,'sent');
+  assert.ok([...h.provider.emails.values()].some(mail=>mail.to.includes(event.email)&&mail.html?.includes(issued.data.paymentLink)&&mail.attachments?.length));
+  const quote=await h.api(url);
+  assert.equal(quote.data.proposalSummary.name,event.eventType);
+  assert.equal(quote.data.proposalSummary.time,event.eventTime);
+  assert.ok(quote.data.proposal.fr.includes('SYNTHETIC-41'));
+  const mine=await h.api('/event-requests/mine',{token:customerToken});
+  assert.equal(mine.status,200);assert.equal(mine.data.length,1);
+  assert.equal(mine.data[0].quoteLinkAvailable,true);
+  assert.equal(mine.data[0].quoteDocumentAvailable,true);
+  assert.ok(!JSON.stringify(mine.data).includes(token));
+  assert.equal((await h.api(base+'/quote-link',{token:customerToken})).data.path,'#/event-quote/'+token);
+  assert.equal((await h.api(base+'/quote-link',{token:otherToken})).status,404);
+  assert.equal((await h.api(base+'/agreement.pdf',{token:otherToken})).status,404);
+  assert.equal((await h.api(base+'/quote-link',{token:unverifiedToken})).status,404);
+  assert.equal((await h.api(base+'/agreement.pdf')).status,401);
+  assert.equal((await h.api(url+'/payment',{body:{}})).status,409);
+  await acceptQuote(token,'en');
+  const prepared=await h.api(url+'/payment',{body:{}});
+  assert.equal(prepared.status,200,JSON.stringify(prepared.data));
+  const intent=h.provider.intents.get(prepared.data.paymentIntentId);
+  assert.equal(intent.metadata.eventRequestId,'41');
+  assert.equal(intent.amount,Math.round(issued.data.request.quoteAmount*100));
+  Object.assign(intent,h.paid(intent));
+  assert.equal((await h.webhook(intent)).status,200);
+  const paid=await h.api('/event-requests/mine',{token:customerToken});
+  assert.equal(paid.data[0].paymentStatus,'paid');
+  assert.ok(paid.data[0].acceptedAt);
+  const db=h.server.readDB();
+  db.eventRequests[0].paymentLinkExpiresAt='2000-01-01T00:00:00Z';
+  h.server.writeDB(db);
+  assert.equal((await h.api(base+'/quote-link',{token:customerToken})).status,404);
+  const archived=await h.api('/event-requests/mine',{token:customerToken});
+  assert.equal(archived.data[0].quoteLinkAvailable,false);
+  assert.equal(archived.data[0].quoteDocumentAvailable,true);
+  const pdf=await h.api(base+'/agreement.pdf',{token:customerToken});
+  assert.equal(pdf.status,200);
+  assert.match(pdf.headers.get('content-type'),/application\/pdf/);
+  assert.ok(pdf.data.startsWith('%PDF'));
+});

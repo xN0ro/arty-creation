@@ -26,39 +26,79 @@
     setTimeout(()=>URL.revokeObjectURL(href),30000);
   }
   function renderQuote(container,quote,token,actions) {
-    let selected=quote.acceptedAt?language():'fr';
+    let selected=quote.acceptedAt?(quote.agreementLanguage||language()):'fr';
     const url='/api/event-quotes/'+encodeURIComponent(token);
-    const stage=quote.agreementStage;
-    const paid=['paid','refund_pending','refunded'].includes(quote.paymentStatus);
+    const stage=quote.agreementStage,paid=['paid','refund_pending','refunded'].includes(quote.paymentStatus),processing=quote.paymentStatus==='processing';
     const canRespond=Boolean(quote.offer)&&['sent','viewed','modification_requested'].includes(stage);
-    const canPay=!paid&&quote.paymentStatus!=='processing'&&Boolean(quote.acceptedAt)&&['accepted','payment_pending'].includes(stage);
+    const canPay=!paid&&!processing&&Boolean(quote.acceptedAt)&&['accepted','payment_pending'].includes(stage);
     const states={
-      sent:['Proposition envoyée','Proposal sent'],viewed:['Proposition à vérifier','Review your proposal'],
+      sent:['Proposition envoyée','Proposal sent'],viewed:['À accepter','Awaiting acceptance'],
       modification_requested:['Modification demandée','Changes requested'],accepted:['Contrat accepté','Agreement accepted'],
       payment_pending:['Paiement en attente','Payment pending'],fully_paid:['Paiement reçu','Payment received'],
       confirmed:['Événement confirmé','Event confirmed'],declined:['Proposition refusée','Proposal declined'],
-      cancelled:['Proposition annulée','Proposal cancelled'],refunded:['Remboursé','Refunded']
+      cancelled:['Proposition annulée','Proposal cancelled'],refunded:['Remboursé','Refunded'],
+      processing:['Paiement en cours','Payment processing'],refund_pending:['Remboursement en cours','Refund pending'],
+      partial_refund:['Partiellement remboursé','Partially refunded']
     };
-    const state=quote.confirmedAt&&quote.paymentStatus==='paid'?'confirmed':quote.paymentStatus==='refunded'?'refunded':stage;
-    const status=states[state]||states.viewed;
-    container.innerHTML='<div class="event-payment-shell agreement-proposal"><header><a href="/" class="event-payment-brand">'+
-      '<img src="/logoarty.png" alt="Arty Création"></a><strong>'+copy(...status)+'</strong></header><div class="agreement-proposal-content">'+
+    const state=quote.paymentStatus==='refunded'?'refunded':quote.paymentStatus==='refund_pending'?'refund_pending':
+      quote.quoteRefundStatus==='partial_refund'?'partial_refund':processing?'processing':
+      quote.confirmedAt&&quote.paymentStatus==='paid'?'confirmed':quote.paymentStatus==='paid'?'fully_paid':stage;
+    const status=states[state]||states.viewed,summary=quote.proposalSummary||{};
+    const dateText=value=>{
+      if(!value)return '';
+      const raw=String(value),date=new Date(raw.slice(0,10)+'T12:00:00Z');
+      return Number.isNaN(date.getTime())?raw:new Intl.DateTimeFormat(language()==='en'?'en-CA':'fr-CA',{dateStyle:'long',timeZone:'UTC'}).format(date);
+    };
+    const facts=[
+      [copy('Date et heure','Date and time'),[dateText(summary.date||quote.preferredDate),summary.time||quote.eventTime].filter(Boolean).join(' · ')],
+      [copy('Participants','Participants'),summary.guests||quote.guests],
+      [copy('Durée','Duration'),summary.duration],
+      [copy('Lieu','Location'),summary.venue||quote.location]
+    ].filter(([,value])=>value);
+    const stages=[
+      [copy('Proposition','Proposal'),true],[copy('Acceptation','Acceptance'),Boolean(quote.acceptedAt)],
+      [copy('Paiement','Payment'),paid],[copy('Confirmation','Confirmation'),Boolean(quote.confirmedAt)&&quote.paymentStatus==='paid']
+    ];
+    const progress=stages.map(([label,done],i)=>'<li class="'+(done?'is-done':'')+'"><span>'+(done?'✓':i+1)+'</span><b>'+esc(label)+'</b></li>').join('');
+    const recipient=[summary.company,summary.customer].filter(Boolean).join(' · '),contact=summary.email||'info@creationarty.com';
+    const feedback=processing?copy('Votre paiement est en cours de traitement. Actualisez cette page pour vérifier son statut.','Your payment is processing. Refresh this page to check its status.'):
+      state==='confirmed'?copy('Votre événement est confirmé. Retrouvez les détails et votre contrat dans votre compte.','Your event is confirmed. Find your details and agreement in your account.'):
+      state==='fully_paid'?copy('Votre paiement a été reçu. Notre équipe vous confirmera les détails de l’événement.','Your payment has been received. Our team will confirm your event details.'):
+      state==='modification_requested'?copy('Votre demande de modification a été transmise à notre équipe.','Your change request has been sent to our team.'):'';
+    container.innerHTML='<div class="event-payment-shell agreement-proposal quote-experience"><header><a href="/" class="event-payment-brand">'+
+      '<img src="/logoarty.png" alt="Arty Création"></a><div class="quote-header-right"><span>'+copy('Proposition privée et sécurisée','Private, secure proposal')+'</span><strong class="quote-status">'+esc(copy(...status))+'</strong></div></header>'+
+      '<div class="quote-hero"><div class="quote-kicker">'+copy('Votre proposition personnalisée','Your personalized proposal')+'</div><h1>'+esc(summary.name||quote.eventName||copy('Votre événement','Your event'))+'</h1>'+
+      (recipient?'<p class="quote-recipient">'+copy('Préparé pour','Prepared for')+' '+esc(recipient)+'</p>':'')+
+      '<p class="quote-reference">'+esc(quote.reference||'')+(quote.revision?' · '+copy('Révision','Revision')+' '+esc(quote.revision):'')+
+      (summary.expiresAt||quote.quoteExpiresAt?' · '+copy('Valide jusqu’au','Valid until')+' '+esc(dateText(summary.expiresAt||quote.quoteExpiresAt)):'')+'</p>'+
+      '<ol class="quote-progress" aria-label="'+copy('Étapes de la réservation','Booking progress')+'">'+progress+'</ol></div>'+
+      (facts.length?'<div class="quote-facts">'+facts.map(([label,value])=>'<div><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong></div>').join('')+'</div>':'')+
+      '<div class="quote-layout"><div class="agreement-proposal-content">'+
+      '<div class="quote-section-head"><h2>'+copy('Votre proposition','Your proposal')+'</h2><p>'+copy('Les services, les prix et les conditions de votre entente.','Services, pricing and the terms of your agreement.')+'</p>'+
       '<div class="agreement-tools"><a class="btn btn-ghost btn-sm" data-pdf>'+copy('Télécharger le PDF','Download PDF')+
       '</a><button type="button" class="btn btn-ghost btn-sm" data-print>'+copy('Imprimer','Print')+
-      '</button><button type="button" class="btn btn-ghost btn-sm" data-language></button></div><div data-contract></div>'+
+      '</button><button type="button" class="btn btn-ghost btn-sm" data-language></button></div></div><div data-contract></div>'+
       (window.ArtyLegalLinks?.links(['private-events','privacy'])||'')+
-      (canRespond?'<form data-response><div data-choices></div>'+acceptanceChoice()+
+      (canRespond?'<section class="quote-acceptance"><h2>'+copy('Accepter votre proposition','Accept your proposal')+'</h2><form data-response><div data-choices></div>'+acceptanceChoice()+
         '<div class="agreement-tools"><button type="submit" class="btn btn-orange">'+copy('Accepter cette proposition','Accept this proposal')+
         '</button><button type="button" class="btn btn-ghost" data-change>'+copy('Demander une modification','Request changes')+
         '</button><button type="button" class="btn btn-ghost" data-decline>'+copy('Refuser','Decline')+'</button></div></form>'+
         '<form data-change-form hidden><label>'+copy('Modifications souhaitées','Requested changes')+
         '<textarea name="message" maxlength="1400" rows="3" required></textarea></label><button type="submit" class="btn btn-teal">'+
-        copy('Envoyer la demande','Send request')+'</button></form>':'')+
+        copy('Envoyer la demande','Send request')+'</button></form></section>':'')+
+      '<p role="status" data-feedback></p></div><aside class="quote-sidebar"><div class="quote-total-card"><h2>'+copy('Sommaire','Summary')+'</h2>'+
+      (actions.totals?actions.totals(quote):'')+
+      (feedback?'<p class="quote-feedback" role="status">'+esc(feedback)+'</p>':'')+
+      (canRespond?'<button type="button" class="btn btn-orange" data-review>'+copy('Consulter et accepter','Review and accept')+'</button>':'')+
       (canPay?'<button type="button" class="btn btn-orange" id="eventQuotePrepareButton">'+copy('Continuer au paiement','Continue to payment')+
         '</button><div class="event-quote-stripe" id="eventQuoteStripePanel" hidden><div id="event-quote-payment-element"></div>'+
         '<div id="eventQuotePaymentMessage" role="status"></div><button type="button" class="btn btn-orange" id="eventQuotePayButton">'+
         copy('Payer','Pay')+' '+esc(I18n.currency(quote.quoteAmount))+'</button></div>':'')+
-      (paid&&actions.totals?actions.totals(quote):'')+'<p role="status" data-feedback></p></div></div>';
+      (processing?'<button type="button" class="btn btn-ghost" data-refresh>'+copy('Actualiser le statut','Refresh status')+'</button>':'')+
+      '<div class="quote-stripe-trust"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 018 0v4"/></svg><span>'+copy('Paiement sécurisé par Stripe','Secure payment powered by Stripe')+'</span></div>'+
+      '<a class="quote-account-link" href="#/profile">'+copy('Retrouver mes devis dans mon compte','View my quotes in my account')+'</a></div>'+
+      '<div class="quote-contact-card"><h3>'+copy('Une question?','Have a question?')+'</h3><p>'+copy('Notre équipe est là pour vous aider.','Our team is here to help.')+'</p>'+
+      '<a href="mailto:'+esc(contact)+'">'+esc(contact)+'</a>'+(summary.phone?'<a href="tel:'+esc(String(summary.phone).replace(/[^+0-9]/g,''))+'">'+esc(summary.phone)+'</a>':'')+'</div></aside></div></div>';
     const form=container.querySelector('[data-response]'),edit=container.querySelector('[data-change-form]');
     const lang=container.querySelector('[data-language]');
     function display(){
@@ -73,12 +113,18 @@
     }
     lang.addEventListener('click',()=>{selected=selected==='fr'?'en':'fr';display();});
     container.querySelector('[data-print]').addEventListener('click',()=>window.print());
+    container.querySelector('[data-review]')?.addEventListener('click',()=>{
+      form?.scrollIntoView({behavior:'auto',block:'center'});
+      form?.elements.accepted?.focus({preventScroll:true});
+    });
+    container.querySelector('[data-refresh]')?.addEventListener('click',()=>location.reload());
     async function respond(action,details={}){
       const buttons=Array.from(container.querySelectorAll('form button'));
       buttons.forEach(button=>button.disabled=true);
       try{
         const data=await request(url+'/respond',{action,revision:quote.revision,...details},{'Content-Type':'application/json'});
         actions.update(data);
+        container.querySelector('.quote-total-card')?.scrollIntoView({behavior:'auto',block:'nearest'});
       }catch(error){container.querySelector('[data-feedback]').textContent=error.message;}
       finally{buttons.forEach(button=>button.disabled=false);}
     }
