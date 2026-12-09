@@ -77,6 +77,10 @@ Render’s published rates put entry-level paid PostgreSQL compute at **US$6/mon
 
 ### Staging verification and rollback
 
+The one-week review uses `render.crm-staging.yaml` from `feature/arty-crm-standalone`. It creates one web service with a 1 GB disk and one internal-only PostgreSQL database in Ohio. Render generates the access key and reviewer password. The startup script loads synthetic records on first boot, and its gate closes seven days after initialization. After review, remove both staging resources in Render to end billing.
+
+Retrieve `ARTY_STAGING_ACCESS_KEY` and `ARTY_STAGING_REVIEW_PASSWORD` from the staging service's **Environment** settings. Open the service's `onrender.com` URL, enter the access key, then sign in as `reviewer@example.test` using the reviewer password. This initial review setup keeps external providers disabled. Verify provider integrations as a separate staging configuration when test credentials are available.
+
 1. Apply CRM migrations to the independent staging database before enabling CRM. After boot, check the storefront through `GET /api/config` and verify CRM separately in **Settings → Release configuration** using a synthetic administrator. Test a salesperson and a revoked staff session against the same staging deployment.
 2. Start with a Stripe test account, test signing secret and synthetic payment records. Verify one capture per accepted quote, duplicate webhook delivery, a partial refund and the customer account's quote and receipt access after link expiry. Any webhook endpoint opened for testing must keep Stripe signature verification enabled.
 3. Connect one approved Google Workspace test mailbox. Verify the OAuth redirect, encrypted token storage, drafts, send and sync using test recipients, Calendar and staff disconnection. Enable mail and calendar capabilities only during the corresponding provider check. Save the test result and restore the initial outbound settings afterward.

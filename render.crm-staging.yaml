@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: arty-crm-staging
+    runtime: node
+    plan: 0.5c-512mb
+    region: ohio
+    branch: feature/arty-crm-standalone
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --no-audit --no-fund
+    startCommand: node scripts/crm-staging.cjs
+    healthCheckPath: /__staging/health
+    disk:
+      name: arty-crm-staging-website
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ARTY_STAGING_DATABASE_URL
+        fromDatabase:
+          name: arty-crm-staging-db
+          property: connectionString
+      - key: ARTY_STAGING_ACCESS_KEY
+        generateValue: true
+      - key: ARTY_STAGING_REVIEW_PASSWORD
+        generateValue: true
+
+databases:
+  - name: arty-crm-staging-db
+    databaseName: arty_crm_staging
+    plan: 0.1c-256mb
+    region: ohio
+    postgresMajorVersion: '18'
+    diskSizeGB: 1
+    storageAutoscalingEnabled: false
+    ipAllowList: []

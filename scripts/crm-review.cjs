@@ -36,9 +36,10 @@ async function checkAndMigrate({url,name}) {
   }
 }
 
-async function seedSales(origin,admin,password,server) {
+async function seedSales(origin,admin,password,server,internalOrigin=origin) {
+  const request=(url,options={})=>fetch(internalOrigin+url,{...options,signal:AbortSignal.timeout(5000)});
   const post=async(url,body,method='POST',headers={})=>{
-    const result=await fetch(origin+url,{method,headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+    const result=await request(url,{method,headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
     if(!result.ok)throw new Error('Synthetic setup failed at '+url+' ('+result.status+').');
     return result;
   };
@@ -72,7 +73,7 @@ async function seedSales(origin,admin,password,server) {
   });
   const issued=await call('/quotes/'+sampleQuote.id+'/issue',{revision:sampleQuote.revision});
   const proposalAuth={Authorization:'Bearer '+issued.sharePath.split('#').at(-1)};
-  const proposalResponse=await fetch(origin+'/api/sales-quote',{headers:proposalAuth});
+  const proposalResponse=await request('/api/sales-quote',{headers:proposalAuth});
   if(!proposalResponse.ok)throw new Error('The example quote could not be loaded.');
   const proposal=await proposalResponse.json();
   await post('/api/sales-quote/decision',{
@@ -99,12 +100,9 @@ async function seedSales(origin,admin,password,server) {
   },'PUT');
 }
 
-async function main() {
-  const config=options();
-  await checkAndMigrate(config);
-  const dataDir=mkdtempSync(join(tmpdir(),'arty-crm-review-'));
-  const admin='reviewer@example.test';
-  const password=randomBytes(12).toString('base64url');
+const admin='reviewer@example.test';
+
+function seedWebsite(dataDir,password) {
   const stamp=new Date().toISOString();
   writeFileSync(join(dataDir,'db.json'),JSON.stringify({
     adminEmails:[admin],users:[
@@ -119,9 +117,12 @@ async function main() {
     supportRequests:[{id:'REVIEW-SUPPORT',userId:3,subject:'Workshop material delivery',status:'nouvelle',priority:'normal',
       message:'Could you confirm the delivery timing?',customer:{name:'Jules Nguyen',email:'jules@example.test'},createdAt:stamp}],
     kits:[],events:[],bookings:[],crmCustomers:{},
-  }));
+  }),{flag:'wx',mode:0o600});
+}
+
+function configureReview(dataDir,config) {
   Object.assign(process.env,{
-    NODE_ENV:'development',ARTY_DB_PATH:'',ARTY_DATA_DIR:dataDir,ARTY_CRM_ENABLED:'1',ARTY_CRM_ORIGIN:config.origin,
+    ARTY_DB_PATH:'',ARTY_DATA_DIR:dataDir,ARTY_CRM_ENABLED:'1',ARTY_CRM_ORIGIN:config.origin,
     ARTY_PUBLIC_URL:config.origin,ARTY_CRM_SALES_DATABASE_URL:config.url.href,ARTY_CRM_SALES_DATABASE_NAME:config.name,
     ARTY_CRM_MAIL_DISABLED:'1',ARTY_CRM_TRANSACTIONAL_EMAIL:'0',ARTY_CRM_QUOTE_PAYMENTS:'0',ARTY_CRM_AUTOMATION_ENABLED:'0',
     ARTY_CRM_DRAFT_MODEL_URL:'',ARTY_CRM_DRAFT_MODEL:'',
@@ -130,6 +131,16 @@ async function main() {
     GOOGLE_CALENDAR_CLIENT_ID:'',GOOGLE_CALENDAR_CLIENT_SECRET:'',GOOGLE_CALENDAR_ACCESS_TOKEN:'',
     GOOGLE_CALENDAR_SERVICE_ACCOUNT_EMAIL:'',GOOGLE_CALENDAR_PRIVATE_KEY:'',GOOGLE_CLIENT_ID:'',
   });
+}
+
+async function main() {
+  const config=options();
+  await checkAndMigrate(config);
+  const dataDir=mkdtempSync(join(tmpdir(),'arty-crm-review-'));
+  const password=randomBytes(12).toString('base64url');
+  seedWebsite(dataDir,password);
+  process.env.NODE_ENV='development';
+  configureReview(dataDir,config);
   const server=require('../server');
   const {app}=server;
   const listener=await new Promise((resolve,reject)=>{
@@ -149,4 +160,5 @@ async function main() {
     throw error;
   }
 }
-main().catch(error=>{console.error(error.message);process.exitCode=1;});
+if(require.main===module)main().catch(error=>{console.error(error.message);process.exitCode=1;});
+module.exports={admin,seedWebsite,seedSales,configureReview};
