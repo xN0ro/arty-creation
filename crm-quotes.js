@@ -16,9 +16,10 @@ const hash = token => createHash('sha256').update(token).digest('hex');
 const expired = snapshot => snapshot.expiresOn < clock().slice(0,10);
 
 function createQuotes(pool, authorize, change, readDb, payments) {
-  async function quote(client, id) {
-    const { rows:[saved] } = await client.query(`SELECT q.*,v.snapshot,v.contract,v.agreement,v.change_request FROM ${q} q JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
-      WHERE q.id=$1`,[f.uuid(id)]);
+  async function quote(client, id, lock=false) {
+    const { rows:[saved] } = await client.query(`SELECT q.*,v.snapshot,v.contract,v.agreement,v.change_request,o.archived_at AS opportunity_archived
+      FROM ${q} q JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
+      JOIN arty_crm.sales_record o ON o.id=q.opportunity_id WHERE q.id=$1 ${lock?'FOR UPDATE OF q':''}`,[f.uuid(id)]);
     if (!saved) f.missing();
     return saved;
   }
@@ -40,6 +41,7 @@ function createQuotes(pool, authorize, change, readDb, payments) {
     };
     if (privateView) {
       output.opportunityId=row.opportunity_id;
+      output.accountLinked=Boolean(row.website_user_id);
       output.payment=payments.status(publicContext(row));
       output.changeRequest=row.change_request || '';
     }
@@ -151,17 +153,16 @@ function createQuotes(pool, authorize, change, readDb, payments) {
     return { ...view(row), payment:row.status==='accepted'?payment:{ state:'none' },
       changeRequested:Boolean(row.change_request),
       ...(visibleContract && { terms:{fr:agreements.agreementBody(visibleContract,'fr',row.id),en:agreements.agreementBody(visibleContract,'en',row.id)} }),
-      ...(row.status==='issued' && contract && { offer:agreements.offer(contract) }),
-      payable:row.status==='accepted'&&!expired(row.snapshot)&&payments.canPay(publicContext(row)) };
+      ...(row.status==='issued' && !row.opportunity_archived && !expired(row.snapshot) && contract && { offer:agreements.offer(contract) }),
+      canDecide:row.status==='issued'&&!row.opportunity_archived&&!expired(row.snapshot),
+      payable:row.status==='accepted'&&!row.opportunity_archived&&!expired(row.snapshot)&&payments.canPay(publicContext(row)) };
   }
 
-  async function decide(token,input) {
-    return transaction(pool,async client=>{
-      const row=await publicRow(client,token,true);
+  async function decideQuote(client,row,input) {
       const decision=f.text(input.decision,20), name=f.text(input.name,180);
       if (!['accepted','declined','request_change'].includes(decision)||!name) f.invalid();
       if (row.status===decision) return view(row);
-      if (row.status!=='issued'||expired(row.snapshot)) f.conflict('This quote can no longer be changed.', 'Ce devis ne peut plus être modifié.');
+      if (row.status!=='issued'||row.opportunity_archived||expired(row.snapshot)) f.conflict('This quote can no longer be changed.', 'Ce devis ne peut plus être modifié.');
       if (decision==='request_change') {
         const message=f.text(input.message || '',1400);
         if (!message) f.invalid();
@@ -182,7 +183,10 @@ function createQuotes(pool, authorize, change, readDb, payments) {
       await client.query(`INSERT INTO arty_crm.sales_history (record_id,actor_user_id,action,value)
         VALUES ($1,'customer',$2,$3)`,[row.opportunity_id,decision==='accepted'?'quoteAccepted':'quoteDeclined',row.id]);
       return view({...saved,snapshot:row.snapshot});
-    });
+  }
+
+  async function decide(token,input) {
+    return transaction(pool,async client=>decideQuote(client,await publicRow(client,token,true),input));
   }
 
   async function pay(token) {
@@ -200,29 +204,51 @@ function createQuotes(pool, authorize, change, readDb, payments) {
     return history.rows[0];
   }
 
-  function customerAccount(userId) {
-    const user=(readDb().users || []).find(item=>String(item.id)===String(userId));
+  function customerAccount(userId,db=readDb()) {
+    const user=(db.users || []).find(item=>String(item.id)===String(userId));
     if (!user || user.accountDisabledAt || !ownsMailbox(user)) f.missing();
     return user;
   }
 
   async function accountList(userId) {
-    const user=customerAccount(userId);
-    const {rows}=await pool.query(`SELECT q.*,v.snapshot FROM ${q} q JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
+    const db=readDb(), user=customerAccount(userId,db);
+    const {rows}=await pool.query(`SELECT q.*,v.snapshot,v.change_request FROM ${q} q JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
       WHERE q.website_user_id=$1 AND v.snapshot->>'email'=$2 AND q.pipeline_id<>'event' AND q.status<>'draft'
       ORDER BY q.issue_time DESC LIMIT 100`,[String(userId),user.email.toLowerCase()]);
     return rows.map(row=>({ id:row.id, status:view(row).status, title:row.snapshot.title, revision:row.revision,
-      totalCents:row.snapshot.totalCents, payment:payments.status(publicContext(row)) }));
+      expiresOn:row.snapshot.expiresOn,expired:expired(row.snapshot),changeRequested:Boolean(row.change_request),
+      totalCents:row.snapshot.totalCents,pipeline:row.pipeline_id,
+      payment:payments.status(publicContext(row),db),order:payments.customerOrder(publicContext(row),db) }));
+  }
+
+  async function accountRow(client,userId,id,lock=false) {
+    const row=await quote(client,id,lock);
+    const user=customerAccount(userId);
+    if (row.status==='draft'||row.pipeline_id==='event'||row.website_user_id!==String(userId)||row.snapshot.email!==user.email.toLowerCase()) f.missing();
+    return row;
   }
 
   async function accountQuote(userId,id,includeAgreement=false) {
-    const row=await quote(pool,id);
-    const user=customerAccount(userId);
-    if (row.status==='draft'||row.pipeline_id==='event'||row.website_user_id!==String(userId)||row.snapshot.email!==user.email.toLowerCase()) f.missing();
-    return { ...customerView(row), payable:false, ...(includeAgreement && { agreement:row.agreement }) };
+    const row=await accountRow(pool,userId,id);
+    return { ...customerView(row),order:payments.customerOrder(publicContext(row)), ...(includeAgreement && { agreement:row.agreement }) };
   }
 
-  return { list,detail,create,revise,issue,customer,decide,pay,version,accountList,accountQuote };
+  async function decideAccount(userId,id,input) {
+    return transaction(pool,async client=>{
+      const row=await accountRow(client,userId,id,true);
+      revision(input.revision,row.revision);
+      return decideQuote(client,row,input);
+    });
+  }
+
+  async function payAccount(userId,id,input) {
+    const row=await accountRow(pool,userId,id);
+    revision(input.revision,row.revision);
+    if (!customerView(row).payable) f.conflict('An accepted, active quote is required.', 'Un devis accepté et actif est requis.');
+    return payments.pay(publicContext(row));
+  }
+
+  return { list,detail,create,revise,issue,customer,decide,pay,version,accountList,accountQuote,decideAccount,payAccount };
 }
 
 module.exports = { createQuotes };

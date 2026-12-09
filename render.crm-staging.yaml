@@ -24,6 +24,8 @@ services:
         generateValue: true
       - key: ARTY_STAGING_REVIEW_PASSWORD
         generateValue: true
+      - key: ARTY_STAGING_CUSTOMER_PASSWORD
+        generateValue: true
 
 databases:
   - name: arty-crm-staging-db

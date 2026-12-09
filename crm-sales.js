@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { transaction, lockNamespace } = require('./db/postgres');
 const { clock } = require('./crm-workflow');
 const f = require('./crm-sales-fields');
+const { applyProgress } = require('./crm-pipeline-progress');
 
 const records = 'arty_crm.sales_record';
 const history = 'arty_crm.sales_history';
@@ -56,6 +57,8 @@ function present(row, ctx) {
   return {
     id: row.id, kind: row.kind, name: row.name, details, revision: row.revision,
     pipeline: row.pipeline_id || '', pipelineStage: row.stage_id || '',
+    pipelineAutomatic: row.pipeline_auto !== false, pipelineProgress: row.progress || null,
+    manualPipelineStage: row.manual_stage_id || row.stage_id || '',
     archived: Boolean(row.archived_at), merged: Boolean(row.merged_into_id), converted: Boolean(row.converted),
     owner: assignee ? { name: assignee.name, email: assignee.email } : null,
     createdAt: row.created_at, updatedAt: row.updated_at,
@@ -81,7 +84,7 @@ function criteria(query) {
   };
 }
 
-function createService(pool, authorize) {
+function createService(pool, authorize, readDb) {
   async function change(actor, work) {
     return transaction(pool, async client => {
       // Serialize graph changes, including merge, conversion and attachment quotas.
@@ -111,8 +114,9 @@ function createService(pool, authorize) {
        AND ($9='' OR owner_user_id=$9)
        ORDER BY ${c.order} LIMIT $10 OFFSET $11`,
     [ctx.scope.all, ctx.ids, c.kind, c.archived, c.term, c.stage, c.priority, c.due, ownerId, pageSize + 1, pageSize * (c.page - 1)]);
+    const display = await applyProgress(pool,ctx,rows.slice(0,pageSize),readDb());
     ensureScope(ctx, authorize(actor));
-    return { records: rows.slice(0, pageSize).map(row => present(row, ctx)), more: rows.length > pageSize };
+    return { records: display.map(row => present(row, ctx)), more: rows.length > pageSize };
   }
 
   async function related(client, ctx, row, page) {
@@ -142,9 +146,10 @@ function createService(pool, authorize) {
     const { rows: parents } = await pool.query(`SELECT id,kind,name,owner_user_id,archived_at FROM ${records}
       WHERE id=ANY($1::uuid[]) AND ($2 OR owner_user_id=ANY($3::text[]))`,
     [[row.company_id, row.contact_id].filter(Boolean), latest.scope.all, latest.ids]);
+    const [display] = await applyProgress(pool,latest,[row],readDb());
     ensureScope(latest, authorize(actor));
     return {
-      ...present(row, latest),
+      ...present(display, latest),
       companyId: parents.find(link => link.id === row.company_id)?.id || '',
       contactId: parents.find(link => link.id === row.contact_id)?.id || '',
       parents: parents.map(link => scopedLink(link, latest)),

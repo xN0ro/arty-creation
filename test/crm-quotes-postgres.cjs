@@ -28,7 +28,7 @@ const prefix=randomUUID().slice(0,8);
 const future=new Date(Date.now()+10*86400000).toISOString().slice(0,10);
 const tokenFor=name=>prefix+'-session-'+name;
 const email=name=>name+'@example.test';
-const roles=[['admin',101,''],['rep',102,'studio'],['other',103,'outside']];
+const roles=[['admin',101,''],['rep',102,'studio'],['other',103,'outside'],['client',104,'']];
 const fixtureTime='2026-01-01T00:00:00Z';
 const sessions=new Map();
 let listener,origin,creates=0,legacyIntent=null;
@@ -190,6 +190,88 @@ test('quote updates preserve revisions and protect customer terms and PDFs',asyn
   await request(api+'/decision',{token:expiredToken,...post({name:'Sample customer',decision:'accepted'},404)});
 });
 
+test('pipeline uses recorded contact and retains manual control',async()=>{
+  const record=await opp('partnership',{name:'Contact evidence '+prefix});
+  const path=card(record.id);
+  await call(path+'/history',post({method:'note',body:'Remember to reach out.'},204));
+  assert.equal((await call(path)).pipelineStage,'prospecting');
+  await call(path+'/history',post({method:'call',body:'Called the customer.'},204));
+  const contacted=await call(path);
+  assert.equal(contacted.pipelineStage,'contacted');
+  assert.equal(contacted.pipelineProgress.reason,'contact');
+  const board=await call('/pipelines/partnership/board?q=Contact%20evidence');
+  assert.equal(board.records.find(row=>row.id===record.id).pipelineStage,'contacted');
+  const manual=await call(path+'/pipeline',patch({
+    pipeline:'partnership',stage:'prospecting',revision:contacted.revision,automatic:false,
+  }));
+  await call(path+'/history',post({method:'email',body:'Sent a follow-up.'},204));
+  assert.equal((await call(path)).pipelineStage,'prospecting');
+  await call(path+'/pipeline',patch({pipeline:'partnership',stage:'prospecting',revision:manual.revision,automatic:true}));
+  assert.equal((await call(path)).pipelineStage,'contacted');
+});
+
+test('verified customer account can review, accept, pay and follow its own quoted shipment',async()=>{
+  const admin=(options={})=>({...options,actor:'admin'});
+  const contact=await call('/records',admin(post({kind:'contact',websiteUserId:'104',
+    details:{firstName:'Client',email:email('client')}},201)));
+  const opportunity=await call('/records',admin(post({kind:'opportunity',name:'Account quote '+prefix,contactId:contact.id},201)));
+  const recordPath=card(opportunity.id);
+  await call(recordPath+'/pipeline',admin(patch({pipeline:'product',stage:'new',revision:opportunity.revision})));
+  const proposal=await call(recordPath+'/quotes',admin(post(doc({
+    title:'Account proposal',lines:[{kitId:31,quantity:1,unitCents:2499}],shippingCents:null,
+  }),201)));
+  assert.equal((await call(recordPath,admin())).pipelineStage,'new');
+  await call('/quotes/'+proposal.id+'/issue',admin(post({revision:proposal.revision})));
+  assert.equal((await call(recordPath,admin())).pipelineStage,'quoted');
+  const account='/api/users/quotes', quotePath=account+'/'+proposal.id;
+  const client=(options={})=>({...options,actor:'client'});
+  await request(quotePath,{actor:'other',code:404});
+  await request(quotePath+'/decision',{actor:'other',...post({revision:proposal.revision},404)});
+  assert((await request(account,client())).find(row=>row.id===proposal.id));
+  const display=await request(quotePath,client());
+  assert.equal(display.order,null);
+  assert.equal(display.canDecide,true);
+  assert(!JSON.stringify(display).includes('CONFIDENTIAL-MARGIN'));
+  await request(quotePath+'/decision',client(post({
+    revision:0,name:'Client Test',decision:'declined',
+  },409)));
+  await request(quotePath+'/decision',client(post({
+    revision:proposal.revision,name:'Client Test',decision:'request_change',message:'Please confirm the lead time.',
+  })));
+  assert.equal((await call(recordPath,admin())).pipelineStage,'negotiation');
+  await request(quotePath+'/decision',client(post({
+    revision:proposal.revision,decision:'accepted',name:'Client Test',token:display.offer.token,
+    accepted:true,language:'fr',frenchVersionPresented:true,
+  })));
+  assert.equal((await call(recordPath,admin())).pipelineStage,'payment');
+  assert.equal((await request(quotePath,client())).payable,true);
+  await request(quotePath+'/payment',client(post({revision:proposal.revision})));
+  const orderId='ARTY-Q-'+proposal.id;
+  assert.equal((await request(quotePath,client())).order.state,'awaiting_payment');
+  await webhook('payment_intent.succeeded',{id:'pi_account_fixture',amount:proposal.document.totalCents,amount_received:proposal.document.totalCents,
+    status:'succeeded',currency:'cad',livemode:false,metadata:{orderId,crmQuoteId:proposal.id}});
+  assert.equal((await call(recordPath,admin())).pipelineStage,'payment');
+  process.env.ARTY_CRM_SYNTHETIC_REVIEW='1';
+  try {
+    assert.equal((await call(recordPath,admin())).pipelineStage,'won');
+  } finally {
+    delete process.env.ARTY_CRM_SYNTHETIC_REVIEW;
+  }
+  await request('/api/admin/orders/'+orderId+'/status',admin({
+    method:'PUT',body:{status:'expédiée',tracking:{carrier:'Example carrier',number:'REF-1234',url:'https://tracking.example.test/REF-1234'}},
+  }));
+  const shipped=(await request(account,client())).find(row=>row.id===proposal.id);
+  assert.deepEqual(shipped.order,{id:orderId,state:'shipped'});
+  assert((await request('/api/orders/mine',client())).some(order=>order.id===orderId&&order.tracking.number==='REF-1234'));
+  assert(!(await request('/api/orders/mine',{actor:'other'})).some(order=>order.id===orderId));
+  await pool.query("UPDATE arty_crm.sales_quote_version SET snapshot=jsonb_set(snapshot,'{expiresOn}','\"2000-01-01\"') WHERE quote_id=$1",[proposal.id]);
+  const history=await request(quotePath,client());
+  assert.equal(history.payable,false);
+  assert.equal(history.order.state,'shipped');
+  const agreement=await request(quotePath+'/pdf',client());
+  assert.equal(agreement.subarray(0,5).toString(),'%PDF-');
+});
+
 test('an accepted product quote creates one native order and reconciles capture and expiry',async()=>{
   const record=await opp('product');
   const input=doc({lines:[{kitId:31,quantity:4,unitCents:2499}],shippingCents:null});
@@ -233,6 +315,7 @@ test('the linked event pipeline delegates quotation, agreement and capture to th
   const issued=await request('/api/admin/event-requests/1903/payment-link',{actor:'admin',...post({
     quoteLines:[{description:'Peinture en groupe',quantity:4,unitPrice:25}],quoteAddress:{province:'QC'},
   })});
+  assert.equal((await call(card(record.id))).pipelineStage,'quoted');
   const token=issued.paymentLink.split('/event-quote/')[1];
   const publicPath='/api/event-quotes/'+token;
   const quote=await request(publicPath,{actor:null});
@@ -240,6 +323,7 @@ test('the linked event pipeline delegates quotation, agreement and capture to th
   await request(publicPath+'/payment',{actor:null,...post({},409)});
   await request(publicPath+'/respond',{actor:null,...post({action:'accept',revision:issued.request.quoteRevision,
     token:quote.offer.token,language:'fr',accepted:true,frenchVersionPresented:true})});
+  assert.equal((await call(card(record.id))).pipelineStage,'payment');
   await request(publicPath+'/payment',{actor:null,...post({})});
   assert.equal(legacyIntent.amount,Math.round(issued.request.quoteAmount*100));
   await webhook('payment_intent.succeeded',{...legacyIntent,status:'succeeded',amount_received:legacyIntent.amount});

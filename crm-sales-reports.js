@@ -5,6 +5,7 @@ const f=require('./crm-sales-fields');
 const { ensureScope }=require('./crm-sales-tasks');
 const { clock, zone }=require('./crm-workflow');
 const { confirmedPayment }=require('./stripe-reconciliation');
+const { applyProgress }=require('./crm-pipeline-progress');
 
 const targets='arty_crm.sales_target';
 const cents=value=>{
@@ -98,7 +99,7 @@ function reports(pool,authorize,change,readDb) {
     const ids=team&&ctx.scope.canAssign?ctx.ids:[ctx.actorId];
     const [pipeline,lead,goals]=await Promise.all([
       pool.query(
-        "SELECT r.id,r.owner_user_id,r.details,r.legacy_kind,r.legacy_id,r.pipeline_id,r.stage_id," +
+        "SELECT r.id,r.owner_user_id,r.details,r.legacy_kind,r.legacy_id,r.pipeline_id,r.stage_id,r.pipeline_auto,r.archived_at," +
         "p.name_en AS pipeline_en,p.name_fr AS pipeline_fr,s.name_en AS stage_en,s.name_fr AS stage_fr," +
         "coalesce(s.outcome,CASE WHEN r.details->>'stage' IN ('won','lost') THEN r.details->>'stage' ELSE 'open' END) AS outcome," +
         "to_char(coalesce(h.happened_at,r.created_at) AT TIME ZONE $2,'YYYY-MM') AS transition_month," +
@@ -120,6 +121,8 @@ function reports(pool,authorize,change,readDb) {
       pool.query("SELECT user_id,target_cents AS \"targetCents\",revision FROM "+targets+" WHERE user_id=ANY($1::text[]) AND period=$2",[ids,period.start]),
     ]);
     if(pipeline.rows.length>20000)throw new f.SalesError(503,'The selected scope is too large for this report. Choose your own records.','Cette sélection est trop grande. Choisissez vos propres dossiers.');
+    const website=readDb();
+    const progress=await applyProgress(pool,ctx,pipeline.rows,website);
     const byPerson=new Map(ids.map(id=>[id,{
       id,name:ctx.people.get(id)?.name||'', email:ctx.people.get(id)?.email||'',
       targetCents:null,revision:0,open:0,forecastCents:0,weightedCents:0,probabilityCount:0,won:0,lost:0,
@@ -128,8 +131,9 @@ function reports(pool,authorize,change,readDb) {
     const byStage=new Map();
     const quoteMap=new Map();
     const opportunities=new Map();
-    for(const row of pipeline.rows){
+    for(const row of progress){
       const owner=byPerson.get(row.owner_user_id);
+      const transitionMonth=row.progress?clock(new Date(row.progress.at)).slice(0,7):row.transition_month;
       if(row.outcome==='open'){
         owner.open++;
         if(row.details.closeOn>=period.start&&row.details.closeOn<period.end){
@@ -140,8 +144,8 @@ function reports(pool,authorize,change,readDb) {
             owner.probabilityCount++;
           }
         }
-      } else if(row.transition_month===period.month) owner[row.outcome]++;
-      if(row.outcome==='open'||row.transition_month===period.month){
+      } else if(transitionMonth===period.month) owner[row.outcome]++;
+      if(row.outcome==='open'||transitionMonth===period.month){
         const key=(row.pipeline_id||'')+'/'+(row.stage_id||row.outcome);
         const stage=byStage.get(key)||{ pipeline:row.pipeline_en?{en:row.pipeline_en,fr:row.pipeline_fr}:null,
           label:row.stage_en?{en:row.stage_en,fr:row.stage_fr}:null,outcome:row.outcome,count:0 };

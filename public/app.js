@@ -2965,7 +2965,7 @@ async function renderProfilePage(){
         <div class="account-connection">${profileIcon('lock')}<div><small>Connexion</small><strong>${safeText(provider)}</strong></div></div>
       </aside>
       <main class="account-main">
-        <section class="account-panel" id="panel-orders" data-account-panel="orders"><div class="account-panel-head"><div><span>Commandes</span><h2>Suivi de vos achats</h2><p>Consultez vos commandes, événements privés, paiements et détails de livraison.</p></div><button type="button" class="btn btn-orange btn-sm" onclick="navigate('#/paintings')">Magasiner</button></div><div class="account-summary-grid" id="profileOrderSummary"></div><div id="ordersWrap" class="account-order-list"><div class="account-loading"></div><div class="account-loading"></div></div><div class="account-private-event-section"><div class="account-card-title">${profileIcon('calendar')}<div><h3>Événements privés & devis</h3><p>Retrouvez vos demandes, créations, devis et paiements d’événements privés.</p></div></div><div id="privateEventPurchasesWrap" class="account-private-event-list"><div class="account-loading"></div></div></div></section>
+        <section class="account-panel" id="panel-orders" data-account-panel="orders"><div class="account-panel-head"><div><span>Commandes</span><h2>Suivi de vos achats</h2><p>Consultez vos commandes, événements privés, paiements et détails de livraison.</p></div><button type="button" class="btn btn-orange btn-sm" onclick="navigate('#/paintings')">Magasiner</button></div><div class="account-summary-grid" id="profileOrderSummary"></div><div id="ordersWrap" class="account-order-list"><div class="account-loading"></div><div class="account-loading"></div></div><section id="profileSalesQuotes" class="account-private-event-section" hidden></section><div class="account-private-event-section"><div class="account-card-title">${profileIcon('calendar')}<div><h3>Événements privés & devis</h3><p>Retrouvez vos demandes, créations, devis et paiements d’événements privés.</p></div></div><div id="privateEventPurchasesWrap" class="account-private-event-list"><div class="account-loading"></div></div></div></section>
         <section class="account-panel" id="panel-bookings" data-account-panel="bookings"><div class="account-panel-head"><div><span>Réservations</span><h2>Vos activités ARTY</h2><p>Retrouvez les événements et le nombre de places réservées.</p></div><button type="button" class="btn btn-orange btn-sm" onclick="navigate('#/party')">Voir les événements</button></div><div id="bookingsWrap" class="account-booking-list"><div class="account-loading"></div></div></section>
         <section class="account-panel" id="panel-support" data-account-panel="support"><div class="account-panel-head"><div><span>Service à la clientèle</span><h2>Comment pouvons-nous vous aider?</h2><p>Envoyez une demande et suivez la réponse directement dans votre compte.</p></div></div><div class="account-support-layout"><form class="account-form-card" onsubmit="submitProfileSupport(event)"><div class="account-card-title">${profileIcon('support')}<div><h3>Nouvelle demande</h3><p>Donnez-nous les informations nécessaires pour vous aider.</p></div></div><div class="account-form-grid"><div class="form-group"><label>Sujet</label><select id="supportTopic"><option value="commande">Commande</option><option value="livraison">Livraison</option><option value="produit">Produit</option><option value="paiement">Paiement</option><option value="événement">Événement</option><option value="autre">Autre</option></select></div><div class="form-group"><label>Commande concernée</label><select id="supportOrderId"><option value="">Aucune commande</option></select></div></div><div class="form-group"><label>Objet de la demande</label><input id="supportSubject" maxlength="120" placeholder="Ex: Question concernant la livraison"></div><div class="form-group"><label>Message</label><textarea id="supportMessage" maxlength="2400" placeholder="Expliquez-nous votre demande"></textarea></div><button class="btn btn-orange" id="supportSubmitButton" type="submit">Envoyer la demande</button></form><div class="account-support-history"><div class="account-card-title">${profileIcon('receipt')}<div><h3>Vos demandes</h3><p>Consultez leur statut et les réponses reçues.</p></div></div><div id="supportRequestsWrap"><div class="account-loading"></div></div></div></div></section>
         <section class="account-panel" id="panel-settings" data-account-panel="settings"><div class="account-panel-head"><div><span>Paramètres</span><h2>Informations du compte</h2><p>Gardez vos coordonnées et votre adresse de livraison à jour.</p></div></div><div class="account-settings-grid"><form class="account-form-card account-settings-primary" onsubmit="updateProfile(event)"><div class="account-card-title">${profileIcon('user')}<div><h3>Profil et livraison</h3><p>Ces renseignements simplifient vos prochaines commandes.</p></div></div><div class="account-form-grid"><div class="form-group"><label>Nom complet</label><input id="profileName" value="${safeAttr(currentUser.name||'')}" autocomplete="name"></div><div class="form-group"><label>Téléphone</label><input id="profilePhone" value="${safeAttr(currentUser.phone||'')}" autocomplete="tel" placeholder="Numéro de téléphone"></div></div><div class="form-group"><label>Courriel</label><input value="${safeAttr(currentUser.email||'')}" disabled></div><div class="form-group"><label>Adresse</label><input id="profileAddress" value="${safeAttr(address.line1||'')}" autocomplete="street-address" placeholder="Numéro, rue, appartement"></div><div class="account-form-grid"><div class="form-group"><label>Ville</label><input id="profileCity" value="${safeAttr(address.city||'')}" autocomplete="address-level2"></div><div class="form-group"><label>Province</label><input id="profileProvince" value="${safeAttr(address.province||'QC')}" autocomplete="address-level1"></div><div class="form-group"><label>Code postal</label><input id="profilePostal" value="${safeAttr(address.postal||'')}" autocomplete="postal-code"></div><div class="form-group"><label>Pays</label><input id="profileCountry" value="${safeAttr(address.country||'Canada')}" autocomplete="country-name"></div></div><button class="btn btn-orange" id="profileSaveButton" type="submit">Enregistrer les modifications</button>${window.ArtyLegalLinks?.links(['privacy','privacy-request'])||''}</form><div class="account-settings-stack"><section class="account-form-card"><div class="account-card-title">${profileIcon('lock')}<div><h3>Sécurité et connexion</h3><p>Votre compte est connecté avec ${safeText(provider)}.</p></div></div>${(currentUser.provider==='local'||currentUser.linkedProviders?.includes('local'))?I18n.html`<div class="form-group"><label>Mot de passe actuel</label><div class="account-password-field"><input type="password" id="pCurPw" autocomplete="current-password"><button type="button" onclick="togglePasswordField('pCurPw',this)">Voir</button></div></div><div class="form-group"><label>Nouveau mot de passe</label><div class="account-password-field"><input type="password" id="pNewPw" autocomplete="new-password"><button type="button" onclick="togglePasswordField('pNewPw',this)">Voir</button></div></div><div class="form-group"><label>Confirmer le nouveau mot de passe</label><input type="password" id="pNewPwConfirm" autocomplete="new-password"></div><p class="account-security-note">Laissez les champs vides pour conserver votre mot de passe actuel.</p>`:currentUser.googleLinked?I18n.html`<div class="account-provider-card"><div class="account-provider-mark">G</div><div><strong>Compte Google connecté</strong><span>La sécurité du mot de passe est gérée par Google.</span></div></div>`:''}${renderProfileGoogleLink()}</section><section class="account-form-card account-session-card"><div class="account-card-title">${profileIcon('logout')}<div><h3>Session active</h3><p>Vous êtes actuellement connecté sur cet appareil.</p></div></div><button type="button" class="btn btn-ghost" onclick="logout()">Se déconnecter</button></section></div></div></section>
@@ -3053,31 +3053,77 @@ async function downloadProfileQuote(path,filename){
 }
 async function renderProfileSalesQuotes(wrap){
   const userId=currentUser?.id;
-  if(!userId)return;
-  const quotes=document.createElement('section');
-  wrap.append(quotes);
+  if(!userId||!wrap)return;
   try{
     const response=await artyFetch('/api/users/quotes',{headers:authH()});
     if(!response.ok)return;
     const rows=await response.json();
-    if(!Array.isArray(rows)||!rows.length||currentUser?.id!==userId||!quotes.isConnected)return;
+    if(!Array.isArray(rows)||currentUser?.id!==userId||!wrap.isConnected)return;
     const en=I18n.language()==='en';
+    const T=(english,french)=>en?english:french;
+    const labels={
+      issued:T('Awaiting your decision','En attente de votre décision'),accepted:T('Accepted','Accepté'),
+      declined:T('Declined','Refusé'),expired:T('Expired','Expiré'),paid:T('Payment received','Paiement reçu'),
+      pending:T('Payment pending','Paiement en attente'),refunded:T('Refunded','Remboursé'),
+      cancelled:T('Checkout expired','Paiement expiré'),awaiting_payment:T('Shipping after payment','Livraison après le paiement'),
+      awaiting_shipment:T('Awaiting shipment','En attente d’expédition'),preparing:T('Preparing shipment','Préparation de l’expédition'),
+      shipped:T('Shipped','Expédiée'),delivered:T('Delivered','Livrée'),
+    };
+    wrap.replaceChildren();
+    wrap.hidden=!rows.length;
+    if(!rows.length)return;
     const title=document.createElement('h3');
-    title.textContent=en?'Sales quotes':'Devis commerciaux';
-    quotes.append(title);
+    title.textContent=T('Sales quotes','Devis commerciaux');
+    wrap.append(title);
+    const list=document.createElement('div');
+    list.className='account-order-list';
+    wrap.append(list);
     for(const row of rows){
-      if(!/^[a-f0-9-]{36}$/.test(row.id))continue;
+      if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.id))continue;
       const card=document.createElement('article');
-      card.className='account-order-card';
-      const name=document.createElement('strong');
-      name.textContent=row.title+' · '+I18n.currency(toMoney(row.totalCents/100));
-      const button=document.createElement('button');
-      button.type='button';
-      button.className='btn btn-ghost';
-      button.textContent=en?'Download quote or agreement':'Télécharger le devis ou le contrat';
-      button.onclick=()=>downloadProfileQuote('/api/users/quotes/'+row.id+'/pdf','Arty-'+row.id+'.pdf');
-      card.append(name,button);
-      quotes.append(card);
+      card.className='account-order-card account-sales-quote';
+      const content=document.createElement('div');
+      content.className='account-order-copy';
+      const name=document.createElement('h3');
+      name.textContent=row.title;
+      const status=document.createElement('p');
+      const payment=row.payment?.state;
+      const partial=payment==='paid'&&Number(row.payment?.refundedCents)>0;
+      const delivery=row.order?.state==='cancelled'?T('Shipment cancelled','Expédition annulée'):
+        row.order?.state==='refunded'?'':labels[row.order?.state];
+      const quoteStatus=row.status==='issued'&&row.changeRequested?T('Changes requested','Modifications demandées'):labels[row.status];
+      const paymentDue=row.status==='accepted'&&row.pipeline==='product'&&payment==='none';
+      status.textContent=[quoteStatus,partial?T('Partially refunded','Partiellement remboursé'):labels[payment],
+        paymentDue?(row.expired?T('Payment window expired','Délai de paiement expiré'):labels.pending):'',delivery].filter(Boolean).join(' · ');
+      content.append(name,status);
+      if(row.status==='issued'){
+        const expiry=document.createElement('p');
+        expiry.textContent=T('Valid through ','Valide jusqu’au ')+profileDate(row.expiresOn);
+        content.append(expiry);
+      }
+      const actions=document.createElement('div');
+      actions.className='account-order-actions';
+      const amount=document.createElement('strong');
+      amount.textContent=I18n.currency(toMoney(row.totalCents/100));
+      const detail=document.createElement('a');
+      detail.className='btn btn-ghost btn-sm';
+      detail.href='/sales-quote.html?accountQuote='+row.id;
+      detail.textContent=T('Open quote','Ouvrir le devis');
+      const pdf=document.createElement('button');
+      pdf.type='button';
+      pdf.textContent=row.status==='accepted'?T('Download agreement','Télécharger le contrat'):T('Download quote','Télécharger le devis');
+      pdf.onclick=()=>downloadProfileQuote('/api/users/quotes/'+row.id+'/pdf','Arty-'+row.id+'.pdf');
+      actions.append(amount,detail,pdf);
+      if(row.order&&profileOrders.some(order=>String(order.id)===row.order.id)){
+        const tracking=document.createElement('button');
+        tracking.type='button';
+        tracking.textContent=row.order.state?T('View order and tracking','Voir la commande et le suivi'):
+          T('View order','Voir la commande');
+        tracking.onclick=()=>viewProfileOrder(row.order.id);
+        actions.append(tracking);
+      }
+      card.append(content,actions);
+      list.append(card);
     }
   }catch{}
 }
@@ -3091,6 +3137,7 @@ function renderProfileOrders(){
   const count=document.getElementById('profileOrderCount');if(count)count.textContent=purchaseCount;
   if(!profileOrders.length){wrap.innerHTML=I18n.html`<div class="account-empty compact">${profileIcon('orders')}<h3>Aucune commande de boutique</h3><p>Vos commandes de kits apparaîtront ici.</p></div>`}
   else wrap.innerHTML=profileOrders.map(order=>{const meta=profileStatusMeta(order.status),items=Array.isArray(order.items)?order.items:[],first=items[0]||{},more=Math.max(0,items.length-1);return I18n.html`<article class="account-order-card"><div class="account-order-card-main"><img src="${safeAttr(first.image||'logoarty.png')}" alt=""><div class="account-order-copy"><div class="account-order-topline"><span>Commande ${safeText(order.id)}</span><span class="account-status ${meta.className}">${safeText(meta.label)}</span></div><h3>${safeText(first.name||I18n.t('Commande ARTY'))}${more?I18n.html` <small>+ ${more} autre${more>1?'s':''}</small>`:''}</h3><p>${profileDate(order.createdAt)} · ${items.reduce((sum,item)=>sum+(Number(item.qty)||1),0)} article${items.length>1?'s':''}</p>${profileOrderProgress(order,true)}</div><div class="account-order-actions"><strong>${I18n.currency(toMoney(order.total))}</strong><button type="button" onclick="viewProfileOrder('${safeAttr(order.id)}')">Voir la commande</button></div></div></article>`}).join('');
+  void renderProfileSalesQuotes(document.getElementById('profileSalesQuotes'));
   renderProfilePrivateEvents();
 }
 function renderProfileBookings(){

@@ -3,6 +3,7 @@
 const f = require('./crm-sales-fields');
 const { record, present, writeHistory } = require('./crm-sales');
 const { clock } = require('./crm-workflow');
+const { applyProgress } = require('./crm-pipeline-progress');
 
 const kinds = ['partnership','product','event'];
 const outcomes = ['open','won','lost'];
@@ -41,7 +42,7 @@ function settings(client, id) {
     WHERE ($1::text IS NULL OR p.id=$1) GROUP BY p.id ORDER BY p.id`,[id||null]);
 }
 
-function createPipelines(pool, authorize, change) {
+function createPipelines(pool, authorize, change, readDb) {
   async function list(req) {
     const before = authorize(req);
     const { rows } = await settings(pool);
@@ -90,8 +91,9 @@ function createPipelines(pool, authorize, change) {
         AND (NOT $5 OR (a.status='signed' AND a.renew_on <= $6::date+30))
       ORDER BY r.updated_at DESC,r.id LIMIT $7 OFFSET $8`,
     [id,ctx.scope.all,ctx.ids,term,query.renewals==='1',today,size+1,size*(page-1)]);
+    const display=await applyProgress(pool,ctx,result.rows.slice(0,size),readDb());
     if (authorize(req).accessKey !== ctx.accessKey) f.missing();
-    return { records:result.rows.slice(0,size).map(row=>({ ...present(row,ctx), renewOn:row.renew_on || '', agreementStatus:row.agreement_status || '' })),
+    return { records:display.map(row=>({ ...present(row,ctx), renewOn:row.renew_on || '', agreementStatus:row.agreement_status || '' })),
       more:result.rows.length>size, today };
   }
 
@@ -115,11 +117,13 @@ function createPipelines(pool, authorize, change) {
       }
       const reason = f.text(body.reason || '',180);
       if (target.outcome !== 'open' && !reason) f.invalid();
+      if (Object.hasOwn(body,'automatic') && typeof body.automatic !== 'boolean') f.invalid();
+      const automatic = body.automatic ?? row.pipeline_auto;
       const previous = row.details.stage || 'new';
       const status = target.outcome === 'open' ? ['won','lost'].includes(previous) ? 'new' : previous : target.outcome;
       const detail = { ...row.details, stage:status, reason };
       const { rows:[saved] } = await client.query(`UPDATE arty_crm.sales_record SET pipeline_id=$2,stage_id=$3,details=$4,revision=revision+1,
-        updated_at=now() WHERE id=$1 RETURNING *`,[id,pipeline,stage,detail]);
+        pipeline_auto=$5,updated_at=now() WHERE id=$1 RETURNING *`,[id,pipeline,stage,detail,automatic]);
       await writeHistory(client,ctx,id,'pipelineStage',pipeline+'/'+stage);
       return present(saved,ctx);
     });

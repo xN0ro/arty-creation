@@ -101,7 +101,11 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     }).sendFile(path.join(directory, 'index.html'));
   }
-  app.get('/', (req, res, next) => settings(req)?.dedicated ? shell(req, res, next) : next());
+  app.get('/', (req, res, next) => {
+    // Event quote links use the storefront hash route, which needs the storefront shell in staging.
+    const stagingProposal = process.env.ARTY_CRM_SYNTHETIC_REVIEW === '1' && ['en','fr'].includes(req.query.lang);
+    return settings(req)?.dedicated && !stagingProposal ? shell(req, res, next) : next();
+  });
   app.get('/crm', shell);
   const assets = express.static(directory, { index: false, redirect: false });
   app.use('/crm-assets', (req, res, next) => settings(req) && req.path !== '/index.html' ? assets(req, res, next) : res.sendStatus(404));

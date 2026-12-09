@@ -76,8 +76,8 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     };
   }
 
-  const sales = pool && require('./crm-sales').createService(pool, authorize);
-  const pipelines = pool && require('./crm-pipelines').createPipelines(pool,authorize,sales.change);
+  const sales = pool && require('./crm-sales').createService(pool, authorize, readDb);
+  const pipelines = pool && require('./crm-pipelines').createPipelines(pool,authorize,sales.change,readDb);
   const quotes = pool && require('./crm-quotes').createQuotes(pool,authorize,sales.change,readDb,quotePayments);
   const tasks = pool && createTasks(pool,authorize,sales.change);
   const automation = pool && require('./crm-sales-automation')(pool,authorize,sales.change,readDb);
@@ -88,7 +88,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     if (!pool) throw new f.SalesError(503, 'The sales database is not enabled here.', 'La base commerciale n’est pas activée ici.');
     if (!prepared) {
       prepared = pool.query(`SELECT current_database() AS name, EXISTS(
-        SELECT 1 FROM arty_crm.schema_migration WHERE name='008_sales_targets.sql'
+        SELECT 1 FROM arty_crm.schema_migration WHERE name='009_pipeline_progress.sql'
       ) AS migrated`)
         .then(({ rows: [db] }) => {
           if (db.name !== name || !db.migrated) throw new Error('Sales database setup is incomplete');
@@ -257,10 +257,12 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     await sendPdf(res,version.document,version.revision,version.id);
   });
   if (pool) {
-    const account = (suffix, action) => app.get('/api/users/quotes'+suffix, customerAuth, handler(action, false));
-    account('',async(req,res)=>res.json(await quotes.accountList(req.session.userId)));
-    account('/:id',async(req,res)=>res.json(await quotes.accountQuote(req.session.userId, f.uuid(req.params.id))));
-    account('/:id/pdf',async(req,res)=>{
+    const account = (method,suffix, action) => app[method]('/api/users/quotes'+suffix, customerAuth, handler(action, false));
+    account('get','',async(req,res)=>res.json(await quotes.accountList(req.session.userId)));
+    account('get','/:id',async(req,res)=>res.json(await quotes.accountQuote(req.session.userId, f.uuid(req.params.id))));
+    account('post','/:id/decision',async(req,res)=>res.json(await quotes.decideAccount(req.session.userId,f.uuid(req.params.id),f.object(req.body))));
+    account('post','/:id/payment',async(req,res)=>res.json(await quotes.payAccount(req.session.userId,f.uuid(req.params.id),f.object(req.body))));
+    account('get','/:id/pdf',async(req,res)=>{
       const id = f.uuid(req.params.id);
       const quote = await quotes.accountQuote(req.session.userId, id, true);
       if (!quote.agreement) return sendPdf(res, quote.document, quote.revision, id);

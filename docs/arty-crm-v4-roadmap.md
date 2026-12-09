@@ -59,6 +59,14 @@ Create an **empty local PostgreSQL database** such as arty_crm_review. Set ARTY_
 5. Open Reports. Switch between live and test records, change the monthly target and compare it with captured and refunded payments. The sample receipt is a synthetic test ledger entry. Forecasts use current opportunity estimates and explicit probabilities. Lead conversions use the creation cohort. Financial totals cover CRM-linked records within the employee’s access, attribute payment to the current opportunity owner, and subtract successful refunds in the period they finalized.
 6. Review Settings for the database and feature flags. Test both languages and layouts. The review launcher disables outbound mail, Google integration and Stripe checkout. Provider behaviors are exercised by the mocked integration suites.
 
+### Pipeline and customer quote review
+
+Log a call, email or completed meeting on a prospect's opportunity, then reopen its pipeline. Confirmed Gmail deliveries and scoped outbound messages synced from that opportunity also count as outreach. Notes, drafts and scheduled meetings leave the placement as it was. A published quote, a change request, acceptance, confirmed payment or a signed partnership agreement can move the card to its corresponding stage when that stage exists ahead of its manual placement. Turn off **Advance from recorded activity** on the opportunity to use its manual placement.
+
+An issued proposal whose recipient matches a linked Arty customer account appears under **My account → Orders → Sales quotes**. The account opens the proposal and agreement, accepts or requests changes, and reaches checkout if enabled. When the customer's linked order has shipment updates, the quote card shows its progress and links to the order's tracking details.
+
+To test as the synthetic customer on hosted staging, unlock the preview and open `/index.html#/profile` on the same host. Sign in as `jules@example.test` with `ARTY_STAGING_CUSTOMER_PASSWORD` from the staging service's environment. The completed sample quote has test order tracking. The other product quote can be reviewed and accepted. The local review launcher prints its own disposable shopper credentials.
+
 Compose offers drafts for staff to review and edit before saving. For optional AI drafting, ARTY_CRM_DRAFT_MODEL_URL must point to an HTTP loopback chat-completions endpoint and ARTY_CRM_DRAFT_MODEL identifies the model. Requests send the selected language and draft purpose. Contact names and other CRM fields stay in the application. Templates remain available when a model is unconfigured or unavailable.
 
 ## Isolated staging and hosting

@@ -120,6 +120,10 @@
       const title=el('div',pane,{className:'crm-pipeline-actions'});
       el('h4',title,{textContent:doc.title});
       el('span',title,{textContent:names[quote.status]+' · v'+quote.revision});
+      if (quote.status!=='draft') el('p',pane,{textContent:quote.accountLinked?
+        T('Visible in the customer’s Arty account','Visible dans le compte Arty du client'):
+        T('Link the recipient’s Arty account to the sales contact before publishing a quote for account access.',
+          'Associez le compte Arty du destinataire au contact avant de publier un devis dans son compte.')});
       const amounts=el('dl',pane,{className:'crm-quote-amounts'});
       for (const [label,value] of [
         [T('Subtotal','Sous-total'),doc.subtotalCents],[T('Discount','Rabais'),-doc.discountCents],[T('Shipping','Livraison'),doc.shippingCents],

@@ -1580,6 +1580,10 @@ body.design-studio-open{overflow:hidden!important;background:#e9edef}body.design
 .account-order-card{overflow:hidden;transition:var(--tr)}
 .account-order-card:hover{border-color:rgba(27,154,170,.26);box-shadow:0 15px 38px rgba(56,42,27,.08);transform:translateY(-2px)}
 .account-order-card-main{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:17px;align-items:center;padding:16px}
+.account-sales-quote{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;padding:16px}
+.account-sales-quote .account-order-actions{flex-wrap:wrap}
+#profileSalesQuotes>h3{margin:0 0 12px}
+@media(max-width:820px){.account-sales-quote{grid-template-columns:minmax(0,1fr)}}
 .account-order-card-main>img{width:92px;height:92px;border-radius:16px;background:var(--bg2);object-fit:cover}
 .account-order-copy{min-width:0}
 .account-order-topline{display:flex;align-items:center;gap:10px;margin-bottom:7px}

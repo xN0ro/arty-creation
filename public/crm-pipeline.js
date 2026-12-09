@@ -72,6 +72,13 @@
 
   function stageChoices(pipeline) { return pipeline.stages.map(stage=>[stage.id,label(stage)]); }
   function currentPipeline() { return state.pipelines.find(p=>p.id===state.pipeline); }
+  function progressLabel(fact) {
+    return ({
+      contact:T('Contact recorded','Contact consigné'),quote:T('Quote published','Devis publié'),
+      changes:T('Changes requested','Modifications demandées'),acceptance:T('Quote accepted','Devis accepté'),
+      payment:T('Payment recorded','Paiement consigné'),agreement:T('Agreement signed','Entente signée'),
+    })[fact?.reason] || '';
+  }
 
   async function choose(id) {
     state.pipeline=id;
@@ -100,7 +107,8 @@
         for (const record of response.records) {
           const row=el('tr',rows);
           button(el('td',row),record.name,()=>openOpportunity(record.id));
-          el('td',row,{textContent:stageChoices(pipeline).find(([id])=>id===record.pipelineStage)?.[1]||''});
+          const stage=stageChoices(pipeline).find(([id])=>id===record.pipelineStage)?.[1]||'';
+          el('td',row,{textContent:[stage,progressLabel(record.pipelineProgress)].filter(Boolean).join(' · ')});
           el('td',row,{textContent:record.owner?.name||'—'});
           el('td',row,{textContent:record.details.amountCents==null?'—':money(record.details.amountCents)});
           el('td',row,{textContent:record.renewOn||'—'});
@@ -114,6 +122,7 @@
             const card=button(column,rec.name,()=>openOpportunity(rec.id));
             card.classList.add('crm-pipeline-card');
             if (rec.owner) el('small',card,{textContent:rec.owner.name});
+            if (rec.pipelineProgress) el('small',card,{textContent:progressLabel(rec.pipelineProgress)});
             if (rec.renewOn) el('small',card,{textContent:T('Renewal review ','Révision du renouvellement ')+rec.renewOn});
           }
         }
@@ -216,16 +225,18 @@
       panel.replaceChildren();
       const heading=el('h3',panel,{textContent:record.name,tabIndex:-1});
       heading.focus();
+      if (record.pipelineProgress) el('p',panel,{textContent:progressLabel(record.pipelineProgress)});
       button(panel,T('Open record and attachments','Ouvrir le dossier et les pièces jointes'),()=>window.ARTYSales.openOpportunity(id));
       if (!record.archived) {
         const form=el('form',panel,{className:'crm-pipeline-editor'});
         const grid=el('div',form,{className:'crm-pipeline-fields'});
         const pipeline=select(grid,T('Pipeline','Filière'),state.pipelines.map(p=>[p.id,label(p)]),record.pipeline||state.pipeline);
-        const stage=select(grid,T('Stage','Étape'),stageChoices(state.pipelines.find(p=>p.id===pipeline.value)),record.pipelineStage||undefined);
+        const stage=select(grid,T('Manual stage','Étape manuelle'),stageChoices(state.pipelines.find(p=>p.id===pipeline.value)),record.manualPipelineStage||record.pipelineStage||undefined);
         pipeline.onchange=()=>fill(stage,stageChoices(state.pipelines.find(p=>p.id===pipeline.value)));
+        const automatic=field(grid,T('Advance from recorded activity','Avancer selon les activités consignées'),{type:'checkbox',checked:record.pipelineAutomatic!==false});
         const reason=field(grid,T('Reason for won or lost','Motif du gain ou de la perte'),{value:record.details.reason||'',maxLength:180});
         submit(form,T('Save stage','Enregistrer l’étape'),async()=>{
-          await json('/records/'+id+'/pipeline','PATCH',{pipeline:pipeline.value,stage:stage.value,revision:record.revision,reason:reason.value});
+          await json('/records/'+id+'/pipeline','PATCH',{pipeline:pipeline.value,stage:stage.value,revision:record.revision,reason:reason.value,automatic:automatic.checked});
           await openOpportunity(id);
           await loadBoard();
         });

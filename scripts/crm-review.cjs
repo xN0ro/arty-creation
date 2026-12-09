@@ -82,11 +82,12 @@ async function seedSales(origin,admin,password,server,internalOrigin=origin) {
   const website=server.readDB();
   const amount=sampleQuote.document.totalCents/100;
   const timestamp=new Date().toISOString();
-  website.orders.push({id:'REVIEW-TEST-CAPTURE',crmQuoteId:sampleQuote.id,userId:3,status:'payée',paymentStatus:'paid',
+  website.orders.push({id:'ARTY-Q-'+sampleQuote.id,crmQuoteId:sampleQuote.id,userId:3,status:'expédiée',paymentStatus:'paid',
     isTest:true,paymentEnvironment:'test',paymentProvider:'stripe',paymentReference:'pi_synthetic_review_only',
     total:amount,paymentCapturedAt:timestamp,paidAt:timestamp,createdAt:timestamp,refundedTotal:25,
     stripe:{amountReceived:amount},refunds:[{id:'REVIEW-REFUND',amount:25,providerStatus:'succeeded',completedAt:timestamp}],
-    customer:{name:'Jules Nguyen',email:'jules@example.test'},items:[]});
+    tracking:{carrier:'Sample carrier',number:'REVIEW-1001'},
+    customer:{name:'Jules Nguyen',email:'jules@example.test'},items:[{name:'Atelier créatif',qty:2,price:310,lineTotal:620}]});
   server.writeDB(website);
   await call('/tasks/'+randomUUID(),{recordId:wholesale.id,title:'Confirm studio kit quantities',dueOn:localDate(-1),note:'For the review fixture.',completed:false,revision:0},'PUT');
   await call('/tasks/'+randomUUID(),{recordId:contact.id,title:'Review quote with Jules',dueOn:localDate(0),completed:false,revision:0},'PUT');
@@ -101,6 +102,29 @@ async function seedSales(origin,admin,password,server,internalOrigin=origin) {
 }
 
 const admin='reviewer@example.test';
+const shopper='jules@example.test';
+
+function enableCustomerReview(server,password) {
+  const db=server.readDB();
+  const customer=db.users.find(user=>user.id===3&&user.email===shopper&&user.role==='user');
+  if (!customer || customer.provider!=='local') throw new Error('The synthetic review customer is missing.');
+  let changed=false;
+  if (!customer.password) {
+    customer.password=bcrypt.hashSync(password,10);
+    changed=true;
+  }
+  const sample=db.orders.find(order=>order.id==='REVIEW-TEST-CAPTURE'&&order.isTest===true&&order.userId===3&&
+    order.crmQuoteId&&order.paymentReference==='pi_synthetic_review_only');
+  if (sample&&!db.orders.some(order=>order.id==='ARTY-Q-'+sample.crmQuoteId)) {
+    sample.id='ARTY-Q-'+sample.crmQuoteId;
+    if (sample.status==='payée'&&!sample.tracking) {
+      sample.status='expédiée';
+      sample.tracking={carrier:'Sample carrier',number:'REVIEW-1001'};
+    }
+    changed=true;
+  }
+  if (changed) server.writeDB(db);
+}
 
 function seedWebsite(dataDir,password) {
   const stamp=new Date().toISOString();
@@ -125,6 +149,7 @@ function configureReview(dataDir,config) {
     ARTY_DB_PATH:'',ARTY_DATA_DIR:dataDir,ARTY_CRM_ENABLED:'1',ARTY_CRM_ORIGIN:config.origin,
     ARTY_PUBLIC_URL:config.origin,ARTY_CRM_SALES_DATABASE_URL:config.url.href,ARTY_CRM_SALES_DATABASE_NAME:config.name,
     ARTY_CRM_MAIL_DISABLED:'1',ARTY_CRM_TRANSACTIONAL_EMAIL:'0',ARTY_CRM_QUOTE_PAYMENTS:'0',ARTY_CRM_AUTOMATION_ENABLED:'0',
+    ARTY_CRM_SYNTHETIC_REVIEW:'1',
     ARTY_CRM_DRAFT_MODEL_URL:'',ARTY_CRM_DRAFT_MODEL:'',
     PAYMENT_PROVIDER:'',STRIPE_SECRET_KEY:'',STRIPE_PUBLISHABLE_KEY:'',STRIPE_WEBHOOK_SECRET:'',RESEND_API_KEY:'',
     ARTY_WORKSPACE_CLIENT_ID:'',ARTY_WORKSPACE_CLIENT_SECRET:'',ARTY_WORKSPACE_SEND_ENABLED:'0',ARTY_WORKSPACE_ALLOW_GMAIL_SYNC:'0',
@@ -138,6 +163,7 @@ async function main() {
   await checkAndMigrate(config);
   const dataDir=mkdtempSync(join(tmpdir(),'arty-crm-review-'));
   const password=randomBytes(12).toString('base64url');
+  const customerPassword=randomBytes(12).toString('base64url');
   seedWebsite(dataDir,password);
   process.env.NODE_ENV='development';
   configureReview(dataDir,config);
@@ -152,13 +178,16 @@ async function main() {
   process.once('SIGTERM',close);
   try {
     await seedSales(config.origin,admin,password,server);
+    enableCustomerReview(server,customerPassword);
     console.log('Review URL '+config.origin+'/crm');
     console.log('Synthetic staff email '+admin);
     console.log('Synthetic staff password '+password);
+    console.log('Synthetic customer email '+shopper);
+    console.log('Synthetic customer password '+customerPassword);
   } catch(error) {
     close();
     throw error;
   }
 }
 if(require.main===module)main().catch(error=>{console.error(error.message);process.exitCode=1;});
-module.exports={admin,seedWebsite,seedSales,configureReview};
+module.exports={admin,seedWebsite,seedSales,configureReview,enableCustomerReview};

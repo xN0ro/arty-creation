@@ -1,17 +1,27 @@
 (() => {
   'use strict';
   const host=document.getElementById('customerQuote');
-  const base='/api/sales-quote';
   let language='en';
   let token=location.hash.slice(1);
-  const returned=new URLSearchParams(location.search).get('checkout')==='returned';
-  if (returned && !token) {
+  const query=new URLSearchParams(location.search);
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  let accountId=query.get('accountQuote')||'';
+  const returned=query.get('checkout')==='returned';
+  if (returned && !token && !accountId) {
     try {
-      token=sessionStorage.getItem('arty-quote-return')||'';
+      const saved=sessionStorage.getItem('arty-quote-return')||'';
       sessionStorage.removeItem('arty-quote-return');
-      if (token) history.replaceState(null,'',location.pathname+'#'+token);
+      if (saved.startsWith('account:')&&uuid.test(saved.slice(8))) {
+        accountId=saved.slice(8);
+        history.replaceState(null,'',location.pathname+'?accountQuote='+accountId);
+      } else if (/^[A-Za-z0-9_-]{43}$/.test(saved)) {
+        token=saved;
+        history.replaceState(null,'',location.pathname+'#'+token);
+      }
     } catch {}
   }
+  const account=uuid.test(accountId);
+  const base=account?'/api/users/quotes/'+accountId:'/api/sales-quote';
   const T=(en,fr)=>language==='fr'?fr:en;
   const labels=()=>({
     issued:T('Awaiting your decision','En attente de votre décision'), accepted:T('Accepted','Accepté'),
@@ -28,12 +38,13 @@
     return node;
   }
   async function request(path='',method='GET',body) {
-    const headers={ Authorization:'Bearer '+token,'X-Arty-Language':language };
+    const headers={ Authorization:'Bearer '+(account?(localStorage.getItem('arty_token')||''):token),'X-Arty-Language':language };
     if (body) headers['Content-Type']='application/json';
     const res=await fetch(base+path,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',referrerPolicy:'no-referrer'});
     if (!res.ok) {
       const e=await res.json().catch(()=>({}));
-      throw new Error(e.error||T('This quotation is unavailable.','Ce devis est indisponible.'));
+      throw new Error(res.status===401&&account?T('Sign in to your Arty account to open this quote.','Connectez-vous à votre compte Arty pour ouvrir ce devis.'):
+        e.error||T('This quotation is unavailable.','Ce devis est indisponible.'));
     }
     return res;
   }
@@ -105,9 +116,17 @@
     if (quote.payment?.state!=='none' && labels()[quote.payment?.state]) {
       el('p',host,labels()[quote.payment.state]+(quote.payment.isTest?T(' · Test',' · Test'):''));
     }
+    if (account) {
+      const shipping={awaiting_payment:T('Shipping after payment','Livraison après le paiement'),
+        awaiting_shipment:T('Awaiting shipment','En attente d’expédition'),preparing:T('Preparing shipment','Préparation de l’expédition'),
+        shipped:T('Shipped','Expédiée'),delivered:T('Delivered','Livrée'),cancelled:T('Cancelled','Annulée'),refunded:T('Refunded','Remboursée')};
+      if (shipping[quote.order?.state]) el('p',host,shipping[quote.order.state]);
+      el('a',host,T('Back to my Arty account','Retour à mon compte Arty')).href='/index.html#/profile';
+    }
     const notice=el('p',host);
     notice.setAttribute('role','alert');
     const actions=el('div',host,undefined,'quote-actions');
+    const submit=(path,body)=>request(path,'POST',account?{...body,revision:quote.revision}:body);
     button(actions,T('Download PDF','Télécharger le PDF'),notice,async()=>{
       const blob=await (await request('/pdf')).blob(),url=URL.createObjectURL(blob);
       const link=el('a',document.body);
@@ -117,7 +136,7 @@
       link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
     });
-    if (quote.status==='issued') {
+    if (quote.status==='issued'&&quote.canDecide!==false) {
       const label=el('label',actions,T('Your name','Votre nom'));
       const name=el('input',label);
       name.autocomplete='name';
@@ -146,7 +165,7 @@
             return;
           }
           if (!confirm(T('Confirm this decision?','Confirmer cette décision?'))) return;
-          await request('/decision','POST',{ decision,name:name.value,token:quote.offer?.token,language,
+          await submit('/decision',{ decision,name:name.value,token:quote.offer?.token,language,
             accepted:check.checked,frenchVersionPresented:true,englishChoice:choice?.checked===true });
           await load();
         },decision==='accepted');
@@ -159,18 +178,18 @@
           notice.textContent=T('Enter your name and the changes you need.','Saisissez votre nom et les modifications souhaitées.');
           return;
         }
-        await request('/decision','POST',{ decision:'request_change',name:name.value,message:change.value });
+        await submit('/decision',{ decision:'request_change',name:name.value,message:change.value });
         await load();
       });
       if (quote.changeRequested) el('p',host,T('Change request received.','Demande de modification reçue.'));
     }
     if (quote.payable) button(actions,T('Continue to secure payment','Continuer vers le paiement sécurisé'),notice,async()=>{
-      const result=await (await request('/payment','POST',{})).json();
+      const result=await (await submit('/payment',{})).json();
       if (!result.url) { await load(); return; }
       const url=new URL(result.url,location.origin);
       if (url.origin!=='https://checkout.stripe.com' && url.origin!==location.origin) throw new Error(T('Payment link unavailable.','Lien de paiement indisponible.'));
       if (url.origin==='https://checkout.stripe.com') {
-        try { sessionStorage.setItem('arty-quote-return',token); } catch {}
+        try { sessionStorage.setItem('arty-quote-return',account?'account:'+accountId:token); } catch {}
       }
       location.assign(url);
     },true);
@@ -180,7 +199,7 @@
     const result=await request();
     render(await result.json());
   }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+  if (!account&&!/^[A-Za-z0-9_-]{43}$/.test(token)) {
     host.textContent=returned?'Checkout return / Retour du paiement':'Quotation link required / Lien du devis requis';
     return;
   }
@@ -188,5 +207,6 @@
     host.replaceChildren();
     const message=el('p',host,error.message);
     message.setAttribute('role','alert');
+    if (account) el('a',host,T('Open my Arty account','Ouvrir mon compte Arty')).href='/index.html#/profile';
   });
 })();

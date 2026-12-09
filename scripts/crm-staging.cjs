@@ -5,7 +5,7 @@ const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs'
 const { join } = require('node:path');
 const express = require('express');
 const { createPool, migrate } = require('../db/postgres');
-const { admin, seedWebsite, seedSales, configureReview } = require('./crm-review.cjs');
+const { admin, seedWebsite, seedSales, configureReview, enableCustomerReview } = require('./crm-review.cjs');
 
 const week = 7 * 24 * 60 * 60 * 1000;
 const accessCookie = '__Host-arty-staging';
@@ -28,10 +28,12 @@ function options(env) {
   }
   const accessKey = env.ARTY_STAGING_ACCESS_KEY || '';
   const password = env.ARTY_STAGING_REVIEW_PASSWORD || '';
-  if (accessKey.length < 32 || password.length < 32 || accessKey === password) {
+  const customerPassword = env.ARTY_STAGING_CUSTOMER_PASSWORD || '';
+  if (accessKey.length < 32 || password.length < 32 || accessKey === password ||
+      (customerPassword&&(customerPassword.length<32||customerPassword===password||customerPassword===accessKey))) {
     throw new Error('Configure distinct generated secrets for staging access and the reviewer login.');
   }
-  return { origin: origin.origin, url, name, port, accessKey, password };
+  return { origin: origin.origin, url, name, port, accessKey, password, customerPassword };
 }
 
 function accessGate(origin, secret, expiresAt) {
@@ -131,6 +133,7 @@ async function start(config, dataDir) {
         await new Promise(resolve=>internal.close(resolve));
       }
     }
+    if (config.customerPassword) enableCustomerReview(server,config.customerPassword);
     const staging = accessGate(config.origin,config.accessKey,end);
     staging.use(server.app);
     const listener = await listen(staging,config.port,'0.0.0.0');

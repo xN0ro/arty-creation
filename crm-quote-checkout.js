@@ -1,6 +1,7 @@
 'use strict';
 
 const { SalesError, conflict } = require('./crm-sales-fields');
+const { confirmedPayment } = require('./stripe-reconciliation');
 
 const dollars = cents => cents / 100;
 const cents = value => Math.round(Number(value || 0) * 100);
@@ -49,10 +50,21 @@ function createCheckout({
     return process.env.ARTY_CRM_QUOTE_PAYMENTS==='1' && stripeReady() && stripeEnvironment()==='test' && Boolean(process.env.ARTY_PUBLIC_URL);
   }
 
-  function status({ pipeline,eventId,quoteId }) {
+  function status({ pipeline,eventId,quoteId },db=readDb()) {
     if (pipeline==='partnership') return { state:'none' };
-    const db=readDb();
     return pipeline==='event' ? eventStatus(eventFor(db,eventId)) : orderStatus(orderFor(db,quoteId));
+  }
+
+  function customerOrder({pipeline,quoteId,userId,snapshot},db=readDb()) {
+    if (pipeline!=='product') return null;
+    const order=orderFor(db,quoteId);
+    if (!order || userId==null || String(order.userId)!==String(userId)) return null;
+    const tracking=order.tracking || {};
+    const tracked=Boolean(tracking.carrier || tracking.number || tracking.url || tracking.estimatedDelivery);
+    const statuses={ 'préparation':'preparing','expédiée':'shipped','livrée':'delivered','annulée':'cancelled','remboursée':'refunded' };
+    const canShip=confirmedPayment(order) && !order.paymentResolution?.required;
+    const state=snapshot.needsShipping || tracked ? statuses[order.status] || (canShip?'awaiting_shipment':'awaiting_payment') : '';
+    return { id:order.id,state };
   }
 
   function canPay(input) {
@@ -161,7 +173,7 @@ function createCheckout({
     return wait;
   }
 
-  return { status,canPay,pay,expire,contract };
+  return { status,canPay,pay,expire,contract,customerOrder };
 }
 
 function isMatchingQuoteIntent(order, intent) {
