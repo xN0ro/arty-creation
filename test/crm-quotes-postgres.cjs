@@ -203,11 +203,16 @@ test('quote updates preserve revisions and protect customer terms and PDFs',asyn
 });
 
 test('pipeline uses recorded contact and retains manual control',async()=>{
-  const record=await opp('partnership',{name:'Contact evidence '+prefix});
+  const contact=await call('/records',post({kind:'contact',details:{firstName:'Contact '+prefix}},201));
+  const other=await call('/records',post({kind:'contact',details:{firstName:'Unrelated '+prefix}},201));
+  const record=await opp('partnership',{name:'Contact evidence '+prefix,contactId:contact.id});
   const path=card(record.id);
   await call(path+'/history',post({method:'note',body:'Remember to reach out.'},204));
   assert.equal((await call(path)).pipelineStage,'prospecting');
-  await call(path+'/history',post({method:'call',body:'Called the customer.'},204));
+  await call(card(other.id)+'/history',post({method:'call',body:'Call from an unrelated contact.',opportunityId:record.id},404));
+  assert.equal((await call(path)).pipelineStage,'prospecting');
+  await call(card(contact.id)+'/history',post({method:'call',body:'Called the customer.',opportunityId:record.id},204));
+  assert((await call(card(contact.id))).history.some(row=>row.action==='call'));
   const contacted=await call(path);
   assert.equal(contacted.pipelineStage,'contacted');
   assert.equal(contacted.pipelineProgress.reason,'contact');

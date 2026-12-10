@@ -124,19 +124,28 @@
     return openRecordRoute('mail',id,{tab:'compose',replace:drawer.open});
   }
 
-  function log(record,method){
+  function log(record,method,context){
     const body=openDialog(method==='call'?T('Log a call','Consigner un appel'):T('Add a note','Ajouter une note'));
     const form=element('form',body,{class:'stack'});
+    let opportunity;
+    if(method==='call'&&record.kind!=='opportunity'&&context.opportunities?.length){
+      opportunity=field(form,T('Related opportunity','Opportunité associée'),{tag:'select'});
+      element('option',opportunity,{value:'',text:T('Record a general call','Consigner un appel général')});
+      for(const row of context.opportunities)element('option',opportunity,{value:row.id,text:row.name});
+      if(context.opportunities.length===1)opportunity.value=context.opportunities[0].id;
+    }
     const memo=field(form,T('Details','Détails'),{tag:'textarea',attrs:{required:'',rows:4,maxlength:4000}});
     const status=problem(form);
     const save=element('button',form,{type:'submit',class:'button primary',text:T('Save activity','Enregistrer l’activité')});
     form.onsubmit=event=>{
       event.preventDefault();
       void run(save,status,async()=>{
-        await api(salesPath+'/records/'+record.id+'/history','POST',{method,body:memo.value});
+        await api(salesPath+'/records/'+record.id+'/history','POST',{
+          method,body:memo.value,...(opportunity?.value&&{opportunityId:opportunity.value}),
+        });
         dialog.close();
         await openRecordRoute(record.kind,record.id,{tab:'activity',replace:true});
-        if(record.kind==='opportunity')void refreshWorkspace();
+        if(record.kind==='opportunity'||opportunity?.value)void refreshWorkspace();
       });
     };
     memo.focus();
@@ -153,12 +162,12 @@
       pickOpportunity(action,null,{opportunities,defaults});
     }
     button(actions,T('Send email','Envoyer un courriel'),()=>act('compose'),{icon:'inbox',class:'button primary'});
-    button(actions,T('Log call','Consigner un appel'),()=>log(record,'call'),{icon:'contact'});
+    button(actions,T('Log call','Consigner un appel'),()=>log(record,'call',context),{icon:'contact'});
     button(actions,T('Add task','Ajouter une tâche'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
     button(actions,T('Schedule meeting','Planifier une rencontre'),()=>act('schedule'),{icon:'calendar'});
     button(actions,T('Create opportunity','Créer une opportunité'),()=>create('opportunity',defaults),{icon:'opportunity'});
     button(actions,T('Prepare quote','Préparer un devis'),()=>act('newQuote'),{icon:'quotes'});
-    button(actions,T('Add note','Ajouter une note'),()=>log(record,'note'));
+    button(actions,T('Add note','Ajouter une note'),()=>log(record,'note',context));
   }
 
   function timeline(host,record,context,websiteData){

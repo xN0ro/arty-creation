@@ -370,10 +370,22 @@ function createService(pool, authorize, readDb) {
 
   async function communication(actor, id, input) {
     return change(actor, async (client, ctx) => {
-      await record(client, ctx, id, true);
+      const source=await record(client, ctx, id, true);
       if (!['note','call','meeting','email'].includes(input.method)) f.invalid();
       const body = f.text(input.body, 4000);
       if (!body) f.invalid();
+      if(input.opportunityId){
+        const opportunity=await record(client,ctx,f.uuid(input.opportunityId),true);
+        if(input.method!=='call'||opportunity.kind!=='opportunity')f.invalid();
+        let related=source.kind==='contact'&&opportunity.contact_id===id||
+          source.kind==='company'&&opportunity.company_id===id||opportunity.converted_from_id===id;
+        if(!related&&source.kind==='company'&&opportunity.contact_id){
+          const contact=await record(client,ctx,opportunity.contact_id,true);
+          related=contact.company_id===id;
+        }
+        if(!related)f.missing();
+        await writeHistory(client,ctx,opportunity.id,input.method,body);
+      }
       await writeHistory(client, ctx, id, input.method, body);
     });
   }
