@@ -273,3 +273,113 @@ test('admin entry distinguishes explicitly disabled CRM from host or deployment 
   process.env.ARTY_CRM_ENABLED='1';
   assert.equal((await request('/api/crm/admin-entry',{body:{}})).status,401);
 });
+
+
+test('an issued unsigned private-event quote can be revised using the original link without changing the published offer early',async t=>{
+  const variables={ARTY_CRM_MAIL_DISABLED:'0',ARTY_CRM_TRANSACTIONAL_EMAIL:'1',ARTY_CRM_QUOTE_PAYMENTS:'1',
+    RESEND_API_KEY:'re_synthetic_crm',EMAIL_FROM:'Arty <sender@example.test>',ARTY_PUBLIC_URL:origin,
+    PAYMENT_PROVIDER:'stripe',STRIPE_MODE:'test',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_PUBLISHABLE_KEY:'pk_test_fixture'};
+  const previous=Object.fromEntries(Object.keys(variables).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,variables);
+  t.after(()=>{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+  const sent=new Map();
+  t.mock.method(https,'request',(options,callback)=>{
+    // Issuing an unpaid offer must never create or charge a real Stripe intent.
+    assert.equal(options.hostname,'api.resend.com');
+    const outgoing=new EventEmitter();
+    let body='';
+    outgoing.setTimeout=()=>outgoing;
+    outgoing.write=chunk=>{body+=chunk;};
+    outgoing.end=()=>queueMicrotask(()=>{
+      sent.set(options.headers['Idempotency-Key'],JSON.parse(body));
+      const incoming=new EventEmitter();
+      incoming.statusCode=200;
+      callback(incoming);
+      incoming.emit('data','{"id":"synthetic-quote-message"}');
+      incoming.emit('end');
+    });
+    return outgoing;
+  });
+  const id=782, path='/api/crm/website/events/'+id;
+  const db=readDB();
+  db.eventRequests.push({id,reference:'EVT-REVISION-FIXTURE',name:'Original Contact',email:'shopper@example.test',userId:5,
+    phone:'555-0100',eventType:'Private workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:12,
+    address:{line1:'123 Example Street',city:'Gatineau',province:'QC',postal:'J8X 1A1',country:'Canada'},
+    location:'123 Example Street, Gatineau, QC',servicePath:'custom',customKit:{productLabel:'Custom canvas',quantity:12},
+    status:'nouvelle',locale:'en',createdAt:verified,updatedAt:verified,crm:{ownerUserId:'3',status:'new'}});
+  writeDB(db);
+  const owner=await login('owner');
+  const customer=await request('/api/users/login',{body:{email:'shopper@example.test',password}});
+  assert.equal(customer.status,200);
+  const {token:customerToken}=await customer.json();
+  const readRecord=async()=>{const r=await request(path,{cookie:owner});assert.equal(r.status,200);return r.json();};
+  const save=async(record,qty,details)=>{
+    const result=await request(path+'/project',{cookie:owner,method:'PUT',body:{...record.project,expectedUpdatedAt:record.updatedAt,
+      ...(details?{requestDetails:details}:{}),lines:[{kind:'custom',name:'Custom canvas',quantity:qty,unitCents:2500,spec:'11x14'}]}});
+    assert.equal(result.status,200);
+    const data=await result.json();
+    return {projectVersion:data.project.version,expectedUpdatedAt:data.updatedAt};
+  };
+  const quotePath='/api/admin/event-requests/'+id;
+  const publish=async(input)=>{
+    const preview=await request(quotePath+'/quote-preview',{cookie:owner,body:input});
+    assert.equal(preview.status,200);
+    const response=await request(quotePath+'/payment-link',{cookie:owner,body:input});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const first=await publish(await save(await readRecord(),12));
+  assert.equal(first.emailStatus,'sent');
+  const quoteToken=new URL(first.paymentLink).hash.split('/').at(-1);
+  const publicPath='/api/event-quotes/'+quoteToken;
+  const publicQuote=async()=>{const r=await request(publicPath);assert.equal(r.status,200);return r.json();};
+  const profile=async()=>{const r=await request('/api/event-requests/mine',{token:customerToken});assert.equal(r.status,200);return (await r.json()).find(row=>row.id===id);};
+  const original=await publicQuote();
+  assert.equal(original.revision,1);
+  assert.equal(original.guests,12);
+  assert.equal(original.preferredDate,'2027-01-15');
+  assert.equal(original.proposalSummary.guests,12);
+  assert.equal((await profile()).guests,12);
+  const revised={name:'Updated Contact',phone:'555-0101',eventType:'Private painting party',preferredDate:'2027-02-20',eventTime:'14:00',guests:18};
+  const updated=await save(await readRecord(),18,revised);
+  const draft=await readRecord();
+  assert.equal(draft.pendingRequestDetails.guests,18);
+  assert.equal(draft.guests,12);
+  assert.equal((await publicQuote()).guests,12);
+  assert.equal((await profile()).preferredDate,'2027-01-15');
+  const preview=await request(quotePath+'/quote-preview',{cookie:owner,body:updated});
+  assert.equal(preview.status,200);
+  assert.equal((await preview.json()).quoteSubtotal,450);
+  const second=await publish(updated);
+  assert.equal(second.paymentLink,first.paymentLink);
+  assert.equal(second.linkReused,true);
+  assert.equal(second.emailStatus,'sent');
+  const current=await publicQuote();
+  assert.equal(current.revision,2);
+  assert.equal(current.guests,18);
+  assert.equal(current.preferredDate,'2027-02-20');
+  assert.equal(current.proposalSummary.customer,'Updated Contact');
+  assert.equal(current.proposalSummary.guests,18);
+  assert.equal(current.quoteSubtotal,450);
+  assert.equal((await profile()).guests,18);
+  assert.equal((await profile()).revision,2);
+  assert.equal((await profile()).preferredDate,'2027-02-20');
+  const profileLink=await request('/api/event-requests/'+id+'/quote-link',{token:customerToken});
+  assert.equal(profileLink.status,200);
+  assert.equal((await profileLink.json()).path,new URL(first.paymentLink).hash);
+  assert.equal((await request(publicPath+'/respond',{body:{action:'accept',revision:1,token:original.offer?.token||''}})).status,409);
+  const published=readDB().eventRequests.find(row=>row.id===id);
+  assert.equal(published.quoteHistory[0].legalSnapshot.event.participants,12);
+  assert.equal(published.quoteHistory[0].legalSnapshot.event.date,'2027-01-15');
+  assert.equal(published.crmRequestDetailsDraft,undefined);
+  assert.equal(published.email,'shopper@example.test');
+  const quoteEmails=[...sent].filter(([key])=>String(key).startsWith('event-quote-link-'+id+'-'));
+  assert.equal(quoteEmails.length,2);
+  assert(quoteEmails.some(([key])=>key.includes('-r1-')));
+  assert(quoteEmails.some(([key])=>key.includes('-r2-')));
+  assert(quoteEmails.every(([,mail])=>mail.to.includes('shopper@example.test')));
+  const paid=readDB(),record=paid.eventRequests.find(row=>row.id===id);
+  record.quotePaidAt=verified;record.quotePaymentStatus='paid';
+  writeDB(paid);
+  assert.equal((await request(path+'/details',{cookie:owner,method:'PUT',body:{...revised,guests:20,expectedUpdatedAt:record.updatedAt}})).status,409);
+});
