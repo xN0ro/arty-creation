@@ -121,9 +121,12 @@
     void load();
   }
 
-  function pickLead(){
+  function pickLead(options={}){
     const host=openDialog(T('Select a lead for the quote','Sélectionner un prospect pour le devis'));
     const form=element('form',host,{class:'workspace-toolbar'});
+    const category=field(form,T('Lead category','Catégorie du prospect'),{tag:'select'});
+    for(const [value,label] of [['event',T('Customer Leads','Prospects clients')],['product',T('Wholesale','Vente en gros')],['partnership',T('Partnerships','Partenariats')]])element('option',category,{value,text:label});
+    category.value=['event','product','partnership'].includes(options.category)?options.category:'event';
     const search=field(form,T('Search customer, lead or request','Rechercher un client, prospect ou demande'),{attrs:{type:'search',maxlength:100}});
     element('button',form,{type:'submit',class:'button',text:T('Search','Rechercher')});
     const results=element('div',host,{class:'rows'}),status=problem(host);
@@ -140,16 +143,17 @@
           await api(salesPath+'/records/'+encodeURIComponent(row.id)+'/convert','POST',{revision:row.revision,prepareLead:true});
           detail={kind:'lead',id:row.id,tab:'newQuote'};
         }else detail={kind:'opportunity',id:row.id,tab:'newQuote'};
-        dialog.close();await navigate('pipelines',false,detail,{params:{pipeline:'event'}});
+        dialog.close();await navigate('pipelines',false,detail,{params:{pipeline:category.value}});
       });}finally{busy=false;}
     }
     async function load(){
       const request=++epoch;results.replaceChildren();text(status,'');
       const pending=loading(results);
       try{
-        const data=await api(salesPath+'/pipelines/event/board?'+new URLSearchParams({requests:'1',q:search.value.trim(),page}));
+        const data=await api(salesPath+'/pipelines/'+encodeURIComponent(category.value)+'/board?'+new URLSearchParams({requests:'1',q:search.value.trim(),page}));
         if(request!==epoch||!host.isConnected)return;
-        const rows=(data.records||[]).filter(row=>!['won','lost'].includes(row.pipelineStage));
+        const closed=new Set((data.stages||[]).filter(s=>s.outcome!=='open').map(s=>s.id));
+        const rows=(data.records||[]).filter(row=>!closed.has(row.pipelineStage)&&!['won','lost','booked','signed','closed','ended'].includes(row.pipelineStage)&&!['won','lost'].includes(row.details?.stage));
         if(!rows.length)empty(results,T('No matching active leads. Create a lead first if needed.','Aucun prospect actif correspondant. Créez un prospect au besoin.'));
         for(const row of rows){
           const control=element('button',results,{class:'row-button',type:'button'});
@@ -164,7 +168,8 @@
       }catch(error){if(request===epoch)text(status,error.message);}finally{pending.remove();}
     }
     form.onsubmit=e=>{e.preventDefault();page=1;void load();};
-    button(host,T('Create a new lead first','Créer d’abord un prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true,quote:true}),{icon:'add'});
+    category.onchange=()=>{page=1;void load();};
+    button(host,T('Create a new lead first','Créer d’abord un prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true,quote:true,category:category.value}),{icon:'add'});
     search.focus();void load();
   }
   async function mountLeadPage(host,detail,lead){
@@ -612,9 +617,10 @@
     const original=sourceLead?.details||sourceLead||{};
     const contactDetails=contact?.details||{email:original.email,phone:original.phone},companyDetails=company?.details||{};
     const customerName=contact?.name||contactRef?.name||sourceLead?.name||'';
-    record.customerDefaults={recipient:customerName,email:contactDetails.email||'',company:company?.name||companyRef?.name||'',description:info.interest||original.interest||original.message||'',address:{country:'Canada',line1:companyDetails.address||''}};
+    const profile=info.crmLeadProfile||{};
+    record.customerDefaults={recipient:customerName||profile.name||'',email:contactDetails.email||'',company:profile.company||company?.name||companyRef?.name||'',description:info.interest||original.interest||original.message||'',address:profile.address||{country:'Canada',line1:companyDetails.address||''}};
     const go=(tab,thread)=>openRecordRoute(sourceLead?.kind==='lead'&&sourceLead.id?.includes('-')?'lead':'opportunity',sourceLead?.kind==='lead'&&sourceLead.id?.includes('-')?sourceLead.id:record.id,{tab,thread,replace:true});
-    const pipelineName={product:T('Products & wholesale','Produits et vente en gros'),partnership:T('Partnerships','Partenariats'),event:T('Private & corporate events','Événements privés et corporatifs')}[record.pipeline]||T('Sales request','Demande commerciale');
+    const pipelineName={product:T('Wholesale','Vente en gros'),partnership:T('Partnerships','Partenariats'),event:T('Customer Lead','Prospect client')}[record.category||record.pipeline]||T('Sales request','Demande commerciale');
     const stage=record.archived?T('Archived','Archivé'):record.stageLabel?T(record.stageLabel.en,record.stageLabel.fr):window.ARTYSales.word(record.pipelineStage||info.stage||'new');
     const raw=detail.tab||'overview';
     const active=['quote','newQuote','quotes','project'].includes(raw)?'project':
@@ -762,9 +768,9 @@
     tools(main,record);
     const customer=sheet(side,T('Customer','Client'),'contact');
     element('strong',customer,{class:'event-contact-name',text:customerName||doc.recipient||T('No contact linked','Aucun contact associé')});
-    describe(customer,[[T('Company','Entreprise'),company?.name||companyRef?.name||doc.company||'—'],
+    describe(customer,[[T('Company','Entreprise'),profile.company||company?.name||companyRef?.name||doc.company||'—'],
       [T('Email','Courriel'),contactDetails.email||doc.email||'—'],[T('Phone','Téléphone'),contactDetails.phone||'—'],
-      [T('Address','Adresse'),[doc.address?.line1,doc.address?.city,doc.address?.province,doc.address?.postal,doc.address?.country].filter(Boolean).join(', ')||companyDetails.address||'—']]);
+      [T('Address','Adresse'),[...(Object.values(profile.address||{}))].filter(Boolean).join(', ')||[doc.address?.line1,doc.address?.city,doc.address?.province,doc.address?.postal,doc.address?.country].filter(Boolean).join(', ')||companyDetails.address||'—']]);
     if(contactRef)button(customer,T('Open customer contact','Ouvrir le contact client'),()=>linkedSales(contactRef,{replace:false}),{icon:'contact'});
     if(companyRef)button(customer,T('Open company','Ouvrir l’entreprise'),()=>linkedSales(companyRef,{replace:false}),{icon:'company'});
     if(!record.archived&&!contactRef)button(customer,T('Link customer','Associer un client'),()=>go('edit'),{icon:'contact'});

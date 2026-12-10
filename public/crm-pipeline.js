@@ -99,7 +99,7 @@
      const scrollLeft=block.querySelector('.crm-pipeline-columns')?.scrollLeft||0;
     try {
       const response=await json('/pipelines/'+pipeline.id+'/board?'+new URLSearchParams({
-        q:state.q,page:state.page,renewals:state.renewals?'1':'0',owner:state.owner||'',sort:state.sort||'recent',requests:state.managed&&pipeline.id==='event'?'1':'0',
+        q:state.q,page:state.page,renewals:state.renewals?'1':'0',owner:state.owner||'',sort:state.sort||'recent',requests:state.managed?'1':'0',
       }));
       if (request!==state.request || !block.isConnected) return;
       block.replaceChildren();
@@ -334,17 +334,17 @@
     const nav=el('div',host,{className:'crm-pipeline-actions'});
     const ordered=state.managed&&!state.settings?[...state.pipelines].sort((a,b)=>['event','product','partnership'].indexOf(a.id)-['event','product','partnership'].indexOf(b.id)):state.pipelines;
     for (const row of ordered) {
-      const title=state.managed&&!state.settings&&row.id==='event'?T('All leads','Tous les prospects'):label(row);
+      const title=state.managed&&!state.settings?({event:T('Customer Leads','Prospects clients'),product:T('Wholesale','Vente en gros'),partnership:T('Partnerships','Partenariats')}[row.id]||label(row)):label(row);
       const control=button(nav,title,()=>choose(row.id),row.id===state.pipeline);
       control.setAttribute('aria-pressed',String(row.id===state.pipeline));
       if(state.managed&&!state.settings&&row.id==='event')control.classList.add('customer-requests-tab');
     }
     if(state.settings){configure(host,current);return;}
     if(state.managed&&current.id==='event'){
-      el('p',host,{className:'customer-request-intro dim',textContent:T('All leads and website requests, from first contact to confirmed sale.','Tous les prospects et demandes Web, du premier contact à la vente confirmée.')});
+      el('p',host,{className:'customer-request-intro dim',textContent:T('Customer leads and website requests, from first contact to confirmed sale.','Prospects clients et demandes Web, du premier contact à la vente confirmée.')});
     }else if(state.managed){
       el('p',host,{className:'customer-request-intro dim',textContent:current.id==='product'?
-        T('For proactive wholesale and business kit sales. Website requests are in Customer requests.','Pour la vente proactive de trousses aux entreprises. Les demandes Web sont dans Demandes clients.'):
+        T('For stores, distributors and resellers. Customer kit and event requests belong in Customer Leads.','Pour les boutiques, distributeurs et revendeurs. Les demandes clients sont dans Prospects clients.'):
         T('For collaborations, venues, resellers and commercial agreements.','Pour les collaborations, lieux, revendeurs et ententes commerciales.')});
     }
     const form=el('form',host,{className:'crm-pipeline-filters'});
@@ -365,11 +365,9 @@
     });
     if(state.managed){
       const actions=el('div',host,{className:'crm-pipeline-actions board-actions'});
-      if(current.id==='event'){
-        button(actions,T('New lead','Nouveau prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true}),true);
-        button(actions,T('New quote','Nouveau devis'),()=>window.ARTYRecord.pickLead());
-        if(window.ARTYCRM.canOpen?.('orders'))button(actions,T('Online orders','Commandes Web'),()=>window.ARTYCRM.section('orders'));
-      }else button(actions,current.id==='product'?T('New wholesale sale','Nouvelle vente en gros'):T('New partnership','Nouveau partenariat'),()=>window.ARTYRecord.create('opportunity',{pipeline:current.id}),true);
+      button(actions,T('New lead','Nouveau prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true,category:current.id}),true);
+      button(actions,T('New quote','Nouveau devis'),()=>window.ARTYRecord.pickLead({category:current.id}));
+      if(current.id==='event'&&window.ARTYCRM.canOpen?.('orders'))button(actions,T('Online orders','Commandes Web'),()=>window.ARTYCRM.section('orders'));
       button(actions,T('Saved views','Vues enregistrées'),()=>savedViews());
       if(window.ARTYCRM.canExport?.())button(actions,T('Export current view','Exporter la vue actuelle'),async event=>run(event.currentTarget,()=>exportBoard()));
     }
@@ -405,7 +403,7 @@
   async function exportBoard() {
     const pages=[];
     for(let page=1;page<=56;page++){
-      const result=await json('/pipelines/'+state.pipeline+'/board?'+new URLSearchParams({q:state.q,owner:state.owner,sort:state.sort,page,renewals:state.renewals?'1':'0',requests:state.managed&&state.pipeline==='event'?'1':'0'}));
+      const result=await json('/pipelines/'+state.pipeline+'/board?'+new URLSearchParams({q:state.q,owner:state.owner,sort:state.sort,page,renewals:state.renewals?'1':'0',requests:state.managed?'1':'0'}));
       pages.push(...result.records);
       if(!result.more)break;
     }

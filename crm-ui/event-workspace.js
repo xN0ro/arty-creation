@@ -131,6 +131,9 @@
     const form=element('form',host,{class:'stack request-create-form'});
     element('p',form,{class:'dim',text:options.lead?T('Enter customer information. Leave the request title blank if they have not asked for anything yet.','Saisissez les coordonnées. Laissez le titre vide si aucune demande précise.'):T('Use this for a request received by phone, email or in person. Website requests appear automatically.','Pour une demande reçue par téléphone, courriel ou en personne. Les demandes Web apparaissent automatiquement.')});
     const grid=element('div',form,{class:'fields'});
+    const category=field(grid,T('Lead category','Catégorie du prospect'),{tag:'select',wide:true});
+    for(const [value,label] of [['event',T('Customer Lead','Prospect client')],['product',T('Wholesale','Vente en gros')],['partnership',T('Partnership','Partenariat')]])element('option',category,{value,text:label});
+    category.value=['event','product','partnership'].includes(options.category)?options.category:'event';
     const name=field(grid,T('Customer name','Nom du client'),{attrs:{required:'',maxlength:140}});
     const email=field(grid,T('Email','Courriel'),{attrs:{required:'',type:'email',maxlength:240}});
     const phone=field(grid,T('Phone (optional)','Téléphone (facultatif)'),{attrs:{type:'tel',maxlength:80}});
@@ -150,10 +153,13 @@
       e.preventDefault();if(save.disabled||!form.reportValidity())return;
       save.disabled=true;text(status,'');
       try{
-        const result=await api('/api/crm/website/events','POST',{prospect:Boolean(options.lead),name:name.value,email:email.value,phone:phone.value,company:company.value,title:title.value,
-          guests:Number(guests.value),preferredDate:preferredDate.value,message:message.value,address:Object.fromEntries(Object.entries(address).map(([key,node])=>[key,node.value]))});
+        const data={prospect:Boolean(options.lead),name:name.value,email:email.value,phone:phone.value,company:company.value,title:title.value,
+          guests:Number(guests.value),preferredDate:preferredDate.value,message:message.value,address:Object.fromEntries(Object.entries(address).map(([key,node])=>[key,node.value]))};
+        const selected=category.value;
+        const result=selected==='event'?await api('/api/crm/website/events','POST',data):
+          await api(salesPath+'/records','POST',{kind:'opportunity',businessLead:{...data,category:selected}});
         dialog.close();
-        await navigate('pipelines',false,{kind:'events',id:result.id,tab:options.quote?'newQuote':undefined},{params:{pipeline:'event'}});
+        await navigate('pipelines',false,{kind:selected==='event'?'events':'opportunity',id:result.id,tab:options.quote?'newQuote':undefined},{params:{pipeline:selected}});
       }catch(error){text(status,error.message);save.disabled=false;}
     };
   }
