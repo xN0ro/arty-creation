@@ -233,3 +233,31 @@ test('an invitation created in Arty Admin provides the same credentials and perm
   assert.equal((await request('/api/crm/session',{cookie})).status,401);
   assert.equal(readDB().users.filter(user=>user.email===email).length,1);
 });
+
+test('admin entry exchanges authorized website session and revokes it on logout',async()=>{
+ const response=await request('/api/users/login',{body:{email:'owner@example.test',password}});
+ assert.equal(response.status,200);
+ const {token}=await response.json();
+ const customer=await request('/api/users/login',{body:{email:'shopper@example.test',password}});
+ assert.equal(customer.status,200);
+ const customerToken=(await customer.json()).token;
+ const path='/api/crm/admin-entry';
+ assert.equal((await request(path,{body:{}})).status,401);
+ assert.equal((await request(path,{token:customerToken,body:{}})).status,403);
+ assert.equal((await request(path,{token,body:{},from:'https://unrelated.example.test'})).status,403);
+ const entry=await request(path,{token,body:{}});
+ assert.equal(entry.status,200);
+ assert.deepEqual(await entry.json(),{path:'/crm'});
+ const cookie=entry.headers.get('set-cookie').split(';')[0];
+ assert.equal((await request('/api/crm/session',{cookie})).status,200);
+ assert.equal((await request('/api/users/logout',{token,body:{}})).status,200);
+ assert.equal((await request('/api/crm/session',{cookie})).status,401);
+});
+test('public homepage remains storefront when CRM is enabled',async()=>{
+ const home=await request('/');
+ assert.equal(home.status,200);
+ assert.doesNotMatch(await home.text(),/crm-assets\/shell\.js/);
+ const crm=await request('/crm');
+ assert.equal(crm.status,200);
+ assert.match(await crm.text(),/crm-assets\/shell\.js/);
+});
