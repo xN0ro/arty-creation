@@ -56,17 +56,25 @@ function accessGate(origin, secret, expiresAt) {
   });
   app.get('/__staging/health', (_req,res) => res.sendStatus(204));
   app.use((_req,res,next) => Date.now() < expiresAt ? next() : res.status(410).send('This staging review has ended.'));
-  app.get(accessPath, (_req,res) => {
+  function accessForm(res, status=200, message='') {
+    // Native form submissions need the same-origin Origin header for the POST check.
+    res.set('Referrer-Policy','same-origin');
     res.set('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    res.type('html').send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" ' +
+    res.status(status).type('html').send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" ' +
       'content="width=device-width, initial-scale=1"><title>Arty CRM review</title><main><h1>Arty CRM review</h1>' +
+      (message ? '<p role="alert">'+message+'</p>' : '') +
       '<form method="post" action="' + accessPath + '"><label>Staging access key ' +
       '<input name="key" type="password" autocomplete="current-password" required maxlength="128"></label> ' +
       '<button>Open staging</button></form></main></html>');
-  });
+  }
+  app.get(accessPath, (_req,res) => accessForm(res));
   app.post(accessPath, express.urlencoded({ extended:false,limit:'1kb',parameterLimit:2 }), (req,res) => {
-    if (req.get('origin') !== origin || typeof req.body?.key !== 'string' ||
-        !timingSafeEqual(hash(req.body.key),expectedKey)) return res.sendStatus(403);
+    if (req.get('origin') !== origin) {
+      return accessForm(res,403,'Open the staging link directly, then try again.');
+    }
+    if (typeof req.body?.key !== 'string' || !timingSafeEqual(hash(req.body.key),expectedKey)) {
+      return accessForm(res,403,'That access key was not accepted. Copy the staging access key from Render and try again.');
+    }
     res.cookie(accessCookie,session,{httpOnly:true,secure:true,sameSite:'lax',path:'/',expires:new Date(expiresAt)});
     return res.redirect(303,'/');
   });
