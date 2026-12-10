@@ -17,7 +17,7 @@
   let pendingQuote;
   const empty=(parent,label)=>element('p',parent,{class:'empty',text:label});
   const timestamp=value=>value?new Intl.DateTimeFormat(T('en-CA','fr-CA'),{dateStyle:'medium',timeStyle:'short'}).format(new Date(value)):'';
-  const refreshRecord=()=>showDrawer(detailFromRoute(routeParams));
+  const refreshRecord=()=>refreshWorkspace();
   const loadRecord=(id,params=new URLSearchParams())=>api(salesPath+'/records/'+id+(params.size?'?'+params:''));
   const loadContext=record=>record.archived?Promise.resolve({}):api(salesPath+'/records/'+record.id+'/workspace');
   const linkedSales=(row,options={})=>openRecordRoute(row.kind,row.id,{replace:true,...options});
@@ -507,5 +507,5 @@
       await window.ARTYPipeline.recordPanel(manager,record,{tab:stage||'overview',refresh:refreshWorkspace});
     }
   }
-  window.ARTYRecord={mount,create,pickOpportunity,composeQuote,eventActivity,eventFiles:files};
+  window.ARTYRecord={mount,create,pickOpportunity,composeQuote,eventActivity,eventFiles:files,eventLog:(record,method)=>log(record,method,{})};
 })();

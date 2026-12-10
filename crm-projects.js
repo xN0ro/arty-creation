@@ -75,6 +75,18 @@ function normalize(db,row,input){
     lines,description:clean(input.description,3000),adminNote:clean(input.adminNote,3000),quoteDetails,address,
     shippingCents:f.number(input.shippingCents??0,1000000),discountCents:f.number(input.discountCents??0,99999999)};
 }
+// Do not change the email/account identity or already issued legal records.
+const requestDetailsLocked=row=>locked(row)||Boolean(row.quoteRevision||row.quoteSnapshot||row.quoteAgreement||row.paymentTokenHash||row.paymentReference||row.quotePaymentSetup);
+function requestDetails(row,input){
+  f.object(input);
+  if(requestDetailsLocked(row)||input.expectedUpdatedAt!==(row.updatedAt||''))
+    f.conflict('Request changed or a quote has already been issued. Reopen the request.','Demande modifiée ou devis déjà émis. Rouvrez la demande.');
+  const name=f.text(input.name,140),eventType=f.text(input.eventType,180);
+  const phone=f.text(input.phone||'',80),preferredDate=f.date(input.preferredDate||'');
+  const eventTime=f.text(input.eventTime||'',5),guests=f.number(input.guests,1000);
+  if(!name||!eventType||!guests||(eventTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)))f.invalid();
+  return {name,phone,eventType,preferredDate,eventTime,guests};
+}
 function lineName(x,lang){
   const cfg=x.configuration||{};
   return [lang==='en'?x.en||x.name:x.name,x.kind==='catalog'?(lang==='en'?cfg.translations?.en?.selectionLabel||cfg.selectionLabel:cfg.selectionLabel):x.spec].filter(Boolean).join(' · ').slice(0,250);
@@ -91,4 +103,4 @@ function quoteInput(row,input){
     quoteLines:p.lines.map(x=>({description:lineName(x,'fr'),descriptionEn:lineName(x,'en'),quantity:x.quantity,unitPrice:x.unitCents/100}))};
 }
 function issuedItems(row,lang){return row.quoteProject?.lines.map(x=>({name:lineName(x,lang),quantity:x.quantity,image:''}))||null;}
-module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems};
+module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems,requestDetails,requestDetailsLocked};

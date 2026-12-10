@@ -406,8 +406,48 @@ async function showRoute(key,params,focus=false,refresh=false) {
   remembered.views.set(key,remembered.params);
   viewState.set(group,remembered);
   const detail=detailFromRoute(params);
-  if(renderedBase===base&&!refresh)return showDrawer(detail);
   const request=++pageVersion;
+  // Event inquiries are full pages, regardless of their entry point.
+  if(detail&&['events','pipeline','opportunity','quote'].includes(detail.kind)&&window.ARTYEventWorkspace?.resolveRoute){
+    let eventRoute;
+    try{eventRoute=await window.ARTYEventWorkspace.resolveRoute(detail);}
+    catch(error){
+      if(request!==pageVersion)return;
+      eventRoute=null; // Existing record view handles lookup and authorization errors.
+    }
+    if(request!==pageVersion||!view.isConnected)return;
+    if(eventRoute){
+      if(renderedBase===base)remembered.scroll.set(key,window.scrollY);
+      ++drawerEpoch;
+      if(drawer.open)drawer.close();
+      renderedBase='';
+      mobileOpen=false;
+      layout.classList.remove('mobile-open');
+      layout.querySelector('.sidebar-toggle')?.setAttribute('aria-expanded','false');
+      const meta=workspaces[group];
+      text(layout.querySelector('.toolbar-workspace-name'),T(meta[1],meta[2]));
+      for(const [id,link] of navButtons){
+        if(id===group)link.setAttribute('aria-current','page');
+        else link.removeAttribute('aria-current');
+      }
+      view.replaceChildren();
+      const page=element('div',view,{class:'event-page'});
+      const bar=element('div',page,{class:'event-page-breadcrumb'});
+      button(bar,T('Back to '+routes.get(key).en,'Retour · '+routes.get(key).fr),
+        ()=>navigate(key,false,null,{params:baseParams(),replace:true}),{class:'button event-back'});
+      const title=element('h1',bar,{class:'event-page-label',text:T('Request details','Détails de la demande')});
+      const host=element('div',page,{class:'event-page-content'});
+      const pending=loading(host);
+      window.scrollTo(0,0);
+      try{await window.ARTYEventWorkspace.mount(host,eventRoute.detail,title,eventRoute.opportunity);}
+      catch(error){
+        if(request===pageVersion&&host.isConnected)element('p',host,{class:'notice',role:'alert',text:error.message});
+      }finally{pending.remove();}
+      if(request===pageVersion&&view.isConnected)view.focus({preventScroll:true});
+      return;
+    }
+  }
+  if(renderedBase===base&&!refresh)return showDrawer(detail);
   if(drawer.open)drawer.close();
   renderedBase=base;
   mobileOpen=false;

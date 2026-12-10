@@ -327,6 +327,21 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       return res.json({project:draft,updatedAt:row.updatedAt||''});
     }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
   });
+  app.put('/api/crm/website/events/:id/details',context,member,(req,res)=>{
+    const db=readDb(),actor=req.crmActor,row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
+    if(!row||!eventAccess(db,actor,row))return res.sendStatus(404);
+    try{
+      const details=projects.requestDetails(row,req.body);
+      const changed=Object.keys(details).filter(k=>details[k]!==row[k]);
+      if(changed.length){
+        if(!row.crmOriginalRequestDetails)row.crmOriginalRequestDetails=Object.fromEntries(Object.keys(details).map(k=>[k,row[k]??'']));
+        Object.assign(row,details,{updatedAt:new Date().toISOString()});
+        audit.record(db,actor,'event.details.updated','event:'+row.id,{fields:changed});
+        writeDb(db);
+      }
+      return res.json({updatedAt:row.updatedAt||''});
+    }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
+  });
   app.post('/api/crm/website/events/:id/complete',context,member,(req,res)=>{
     const db=readDb(),actor=req.crmActor;
     if(!access.has(actor,'events'))return res.sendStatus(403);
@@ -357,8 +372,8 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
         updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
-        project:projects.draft(db,row),projectLocked:projects.locked(row),issuedItems:projects.issuedItems(row,req.locale),
-        originalRequest:{eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
+        project:projects.draft(db,row),projectLocked:projects.locked(row),detailsLocked:projects.requestDetailsLocked(row),issuedItems:projects.issuedItems(row,req.locale),
+        originalRequest:{name:row.name,email:row.email,phone:row.phone,eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,...row.crmOriginalRequestDetails,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity,image:typeof x.image==='string'?x.image.slice(0,1200):''})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {

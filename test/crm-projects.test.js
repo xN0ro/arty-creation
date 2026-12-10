@@ -27,3 +27,16 @@ test('custom drafts preserve original request and protect issued revisions and p
  row.quotePaidAt='2026-12-10';
  assert.throws(()=>p.quoteInput(row,input));
 });
+
+test('request details can change before a quote, without changing identity or issued agreements',()=>{
+ const row={...request,name:'Customer',phone:'555-0100',email:'original@example.test'};
+ const input={expectedUpdatedAt:'fixture',name:'Updated contact',phone:'555-0101',eventType:'Corporate workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:30,email:'other@example.test'};
+ assert.deepEqual(p.requestDetails(row,input),{name:'Updated contact',phone:'555-0101',eventType:'Corporate workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:30});
+ assert.equal(row.name,'Customer');
+ assert.equal(row.email,'original@example.test');
+ assert.throws(()=>p.requestDetails(row,{...input,expectedUpdatedAt:'old'}),e=>e.status===409);
+ assert.throws(()=>p.requestDetails(row,{...input,guests:0}),e=>e.status===400);
+ assert.throws(()=>p.requestDetails(row,{...input,eventTime:'99:99'}),e=>e.status===400);
+ assert.throws(()=>p.requestDetails({...row,quoteRevision:1},input),e=>e.status===409);
+ assert.throws(()=>p.requestDetails({...row,quotePaymentStatus:'paid'},input),e=>e.status===409);
+});

@@ -50,6 +50,9 @@
    button(picker,T('Search','Rechercher'),()=>void search());query.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void search();}};void search();
   });
   for(const [kind,en,fr] of [['custom','Add custom product','Ajouter un article personnalisé'],['service','Add service','Ajouter un service']])button(tools,T(en,fr),()=>{if(rows.length<30)add({kind,quantity:1});});
+  const contactFields=element('div',form,{class:'fields'});
+  const company=field(contactFields,T('Company (for proposal)','Entreprise (pour le devis)'),{value:draft.quoteDetails?.company,attrs:{maxlength:500}});
+  element('h3',form,{text:T('Delivery and pricing','Livraison et tarification')});
   const fields=element('div',form,{class:'fields'}),address={};
   for(const [key,en,fr] of [['line1','Venue / street','Lieu / adresse'],['city','City','Ville'],['province','Province','Province'],['postal','Postal code','Code postal'],['country','Country','Pays']])address[key]=field(fields,T(en,fr),{value:draft.address?.[key]||(key==='country'?'Canada':'')});
   const shipping=field(fields,T('Delivery / travel CAD','Livraison / déplacement CAD'),{value:moneyInput(draft.shippingCents),attrs:{type:'number',min:0,step:'.01'}});
@@ -57,8 +60,8 @@
   const description=field(form,T('Customer-facing summary','Résumé client'),{tag:'textarea',value:draft.description,attrs:{rows:2,maxlength:3000}});
   const advanced=element('details',form,{class:'panel detail-body'});
   element('summary',advanced,{text:T('Additional details and terms','Détails et modalités')});
-  const details={};
-  for(const [key,en,fr] of [['company','Company','Entreprise'],['duration','Duration','Durée'],['included','Included services','Services inclus'],['paymentTerms','Payment terms FR','Modalités FR'],['paymentTermsEn','Payment terms EN','Modalités EN'],['cancellations','Cancellation FR','Annulation FR'],['cancellationsEn','Cancellation EN','Annulation EN']])details[key]=field(advanced,T(en,fr),{value:draft.quoteDetails?.[key]});
+  const details={company};
+  for(const [key,en,fr] of [['duration','Duration','Durée'],['included','Included services','Services inclus'],['paymentTerms','Payment terms FR','Modalités FR'],['paymentTermsEn','Payment terms EN','Modalités EN'],['cancellations','Cancellation FR','Annulation FR'],['cancellationsEn','Cancellation EN','Annulation EN']])details[key]=field(advanced,T(en,fr),{value:draft.quoteDetails?.[key]});
   const note=field(advanced,T('Internal notes','Notes internes'),{tag:'textarea',value:draft.adminNote,attrs:{rows:2,maxlength:3000}});
   const total=element('strong',form),actions=element('div',form,{class:'actions'}),result=element('div',form,{role:'status',class:'stack'});
   function values(){return {version:draft.version,expectedUpdatedAt:updatedAt,description:description.value,adminNote:note.value,address:Object.fromEntries(Object.entries(address).map(([k,v])=>[k,v.value])),quoteDetails:{...draft.quoteDetails,...Object.fromEntries(Object.entries(details).map(([k,v])=>[k,v.value]))},shippingCents:cents(shipping.value)||0,discountCents:cents(discount.value)||0,lines:rows.map(r=>({kind:r.data.kind,name:r.name.value,en:r.en.value,quantity:Number(r.qty.value),unitCents:cents(r.price.value),spec:r.spec?.value||'',...(r.data.kind==='catalog'&&{kitId:r.data.kitId,configuration:r.config?.()||{},priceMode:r.mode?.value||'catalog'})}))};}
