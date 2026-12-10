@@ -35,6 +35,7 @@ function start() {
   server.app.locals.startCrmAutomationJobs?.(listener);
   server.startPostEventReviews();
   server.startCheckoutReconciliation();
+  server.startEventQuoteDelivery();
   return server;
 }
 if(require.main===module){

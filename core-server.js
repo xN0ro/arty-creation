@@ -4034,6 +4034,29 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   return res.json({success:true,...pricing});
 });
 const eventQuoteOperations = new Set();
+let eventQuoteWorkerStarted=false;
+const eventQuoteDelivery=require('./event-quote-delivery').createQuoteDelivery({
+  read:readDB,mutate:mutateDB,claim:claimEventQuoteOperation,send:sendEventQuotePaymentLinkEmail,
+  enabled:()=>process.env.ARTY_CRM_ENABLED==='1'&&process.env.ARTY_CRM_TRANSACTIONAL_EMAIL==='1'&&process.env.ARTY_CRM_MAIL_DISABLED!=='1',
+  onSent:(db,row,actor)=>crmCore.syncEventWorkflow(db,row.id,'quote_sent',actor,{reopen:true}),
+  log:(event,status)=>console.log('[event-quote-delivery]',event,status)
+});
+function startEventQuoteDelivery(){
+  if(eventQuoteWorkerStarted)return;
+  eventQuoteWorkerStarted=true;
+  eventQuoteDelivery.start();
+}
+function queueEventQuoteEmail(session){
+  return session.audience==='crm'&&crmEmailAllowed(session)&&process.env.ARTY_CRM_MAIL_DISABLED!=='1'&&
+    (process.env.ARTY_CRM_QUOTE_EMAIL_QUEUE==='1'||(eventQuoteWorkerStarted&&process.env.ARTY_CRM_QUOTE_EMAIL_QUEUE!=='0'));
+}
+function quoteIssueResponse(request,session,linkReused,emailStatus){
+  // Legacy admin needs its old response shape. CRM only uses the link and
+  // status; avoid returning megabytes of customer Studio images and history.
+  const record=session.audience==='crm'?{id:request.id,reference:request.reference,quoteRevision:request.quoteRevision,
+    quoteStage:request.quoteStage,updatedAt:request.updatedAt}:request;
+  return {success:true,request:record,paymentLink:request.paymentLinkUrl,linkReused,emailStatus};
+}
 
 function canManageEventQuote(db, session, request) {
   if (!session) return false;
@@ -4236,16 +4259,24 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
       request.crmTestQuote=false;
     }
     request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
+    const queued=queueEventQuoteEmail(latestSession);
+    request.quoteEmailDelivery={status:queued?'queued':'pending',revision:request.quoteRevision,actor:latestSession.email||'admin',queuedAt:new Date().toISOString()};
     writeDB(db);
+    if(queued){
+      res.json(quoteIssueResponse(request,latestSession,Boolean(reusableToken),'queued'));
+      // The lock is released by finally before this job can start.
+      if(eventQuoteWorkerStarted)eventQuoteDelivery.kick();
+      return;
+    }
     const emailResult = crmEmailAllowed(latestSession)?await sendEventQuotePaymentLinkEmail(request):{status:'disabled'};
     const latest = readDB();
     const saved = (latest.eventRequests || []).find(item => item.id === request.id);
     if (saved && saved.paymentTokenHash === request.paymentTokenHash && saved.quoteRevision===request.quoteRevision) {
-      saved.quoteEmailDelivery = { status:emailResult.status, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
+      saved.quoteEmailDelivery = { status:emailResult.status, revision:request.quoteRevision, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
       if (emailResult.status === 'sent') crmCore.syncEventWorkflow(latest, saved.id, 'quote_sent', req.session.email || 'admin', { reopen:true });
       writeDB(latest);
     }
-    res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, linkReused:Boolean(reusableToken), emailStatus:emailResult.status });
+    res.json(quoteIssueResponse(saved||request,latestSession,Boolean(reusableToken),emailResult.status));
   } catch (error) {
     console.error('Event quote replacement failed:',error.code || error.type || error.name);
     return res.status(502).json({error:I18n.t('Impossible de vérifier le paiement précédent. Le devis actuel est conservé.')});
@@ -4258,6 +4289,7 @@ app.post('/api/admin/event-requests/:id/resend-quote',adminOnly,async(req,res)=>
   if(!request || !canManageEventQuote(db,req.session,request))return res.sendStatus(404);
   if(!request.quoteSnapshot || !eventQuoteTokenIsValid(request) || !request.paymentLinkUrl || request.quotePaidAt || request.status==='fermée')return res.sendStatus(409);
   if(!crmEmailAllowed(req.session))return res.json({emailStatus:'disabled',revision:request.quoteRevision});
+  if(['queued','sending'].includes(request.quoteEmailDelivery?.status))return res.status(409).json({error:I18n.t('Un envoi de devis est déjà en cours.')});
   const release=claimEventQuoteOperation(request.id);
   if(!release)return res.sendStatus(409);
   try {
@@ -4267,6 +4299,7 @@ app.post('/api/admin/event-requests/:id/resend-quote',adminOnly,async(req,res)=>
       const row=paymentTarget(latest,'event',request.id);
       if(!row || row.paymentTokenHash!==request.paymentTokenHash || row.quoteResendAttempt===attempt)return false;
       if(result.status==='sent')row.quoteResendAttempt=attempt;
+      row.quoteEmailDelivery={status:result.status,revision:row.quoteRevision,providerId:result.id||'',error:result.error||'',sentAt:result.status==='sent'?new Date().toISOString():''};
       crmAudit.record(latest,req.session,'event.quote_resent',String(request.id),{revision:request.quoteRevision,result:result.status});
     });
     return res.json({emailStatus:result.status,revision:request.quoteRevision});
@@ -4836,7 +4869,7 @@ function stripeRequest(method, endpoint, params = {}, extraHeaders = {}) {
       resp.on('end', () => {
         let parsed = {};
         try { parsed = data ? JSON.parse(data) : {}; } catch { parsed = { raw: data }; }
-        if (resp.statusCode >= 400) return reject(Object.assign(new Error(parsed.error?.message || `Stripe error ${resp.statusCode}`),{statusCode:resp.statusCode,stripeError:parsed.error?.type}));
+        if (resp.statusCode >= 400) return reject(Object.assign(new Error(parsed.error?.message || `Stripe error ${resp.statusCode}`),{statusCode:resp.statusCode,stripeError:parsed.error?.type,stripeCode:parsed.error?.code}));
         resolve(parsed);
       });
     });
@@ -4874,13 +4907,23 @@ function isExpiredCheckoutHold(db, order, now = Date.now(), legacyDebits) {
 let eventHoldSweepPromise = null;
 let lastEventHoldSweepAt = 0;
 let eventHoldSweepOffset = 0;
+const missingPaymentCooldowns=new Map();
+const checkoutRetryKey=order=>String(order.id)+':'+String(order.paymentReference||'');
+function deferMissingPayment(order,error,now=Date.now()){
+  if(!order.paymentReference||!(error.statusCode===404||error.stripeCode==='resource_missing'))return false;
+  missingPaymentCooldowns.set(checkoutRetryKey(order),now+15*60*1000);
+  if(missingPaymentCooldowns.size>1000)missingPaymentCooldowns.delete(missingPaymentCooldowns.keys().next().value);
+  return true;
+}
 async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
   if (eventHoldSweepPromise) return eventHoldSweepPromise;
   if (!force && Date.now() - lastEventHoldSweepAt < 15000) return;
   lastEventHoldSweepAt = Date.now();
   eventHoldSweepPromise = (async () => {
     const snapshot = readDB(), now = Date.now(), legacyDebits = legacyInventoryDebits(snapshot);
-    const outstanding = (snapshot.orders || []).filter(order => isExpiredCheckoutHold(snapshot,order,now,legacyDebits));
+    for(const [key,until] of missingPaymentCooldowns)if(until<=now)missingPaymentCooldowns.delete(key);
+    const outstanding = (snapshot.orders || []).filter(order => isExpiredCheckoutHold(snapshot,order,now,legacyDebits)&&
+      (force||!missingPaymentCooldowns.has(checkoutRetryKey(order))));
     const start = outstanding.length ? eventHoldSweepOffset % outstanding.length : 0;
     const expired = outstanding.slice(start).concat(outstanding.slice(0, start)).slice(0, 30);
     eventHoldSweepOffset = outstanding.length ? (start + expired.length) % outstanding.length : 0;
@@ -4917,7 +4960,8 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
         });
         if (stripeState.canFulfill(order)) await deliverPaidOrderCommunications(order.id,'checkout-hold-recovery');
       } catch (error) {
-        console.warn('[checkout-hold] Reconciliation failed for order', candidate.id, error.message);
+        if(deferMissingPayment(candidate,error))console.warn('[checkout-hold] Missing Stripe reference; automatic retry deferred for 15 minutes. Order',candidate.id);
+        else console.warn('[checkout-hold] Reconciliation failed for order', candidate.id, error.code||error.name);
       }
     }
   })();
@@ -4926,19 +4970,24 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
 }
 // Run continuously in the server entry points, even without visitors.
 function startCheckoutReconciliation() {
+  let running=false;
   const run = async () => {
-    reconcileExpiredEventSeatHolds().catch(error => console.error('[checkout-hold] Sweep error',error.message));
-    const db = readDB();
-    const pending = Object.entries(db.stripeEvents || {}).filter(([,event]) => event.state === 'pending').slice(0,20);
-    for (const [id,event] of pending) {
-      if (Date.now() - Date.parse(event.lastAttemptAt || event.committedAt) < 30000) continue;
-      completeStripeEvent(id,event).catch(error => console.warn('[stripe] Follow-up pending:',id,error.message));
-    }
-    for (const order of db.orders.filter(item => item.paymentFollowUpPending && stripeState.canFulfill(item)).slice(0,20)) {
-      await deliverPaidOrderCommunications(order.id);
-    }
+    if(running)return;
+    running=true;
+    try {
+      reconcileExpiredEventSeatHolds().catch(error => console.error('[checkout-hold] Sweep error',error.code||error.name));
+      const {pending,followups}=(()=>{
+        const db=readDB();
+        return {pending:Object.entries(db.stripeEvents||{}).filter(([,event])=>event.state==='pending'&&!(Date.now()-Date.parse(event.lastAttemptAt||event.committedAt)<30000)).slice(0,20),
+          followups:db.orders.filter(item=>item.paymentFollowUpPending&&stripeState.canFulfill(item)).slice(0,20).map(item=>item.id)};
+      })();
+      for (const [id,event] of pending) {
+        try{await completeStripeEvent(id,event);}catch(error){console.warn('[stripe] Follow-up pending:',id,error.code||error.name);}
+      }
+      for (const id of followups) await deliverPaidOrderCommunications(id);
+    }finally{running=false;}
   };
-  const safelyRun = () => run().catch(error => console.warn('[stripe] Follow-up failed:',error.message));
+  const safelyRun = () => run().catch(error => console.warn('[stripe] Follow-up failed:',error.code||error.name));
   setInterval(safelyRun,30000).unref();
   setTimeout(safelyRun,1500).unref();
 }
@@ -5846,4 +5895,4 @@ function buildOrderItems(db, rawItems = []) {
   return seats.error ? seats : {items};
 }
 
-module.exports = { app, startPostEventReviews: postEventReviews.start, readDB, writeDB, mutateDB, reconcileExpiredEventSeatHolds, startCheckoutReconciliation, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };
+module.exports = { app, startEventQuoteDelivery, eventQuoteDelivery, startPostEventReviews: postEventReviews.start, readDB, writeDB, mutateDB, reconcileExpiredEventSeatHolds, startCheckoutReconciliation, publicTicketRecord, buildTicketEmailHTML, buildOrderConfirmationEmailHTML, sendAccountWelcomeEmail, sendLoginAlertEmail, sendPasswordResetEmail, sendPasswordChangedEmail, sendEventRequestReceiptEmail, sendEventQuotePaymentLinkEmail, sendEventQuotePaidEmail, sendSupportRequestReceiptEmail, sendSupportReplyEmail, sendContactReceiptEmail, deliverOrderStatusEmail };

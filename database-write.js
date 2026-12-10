@@ -24,16 +24,36 @@ function replaceDataFile(temporary, destination) {
  * mutate runs synchronously on a fresh snapshot. The revision check also keeps
  * older read/write callers from replacing a snapshot changed during an await.
  */
-function createDatabase({ file, backup, normalize, onWrite }) {
+// JSON values are immutable primitives or mutable arrays/plain objects.
+// Copy containers, not the potentially very large image strings inside them.
+function cloneJson(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(cloneJson);
+  return Object.fromEntries(Object.entries(value).map(([key,child]) => [key,cloneJson(child)]));
+}
+function createDatabase({ file, backup, normalize, onWrite, cacheBytes = 32 * 1024 * 1024 }) {
   const path = require('node:path');
   const { randomUUID } = require('node:crypto');
   const revisions = new WeakMap();
+  let cached = null;
   const revision = stat => [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
   function read() {
     const fd = fs.openSync(file, 'r');
     try {
-      const data = normalize(JSON.parse(fs.readFileSync(fd, 'utf8')));
-      revisions.set(data, revision(fs.fstatSync(fd, { bigint: true })));
+      const stat=fs.fstatSync(fd,{bigint:true}),key=revision(stat);
+      let parsed;
+      if(cached?.key===key) parsed=cloneJson(cached.value);
+      else {
+        // Do not retain obsolete generations when loading a new file.
+        cached=null;
+        const raw=JSON.parse(fs.readFileSync(fd,'utf8'));
+        if(cacheBytes>0&&stat.size<=BigInt(cacheBytes)){
+          cached={key,value:raw};
+          parsed=cloneJson(raw);
+        }else parsed=raw;
+      }
+      const data=normalize(parsed);
+      revisions.set(data,key);
       return data;
     } finally {
       fs.closeSync(fd);
@@ -60,6 +80,7 @@ function createDatabase({ file, backup, normalize, onWrite }) {
         }
       }
       replaceDataFile(temporary, file);
+      cached=null;
       revisions.set(data, revision(fs.statSync(file, { bigint: true })));
       onWrite();
     } finally {

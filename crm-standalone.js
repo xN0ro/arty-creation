@@ -404,6 +404,12 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     return res.json({completedAt:event.crmCompletedAt});
   });
 
+  app.get('/api/crm/website/events/:id/quote-delivery',context,member,(req,res)=>{
+    const db=readDb(),row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
+    if(!row||!eventAccess(db,req.crmActor,row))return res.sendStatus(404);
+    const delivery=row.quoteEmailDelivery||{};
+    return res.set('Cache-Control','private, no-store').json({revision:row.quoteRevision||0,status:delivery.status||'not_sent'});
+  });
   app.get('/api/crm/website/:kind/:id', context, member, (req, res) => {
     const db = readDb();
     const actor = req.crmActor;
@@ -424,7 +430,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
         project:projects.draft(db,row),projectLocked:projects.locked(row),detailsLocked:projects.requestDetailsLocked(row),pendingRequestDetails:row.crmRequestDetailsDraft||null,issuedItems:projects.issuedItems(row,req.locale),
         originalRequest:{name:row.name,email:row.email,phone:row.phone,eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,...row.crmOriginalRequestDetails,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity,image:typeof x.image==='string'?x.image.slice(0,1200):''})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
-        ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
+        ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote,quoteEmailStatus:row.quoteEmailDelivery?.status||'not_sent' }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {
       const key = access.emailKey(id);
