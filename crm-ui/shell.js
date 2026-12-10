@@ -167,14 +167,11 @@ function toolbarMenu(parent,label,options,fill){
   return control;
 }
 function login() {
-  const screen = element('div',root,{class:'login'});
-  const intro = element('div',screen,{class:'login-intro'});
-  brand(intro);
-  element('h1',intro,{text:T('Your Arty workspace','Votre espace de travail Arty')});
-  element('p',intro,{class:'login-footer',text:'Arty Création'});
-  const main = element('main',screen,{class:'login-main',id:'content',tabindex:'-1'});
-  settingsButtons(element('div',main,{class:'actions'}));
-  const form = element('form',main,{class:'login-form'});
+  const screen=element('div',root,{class:'login crm-login'});
+  const main=element('main',screen,{class:'login-main',id:'content',tabindex:'-1'});
+  settingsButtons(element('div',main,{class:'login-preferences actions'}));
+  const form=element('form',main,{class:'login-form'});
+  element('img',form,{src:'/logoarty.png',alt:'Arty Création',class:'login-official-logo'});
   element('h2',form,{text:T('Sign in','Se connecter')});
   element('p',form,{text:T('Use the email and password for your Arty staff account.','Utilisez le courriel et le mot de passe de votre compte d’équipe Arty.')});
   const status = element('p',form,{class:'notice',role:'alert'});

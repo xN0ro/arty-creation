@@ -153,3 +153,10 @@
 .call-dock{position:fixed;z-index:30;inset:auto 17px 17px auto;display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:calc(100vw - 35px);
   padding:10px 12px;border-radius:17px;border:1px solid var(--line);background:var(--panel);color:var(--text);box-shadow:var(--glass-shadow);}
 .call-dock :is(small,strong){display:block;}
+
+.crm-login.login{display:grid;grid-template-columns:1fr;min-height:100dvh;background:var(--paper)}
+.crm-login .login-main{position:relative;display:grid;grid-template-rows:1fr;place-items:center;padding:64px 20px;min-height:100dvh}
+.crm-login .login-preferences{position:absolute;top:18px;right:18px}
+.crm-login .login-form{width:min(100%,410px);padding:32px;border-radius:20px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 32px #142a4710}
+.crm-login .login-form h2,.crm-login .login-form>p{text-align:center}
+.login-official-logo{width:150px;max-height:90px;object-fit:contain;justify-self:center;background:white;border-radius:8px;padding:5px}
