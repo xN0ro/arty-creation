@@ -407,6 +407,7 @@
     if(detail.kind==='quote'){
       const entry=await api(salesPath+'/quotes/'+detail.id);
       const record=await loadRecord(entry.opportunityId);
+      if(record.legacy?.kind==='event')return window.ARTYEventWorkspace.mount(host,{kind:'events',id:String(record.legacy.id),tab:detail.tab},title,record);
       text(title,entry.document?.title||record.name);
       button(host,record.name,()=>linkedSales(record),{class:'text-button',icon:'opportunity'});
       return window.ARTYPipeline.recordPanel(host,record,{tab:'quote',quoteId:detail.id,refresh:refreshWorkspace});
@@ -416,6 +417,9 @@
     if(['company','contact','lead','opportunity'].includes(detail.kind)&&detail.kind!==record.kind||
         ['mail','agreement','pipeline'].includes(detail.kind)&&record.kind!=='opportunity')
       throw new Error(T('Record unavailable.','Dossier indisponible.'));
+    if(record.legacy?.kind==='event'&&['pipeline','opportunity'].includes(detail.kind)){
+      return window.ARTYEventWorkspace.mount(host,{kind:'events',id:String(record.legacy.id),tab:detail.tab},title,record);
+    }
     text(title,record.name);
     if(detail.kind==='contactMail'&&record.kind!=='contact')throw new Error(T('Contact unavailable.','Contact indisponible.'));
     if(['mail','contactMail'].includes(detail.kind)){
@@ -483,5 +487,25 @@
     tools(body,record);
   }
 
-  window.ARTYRecord={mount,create,pickOpportunity,composeQuote};
+  async function eventActivity(host,record,stage){
+    const context=await loadContext(record);
+    if(!host.isConnected)return;
+    recommendation(host,context.next,record);
+    if(!record.archived){
+      const actions=element('div',host,{class:'actions'});
+      button(actions,T('Log call','Consigner un appel'),()=>log(record,'call',context),{icon:'phone'});
+      button(actions,T('Add note','Ajouter une note'),()=>log(record,'note',context));
+      button(actions,T('Schedule meeting','Planifier une rencontre'),()=>useOpportunity(record.id,'schedule'),{icon:'calendar'});
+      button(actions,T('Add follow-up','Ajouter un suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
+    }
+    timeline(host,record,context);
+    if(!record.archived){
+      await window.ARTYOperations.tasks(host,{record,mine:false,compact:true});
+      const manager=element('details',host,{class:'panel detail-body'});
+      manager.open=Boolean(stage);
+      element('summary',manager,{text:T('Pipeline and stage','Filière et étape')});
+      await window.ARTYPipeline.recordPanel(manager,record,{tab:stage||'overview',refresh:refreshWorkspace});
+    }
+  }
+  window.ARTYRecord={mount,create,pickOpportunity,composeQuote,eventActivity,eventFiles:files};
 })();

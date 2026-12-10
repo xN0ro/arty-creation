@@ -373,6 +373,7 @@ function refreshWorkspace() {
 async function showDrawer(detail) {
   const request=++drawerEpoch;
   if(!detail){if(drawer.open)drawer.close();return;}
+  drawer.classList.remove('event-drawer');
   drawer.replaceChildren();
   const header=element('div',drawer,{class:'dialog-head'});
   const title=element('h2',header,{id:'record-title',text:T('Record details','Détails du dossier')});
@@ -382,7 +383,8 @@ async function showDrawer(detail) {
   if(!drawer.open)drawer.showModal();
   const pending=loading(body);
   try{
-    if(['orders','events','support','leads'].includes(detail.kind))await showDetail(body,detail);
+    if(detail.kind==='events')await window.ARTYEventWorkspace.mount(body,detail,title);
+    else if(['orders','support','leads'].includes(detail.kind))await showDetail(body,detail);
     else await window.ARTYRecord.mount(body,detail,title);
   }catch(error){
     if(request===drawerEpoch&&body.isConnected)element('p',body,{class:'notice',role:'alert',text:error.message});
