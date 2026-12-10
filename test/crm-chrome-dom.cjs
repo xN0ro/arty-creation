@@ -6,7 +6,7 @@ const path=require('node:path');
 const {JSDOM}=require(process.env.ARTY_JSDOM_PATH||'./mobile-commerce/node_modules/jsdom');
 const source=name=>fs.readFileSync(path.join(__dirname,'../crm-ui',name+'.js'),'utf8');
 const wait=()=>new Promise(resolve=>setTimeout(resolve,30));
-async function setup({mobile=false,lang='en',role='admin',permissions=[]}={}){
+async function setup({mobile=false,lang='en',role='admin',permissions=[],eventRoutes=false}={}){
   const {window:w}=new JSDOM('<a id="skip"></a><div id="app"></div>',{runScripts:'dangerously',url:'https://example.test/crm',pretendToBeVisual:true});
   w.localStorage.setItem('arty-crm-language',lang);
   w.matchMedia=()=>({matches:mobile});
@@ -21,7 +21,7 @@ async function setup({mobile=false,lang='en',role='admin',permissions=[]}={}){
   };
   w.ARTYRecord={create:(kind,options)=>created.push({kind,options})};
   w.ARTYInbox={mount:async host=>host.textContent='Inbox content'};
-  w.eval(source('routes')+'\n'+source('shell')+'\n'+source('desk')+'\nwindow.ARTYDesk.home=async host=>{host.textContent="Home content";};');
+  w.eval(source('routes')+'\n'+source('shell')+'\n'+source('desk')+'\n'+(eventRoutes?source('event-workspace'):'')+'\nwindow.ARTYDesk.home=async host=>{host.textContent="Home content";};');
   await wait();return {w,calls,created};
 }
 test('navigation chrome keeps toolbar separate, pin persists, and workspace identity follows routing',async()=>{
@@ -86,7 +86,7 @@ test('touch navigation closes after selecting a workspace; French labels and per
 });
 
 test('product and partnership pipeline cards, quote directory and website events open full pages, not drawers',async()=>{
-  const {w}=await setup();
+  const {w}=await setup({eventRoutes:true});
   const product='10000000-0000-4000-8000-000000000001',partnership='10000000-0000-4000-8000-000000000002',event='10000000-0000-4000-8000-000000000003',quote='10000000-0000-4000-8000-000000000004';
   const records={
     [product]:{id:product,kind:'opportunity',name:'Winter studio kit order',pipeline:'product'},
@@ -101,7 +101,6 @@ test('product and partnership pipeline cards, quote directory and website events
     if(path.endsWith('/sales/quotes/'+quote))return {ok:true,json:async()=>({id:quote,opportunityId:product})};
     return originalFetch(url,options);
   };
-  w.eval(source('event-workspace'));
   w.ARTYRecord.mountOpportunityPage=async(host,detail,row)=>{host.textContent=row.name+' '+detail.tab;};
   w.ARTYEventWorkspace.mount=async(host,detail)=>{host.textContent='Event '+detail.id;};
   w.ARTYPipeline={mount:async host=>{host.textContent='Pipeline board';}};
