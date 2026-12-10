@@ -70,3 +70,18 @@
 .opportunity-workspace .event-side .details dd{word-break:break-word}
 .opportunity-workspace .event-main .activity-timeline{margin-top:0}
 @media(max-width:900px){.opportunity-workspace .event-main{order:0}.opportunity-workspace .event-side{order:1}}
+
+/* Request-first navigation and concise creation menu. */
+.crm-pipeline .customer-request-intro{margin:4px 0 14px;color:var(--muted)}
+.customer-request-intro h3{font-size:18px;color:var(--text);margin:0 0 6px}
+.customer-request-intro p{margin:0;font-size:13px}
+.crm-pipeline .customer-requests-tab[aria-pressed=true]{background:#168b9c!important;color:#fff!important;border-color:#168b9c!important}
+.crm-pipeline .request-board-columns{grid-auto-columns:minmax(188px,1fr)}
+.crm-pipeline .customer-request-card{border-left-color:#168b9c;text-align:left}
+.crm-pipeline .customer-request-name{color:var(--text);font-weight:600}
+.request-create-item{display:grid!important;grid-template-columns:20px minmax(0,1fr);column-gap:9px;row-gap:2px;text-align:left;white-space:normal}
+.request-create-item>.symbol{grid-row:1/3;align-self:center}
+.request-create-caption{grid-column:2;color:var(--muted);font-size:11px;font-weight:400;white-space:normal}
+.request-create-more{padding:4px 0}
+.request-create-more summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--muted);padding:8px 10px}
+.request-create-form>details>.fields{padding-top:12px}

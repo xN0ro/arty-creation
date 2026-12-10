@@ -8,6 +8,7 @@ const workflow = require('./crm-workflow');
 const audit = require('./crm-audit');
 const { ownsMailbox } = require('./account-ownership');
 const projects=require('./crm-projects');
+const requests=require('./crm-request-board');
 
 const cookie = 'arty_crm_session';
 const directory = path.join(__dirname, 'crm-ui');
@@ -262,6 +263,12 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     const kind = req.params.kind;
     let rows;
     if (kind === 'events' && (access.has(actor, 'events') || access.has(actor, 'leads'))) {
+      if(req.query.requestBoard==='1'){
+        try{
+          const people=new Map(access.salesPeople(db).map(person=>[String(person.id),person.name]));
+          return res.json(requests.board(db,row=>eventAccess(db,actor,row),req.query,owner=>people.get(String(owner.ownerUserId))||''));
+        }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
+      }
       const quotes = req.query.quotes==='1';
       if(quotes&&req.query.page!==undefined){
         const page=Number(req.query.page), term=String(req.query.q||'').trim().toLowerCase().slice(0,100);
@@ -302,6 +309,20 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     return res.json({records:result.slice((page-1)*40,page*40),more:result.length>page*40});
   });
 
+  // Staff-recorded inquiries use the same canonical request and quote workflow.
+  // Recording a request does not send email or create a payment/contract.
+  app.post('/api/crm/website/events',context,member,(req,res)=>{
+    const db=readDb(),actor=req.crmActor;
+    if(!access.has(actor,'events')&&!access.has(actor,'leads'))return res.sendStatus(403);
+    try{
+      const row=requests.create(db,req.body,actor,req.locale);
+      db.eventRequests=Array.isArray(db.eventRequests)?db.eventRequests:[];
+      db.eventRequests.push(row);
+      audit.record(db,actor,'event.request.created','event:'+row.id,{source:'staff'});
+      writeDb(db);
+      return res.status(201).json({id:String(row.id),reference:row.reference});
+    }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
+  });
   app.get('/api/crm/catalog',context,member,(req,res)=>{
     if(!access.has(req.crmActor,'events')&&!access.has(req.crmActor,'leads'))return res.sendStatus(403);
     try{return res.json(projects.catalog(readDb(),String(req.query.q||''),String(req.query.id||'')));}
@@ -370,7 +391,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt, crmCompletedAt } = row;
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
-        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
+        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
         project:projects.draft(db,row),projectLocked:projects.locked(row),detailsLocked:projects.requestDetailsLocked(row),issuedItems:projects.issuedItems(row,req.locale),
         originalRequest:{name:row.name,email:row.email,phone:row.phone,eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,...row.crmOriginalRequestDetails,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity,image:typeof x.image==='string'?x.image.slice(0,1200):''})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},

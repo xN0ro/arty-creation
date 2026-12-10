@@ -339,6 +339,12 @@ async function navigate(key,focus=false,detail=null,options={}) {
   const saved=viewState.get(group);
   const params=new URLSearchParams(options.params||(key===section?baseParams():saved?.views.get(key)));
   if (requested==='partnerships')params.set('pipeline','partnership');
+  // The main Sales entry always returns to customer requests. Explicit deep
+  // links, saved views and Back navigation retain their existing selections.
+  if(key==='pipelines'&&!detail&&!options.params&&requested!=='partnerships'){
+    params.set('pipeline','event');
+    params.delete('requestView');params.delete('page');params.delete('renewals');
+  }
   if(detail){
     params.set('kind',detail.kind);
     params.set('record',detail.id);
@@ -799,14 +805,23 @@ function openDialog(title) {
 }
 function createMenu(body,close) {
   element('h3',body,{class:'chrome-menu-title',text:T('Create','Créer')});
-  button(body,T('Lead','Prospect'),()=>{close();window.ARTYRecord.create('lead');},{class:'chrome-menu-item',icon:'lead'});
-  button(body,T('Contact','Contact'),()=>{close();window.ARTYRecord.create('contact');},{class:'chrome-menu-item',icon:'contact'});
-  button(body,T('Company','Entreprise'),()=>{close();window.ARTYRecord.create('company');},{class:'chrome-menu-item',icon:'company'});
-  button(body,T('Opportunity','Opportunité'),()=>{close();window.ARTYRecord.create('opportunity',{pipeline:routeParams.get('pipeline')||'product'});},{class:'chrome-menu-item',icon:'opportunity'});
+  const entry=(label,description,iconName,fn,parent=body)=>{
+    const control=button(parent,label,()=>{close();return fn();},{class:'chrome-menu-item request-create-item',icon:iconName});
+    const caption=element('small',control,{class:'request-create-caption',text:description});
+    return control;
+  };
+  entry(T('New customer request','Nouvelle demande client'),T('Record a kit order or event inquiry','Consigner une demande de trousses ou d’événement'),'quotes',()=>window.ARTYEventWorkspace.createRequest());
+  entry(T('New contact','Nouveau contact'),T('Save a person’s contact details','Enregistrer les coordonnées d’une personne'),'contact',()=>window.ARTYRecord.create('contact'));
+  entry(T('Follow-up task','Tâche de suivi'),T('Reminder to call, email or follow up','Rappel pour appeler, écrire ou faire un suivi'),'tasks',async()=>{
+    await navigate('tasks',true);window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
+  });
   element('div',body,{class:'chrome-menu-divider','aria-hidden':'true'});
-  button(body,T('Task','Tâche'),async()=>{
-    close();await navigate('tasks',true);window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
-  },{class:'chrome-menu-item',icon:'tasks'});
+  const advanced=element('details',body,{class:'request-create-more'});
+  element('summary',advanced,{text:T('Business development','Développement des affaires')});
+  entry(T('Lead','Prospect'),T('Potential customer, no specific order yet','Client potentiel sans commande précise'),'lead',()=>window.ARTYRecord.create('lead'),advanced);
+  entry(T('New company','Nouvelle entreprise'),T('Organization or business account','Organisation ou compte entreprise'),'company',()=>window.ARTYRecord.create('company'),advanced);
+  entry(T('Wholesale sale','Vente en gros'),T('Proactive product sales','Vente proactive de produits'),'opportunity',()=>window.ARTYRecord.create('opportunity',{pipeline:'product'}),advanced);
+  entry(T('Partnership','Partenariat'),T('Collaboration or commercial agreement','Collaboration ou entente commerciale'),'opportunity',()=>window.ARTYRecord.create('opportunity',{pipeline:'partnership'}),advanced);
 }
 
 window.ARTYCRM={
