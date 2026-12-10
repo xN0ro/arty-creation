@@ -75,12 +75,45 @@ function normalize(db,row,input){
     lines,description:clean(input.description,3000),adminNote:clean(input.adminNote,3000),quoteDetails,address,
     shippingCents:f.number(input.shippingCents??0,1000000),discountCents:f.number(input.discountCents??0,99999999)};
 }
-// Do not change the email/account identity or already issued legal records.
-const requestDetailsLocked=row=>locked(row)||Boolean(row.quoteRevision||row.quoteSnapshot||row.quoteAgreement||row.paymentTokenHash||row.paymentReference||row.quotePaymentSetup);
+// The published record and its agreement stay unchanged until a revision is issued.
+// No editing of payment attempts, paid, confirmed, completed or closed events.
+const requestDetailsLocked=row=>locked(row)||Boolean(row.paymentReference||row.quotePaymentSetup);
+const requestFields=['name','phone','eventType','preferredDate','eventTime','guests'];
+const issued=row=>Boolean(row.quoteRevision||row.quoteSnapshot||row.quoteAgreement||row.paymentTokenHash);
+const currentDetails=row=>Object.fromEntries(requestFields.map(k=>[k,row[k]??(k==='guests'?1:'')]));
+function effectiveRequestDetails(row){
+  return {...currentDetails(row),...(row.crmRequestDetailsDraft||{})};
+}
+function rememberOriginal(row){
+  if(!row.crmOriginalRequestDetails)row.crmOriginalRequestDetails=currentDetails(row);
+}
+function saveRequestDetails(row,details){
+  const existing=effectiveRequestDetails(row);
+  const changed=requestFields.filter(k=>details[k]!==existing[k]);
+  if(!changed.length)return changed;
+  if(issued(row)){
+    if(requestFields.every(k=>details[k]===currentDetails(row)[k]))delete row.crmRequestDetailsDraft;
+    else row.crmRequestDetailsDraft={...details};
+  }else{
+    rememberOriginal(row);
+    Object.assign(row,details);
+    if(row.crmProspectOnly&&details.eventType)row.crmProspectOnly=false;
+  }
+  row.updatedAt=new Date(Math.max(Date.now(),(Date.parse(row.updatedAt)||0)+1)).toISOString();
+  return changed;
+}
+function publishRequestDetails(row){
+  if(!row.crmRequestDetailsDraft)return false;
+  if(requestDetailsLocked(row))f.conflict('Resolve the payment or event status before revising the details.','Résolvez le paiement ou le statut avant de réviser les détails.');
+  rememberOriginal(row);
+  Object.assign(row,row.crmRequestDetailsDraft);
+  delete row.crmRequestDetailsDraft;
+  return true;
+}
 function requestDetails(row,input){
   f.object(input);
   if(requestDetailsLocked(row)||input.expectedUpdatedAt!==(row.updatedAt||''))
-    f.conflict('Request changed or a quote has already been issued. Reopen the request.','Demande modifiée ou devis déjà émis. Rouvrez la demande.');
+    f.conflict('Request changed or payment/event status prevents editing. Reopen the request.','Demande modifiée ou paiement/statut empêchant la modification. Rouvrez la demande.');
   const name=f.text(input.name,140),eventType=f.text(input.eventType,180);
   const phone=f.text(input.phone||'',80),preferredDate=f.date(input.preferredDate||'');
   const eventTime=f.text(input.eventTime||'',5),guests=f.number(input.guests,1000);
@@ -96,12 +129,13 @@ function quoteInput(row,input){
   if(row.crmProspectOnly)f.conflict('Add the requested product or service title before issuing a quote.','Ajoutez le titre du produit ou du service demandé avant d’émettre un devis.');
   if(locked(row)||!p||input.projectVersion!==p.version||p.baseUpdatedAt!==(row.updatedAt||'')||input.expectedUpdatedAt!==(row.updatedAt||''))
     f.conflict('Project locked or changed. Save a new draft and preview it.','Projet verrouillé ou modifié. Enregistrez un nouveau brouillon et vérifiez le devis.');
+  if(row.crmRequestDetailsDraft&&requestDetailsLocked(row))f.conflict('Resolve the payment or event status before revising the details.','Résolvez le paiement ou le statut avant de réviser les détails.');
   if(!p.lines.length||p.lines.some(x=>x.unitCents==null))throw new f.SalesError(400,'Add items and confirm every price.','Ajoutez des articles et confirmez tous les prix.');
   const subtotal=p.lines.reduce((sum,x)=>sum+x.quantity*x.unitCents,0);
   if(subtotal>99999999||p.discountCents>subtotal)f.invalid();
-  return {quoteDescription:p.description,adminNote:p.adminNote,quoteDetails:p.quoteDetails,quoteAddress:p.address,
+  return {requestDetails:row.crmRequestDetailsDraft||null,quoteDescription:p.description,adminNote:p.adminNote,quoteDetails:p.quoteDetails,quoteAddress:p.address,
     quoteShipping:p.shippingCents/100,quoteDiscount:p.discountCents/100,
     quoteLines:p.lines.map(x=>({description:lineName(x,'fr'),descriptionEn:lineName(x,'en'),quantity:x.quantity,unitPrice:x.unitCents/100}))};
 }
 function issuedItems(row,lang){return row.quoteProject?.lines.map(x=>({name:lineName(x,lang),quantity:x.quantity,image:''}))||null;}
-module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems,requestDetails,requestDetailsLocked};
+module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems,requestDetails,requestDetailsLocked,effectiveRequestDetails,saveRequestDetails,publishRequestDetails};

@@ -93,25 +93,27 @@
     panel.open=expanded;
     element('summary',panel,{text:record.prospectOnly?T('Add request details','Ajouter les détails de la demande'):T('Edit request details','Modifier les détails de la demande')});
     if(record.detailsLocked){
-      element('p',panel,{class:'dim',text:T('Request details are protected once a quote has been issued. Quote revisions remain available when permitted.','Les détails sont protégés après l’émission d’un devis. Les révisions demeurent disponibles lorsque permises.')});
+      element('p',panel,{class:'dim',text:T('Details are protected while a payment is in progress or the event is paid, confirmed, completed or closed.','Les détails sont protégés pendant un paiement ou lorsque l’événement est payé, confirmé, terminé ou fermé.')});
       return;
     }
+    const editing={...record,...record.pendingRequestDetails};
     const form=element('form',panel,{class:'stack'}),grid=element('div',form,{class:'fields'});
-    const name=field(grid,T('Request contact name','Nom du contact de la demande'),{value:record.name,attrs:{required:'',maxlength:140}});
-    const phone=field(grid,T('Request phone','Téléphone de la demande'),{value:record.phone,attrs:{type:'tel',maxlength:80}});
-    const subject=field(grid,T('Requested product, service or event','Produit, service ou événement demandé'),{value:record.eventType,attrs:{required:'',maxlength:180}});
-    const dateField=field(grid,T('Event date','Date de l’événement'),{value:(record.preferredDate||'').slice(0,10),attrs:{type:'date'}});
-    const time=field(grid,T('Event time','Heure de l’événement'),{value:(record.eventTime||'').slice(0,5),attrs:{type:'time'}});
-    const guests=field(grid,T('Participants','Participants'),{value:record.guests||1,attrs:{type:'number',min:1,max:1000,required:''}});
+    const name=field(grid,T('Request contact name','Nom du contact de la demande'),{value:editing.name,attrs:{required:'',maxlength:140}});
+    const phone=field(grid,T('Request phone','Téléphone de la demande'),{value:editing.phone,attrs:{type:'tel',maxlength:80}});
+    const subject=field(grid,T('Requested product, service or event','Produit, service ou événement demandé'),{value:editing.eventType,attrs:{required:'',maxlength:180}});
+    const dateField=field(grid,T('Event date','Date de l’événement'),{value:(editing.preferredDate||'').slice(0,10),attrs:{type:'date'}});
+    const time=field(grid,T('Event time','Heure de l’événement'),{value:(editing.eventTime||'').slice(0,5),attrs:{type:'time'}});
+    const guests=field(grid,T('Participants','Participants'),{value:editing.guests||1,attrs:{type:'number',min:1,max:1000,required:''}});
     element('p',form,{class:'dim',text:T('Email/account identity stays unchanged. Address, company and pricing are edited under Items & quote.','L’identité du compte et le courriel restent inchangés. Modifiez l’adresse, l’entreprise et le prix dans Articles et devis.')});
+    if(record.quoteRevision)element('p',form,{class:'dim',text:T('Save a draft, then publish a revised quote to update the customer link and account.','Enregistrez un brouillon, puis émettez le devis révisé pour actualiser le lien et le compte client.')});
     const status=element('p',form,{class:'notice',role:'status'});
-    const save=element('button',form,{class:'button primary',type:'submit',text:T('Save request details','Enregistrer les détails')});
+    const save=element('button',form,{class:'button primary',type:'submit',text:record.quoteRevision?T('Save draft changes','Enregistrer les modifications'):T('Save request details','Enregistrer les détails')});
     form.onsubmit=async event=>{
       event.preventDefault();if(save.disabled||!form.reportValidity())return;
       save.disabled=true;text(status,'');
       try{
         await api('/api/crm/website/events/'+encodeURIComponent(record.id)+'/details','PUT',{expectedUpdatedAt:record.updatedAt||'',name:name.value,phone:phone.value,eventType:subject.value,preferredDate:dateField.value,eventTime:time.value,guests:Number(guests.value)});
-        await refreshWorkspace();
+        if(record.quoteRevision)await route(record,'project');else await refreshWorkspace();
       }catch(e){text(status,e.message);}
       finally{save.disabled=false;}
     };
@@ -216,6 +218,7 @@
       if(allowed('leads'))button(actions,T('Email customer','Écrire au client'),()=>communicate('compose'),{icon:'inbox',class:'button primary'});
       else if(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(record.email))element('a',actions,{href:'mailto:'+record.email,class:'button',text:T('Email customer','Écrire au client')});
     }
+    if(!record.detailsLocked)button(actions,record.quoteRevision?T('Edit / revise request','Modifier / réviser la demande'):T('Edit request','Modifier la demande'),()=>route(record,'project'),{icon:'settings'});
     if(record.phone&&allowed('leads')){
       button(actions,T('Call','Appeler'),()=>communicate('call'),{icon:'phone'});
       button(actions,T('SMS','SMS'),()=>communicate('sms'),{icon:'sms'});
@@ -233,6 +236,11 @@
       const a=record.project?.address||record.address||{};
       describe(info,[[T('Event','Événement'),record.eventType],[T('Date & time','Date et heure'),[date(record.preferredDate,true),record.eventTime].filter(Boolean).join(' · ')||'—'],
         [T('Participants','Participants'),record.guests],[T('Venue / address','Lieu / adresse'),addressText(a)||record.location||'—']]);
+      if(record.pendingRequestDetails){
+        const pending=sectionBox(main,T('Unpublished request changes','Modifications non publiées'),'quotes'),d=record.pendingRequestDetails;
+        describe(pending,[[T('Name','Nom'),d.name],[T('Event','Événement'),d.eventType],[T('Date & time','Date et heure'),[date(d.preferredDate,true),d.eventTime].filter(Boolean).join(' · ')],[T('Participants','Participants'),d.guests]]);
+        button(pending,T('Review and publish revised quote','Vérifier et émettre le devis révisé'),()=>route(record,'project'),{class:'button primary'});
+      }
       requestForm(main,record,record.prospectOnly);
       projectSummary(main,record);
       const message=sectionBox(main,T('Customer message','Message du client'),'inbox');

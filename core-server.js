@@ -2699,7 +2699,7 @@ function sendEventQuotePaymentLinkEmail(request, resendKey = '') {
       legal.t(request.locale,'Devis révisé — ','Revised quote — ')+request.reference+' · '+request.quoteRevision:
       I18n.msg`Votre devis ARTY est prêt — ${request.reference}`,
     attachments:request.quoteSnapshot?await contractAttachments({reference:request.reference,language:request.locale,snapshot:request.quoteSnapshot}):[],
-    idempotencyKey:`event-quote-link-${request.id}-${hashToken(request.paymentLinkUrl || '').slice(0,16)}${resendKey}`,
+    idempotencyKey:`event-quote-link-${request.id}-r${request.quoteRevision||1}-${hashToken(request.paymentLinkUrl || '').slice(0,16)}${resendKey}`,
     replyTo:'events',
     html:emailShell({
       title:I18n.t('Votre devis personnalisé est prêt'),
@@ -2859,6 +2859,16 @@ function profileEventQuotePath(request) {
     const match=/^#\/event-quote\/([a-zA-Z0-9_-]{16,160})$/.exec(hash);
     return match&&hashToken(match[1])===request.paymentTokenHash?'#/event-quote/'+match[1]:'';
   }catch{return '';}
+}
+// An unexpired, unaccepted offer may be revised at the same secure URL.
+function reusableEventQuoteToken(request,mode) {
+  if(!request.quoteRevision||!request.quoteSnapshot||!request.paymentLinkExpiresAt||
+    !['sent','viewed','modification_requested'].includes(request.quoteStage)||
+    request.quotePaymentStatus!=='ready'||request.quoteAgreement||request.quotePaidAt||
+    request.paymentReference||request.quotePaymentSetup||request.quoteConfirmedAt||
+    !mode||request.crmQuotePaymentEnvironment!==mode)return '';
+  const path=profileEventQuotePath(request);
+  return path?path.slice('#/event-quote/'.length):'';
 }
 function ownedVerifiedEventRequest(req) {
   const db=readDB(),user=(db.users||[]).find(row=>row.id===req.session.userId);
@@ -4012,7 +4022,7 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
   if(req.session.audience==='crm') {
-    const draft = applyEventQuotePricing({...request},pricing);
+    const draft = applyEventQuotePricing({...request,...(projectMode?input.requestDetails:{})},pricing);
     if(projectMode)draft.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};else delete draft.quoteProject;
     draft.quoteRevision=(Number(request.quoteRevision)||0)+1;
     draft.quoteDescription=legal.text(input.quoteDescription,3000);
@@ -4048,7 +4058,7 @@ function claimEventQuoteOperation(id) {
 }
 
 function eventQuotePaymentKey(request) {
-  return JSON.stringify([request.paymentTokenHash,request.paymentReference,request.quotePaymentSetup?.key,request.quoteAmount,request.crmQuotePaymentEnvironment||'']);
+  return JSON.stringify([request.paymentTokenHash,request.paymentReference,request.quotePaymentSetup?.key,request.quoteAmount,request.crmQuotePaymentEnvironment||'',request.quoteRevision||0]);
 }
 
 function preserveEventQuoteRevision(request) {
@@ -4058,6 +4068,7 @@ function preserveEventQuoteRevision(request) {
     stage:request.quoteStage || request.quotePaymentStatus,
     supersededAt:new Date().toISOString(),
     snapshot:publicEventQuoteView(request),
+    ...(request.quoteSnapshot?{legalSnapshot:structuredClone(request.quoteSnapshot)}:{}),
     ...(request.quoteAgreement ? {agreement:request.quoteAgreement} : {}),
     ...(request.quoteContactResponse ? {response:request.quoteContactResponse} : {})
   });
@@ -4183,16 +4194,22 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
       reference:retired.intentId, amount:request.quoteAmount, status:'canceled',
       revision:request.quoteRevision || 1, retiredAt:new Date().toISOString()
     });
+    const reusableToken=projectMode?reusableEventQuoteToken(request,crmMode):'';
     preserveEventQuoteRevision(request);
-    if(projectMode)request.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};else delete request.quoteProject;
+    if(projectMode){
+      if(projects.publishRequestDetails(request))crmAudit.record(db,latestSession,'event.details.published','event:'+request.id,{revision:(Number(request.quoteRevision)||0)+1});
+      request.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};
+    }else delete request.quoteProject;
     applyEventQuotePricing(request,pricing);
     request.quoteDescription = String(input.quoteDescription ?? request.quoteDescription ?? '').trim().slice(0, 3000);
     request.adminNote = String(input.adminNote ?? request.adminNote ?? '').trim().slice(0, 3000);
-    const rawToken = crypto.randomBytes(30).toString('hex');
+    const rawToken = reusableToken||crypto.randomBytes(30).toString('hex');
     request.paymentTokenHash = hashToken(rawToken);
     request.paymentLinkCreatedAt = new Date().toISOString();
-    request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${request.locale==='en'?'en':'fr'}#/event-quote/${rawToken}`;
+    if(!reusableToken){
+      request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${request.locale==='en'?'en':'fr'}#/event-quote/${rawToken}`;
+    }
     request.quoteRevision = (Number(request.quoteRevision) || (request.quoteHistory?.length ? 1 : 0)) + 1;
     request.quoteStage = 'sent';
     delete request.quoteConfirmedAt;
@@ -4223,12 +4240,12 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     const emailResult = crmEmailAllowed(latestSession)?await sendEventQuotePaymentLinkEmail(request):{status:'disabled'};
     const latest = readDB();
     const saved = (latest.eventRequests || []).find(item => item.id === request.id);
-    if (saved && saved.paymentTokenHash === request.paymentTokenHash) {
+    if (saved && saved.paymentTokenHash === request.paymentTokenHash && saved.quoteRevision===request.quoteRevision) {
       saved.quoteEmailDelivery = { status:emailResult.status, providerId:emailResult.id || '', error:emailResult.error || '', sentAt:emailResult.status === 'sent' ? new Date().toISOString() : '' };
       if (emailResult.status === 'sent') crmCore.syncEventWorkflow(latest, saved.id, 'quote_sent', req.session.email || 'admin', { reopen:true });
       writeDB(latest);
     }
-    res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, emailStatus:emailResult.status });
+    res.json({ success:true, request:saved || request, paymentLink:request.paymentLinkUrl, linkReused:Boolean(reusableToken), emailStatus:emailResult.status });
   } catch (error) {
     console.error('Event quote replacement failed:',error.code || error.type || error.name);
     return res.status(502).json({error:I18n.t('Impossible de vérifier le paiement précédent. Le devis actuel est conservé.')});

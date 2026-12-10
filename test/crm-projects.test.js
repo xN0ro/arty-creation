@@ -28,7 +28,7 @@ test('custom drafts preserve original request and protect issued revisions and p
  assert.throws(()=>p.quoteInput(row,input));
 });
 
-test('request details can change before a quote, without changing identity or issued agreements',()=>{
+test('request details can change before a quote and draft revisions preserve published identity and agreement',()=>{
  const row={...request,name:'Customer',phone:'555-0100',email:'original@example.test'};
  const input={expectedUpdatedAt:'fixture',name:'Updated contact',phone:'555-0101',eventType:'Corporate workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:30,email:'other@example.test'};
  assert.deepEqual(p.requestDetails(row,input),{name:'Updated contact',phone:'555-0101',eventType:'Corporate workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:30});
@@ -37,6 +37,19 @@ test('request details can change before a quote, without changing identity or is
  assert.throws(()=>p.requestDetails(row,{...input,expectedUpdatedAt:'old'}),e=>e.status===409);
  assert.throws(()=>p.requestDetails(row,{...input,guests:0}),e=>e.status===400);
  assert.throws(()=>p.requestDetails(row,{...input,eventTime:'99:99'}),e=>e.status===400);
- assert.throws(()=>p.requestDetails({...row,quoteRevision:1},input),e=>e.status===409);
+ const issued={...row,quoteRevision:1,quotePaymentStatus:'ready',quoteSnapshot:{revision:1}};
+ const details=p.requestDetails(issued,input);
+ assert(p.saveRequestDetails(issued,details).includes('guests'));
+ assert.equal(issued.guests,20);
+ assert.equal(p.effectiveRequestDetails(issued).guests,30);
+ assert.equal(issued.quoteSnapshot.revision,1);
+ assert.equal(issued.email,'original@example.test');
+ assert.throws(()=>p.requestDetails({...issued,paymentReference:'fixture'}, {...input,expectedUpdatedAt:issued.updatedAt}),e=>e.status===409);
+ assert(p.publishRequestDetails(issued));
+ assert.equal(issued.guests,30);
+ assert.equal(issued.preferredDate,'2027-01-15');
+ assert.equal(issued.crmOriginalRequestDetails.guests,20);
+ assert.equal(issued.crmRequestDetailsDraft,undefined);
+ assert.equal(issued.quoteSnapshot.revision,1);
  assert.throws(()=>p.requestDetails({...row,quotePaymentStatus:'paid'},input),e=>e.status===409);
 });
