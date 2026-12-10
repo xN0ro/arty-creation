@@ -727,78 +727,7 @@ function eventEditor(parent,record) {
   const form=element('form',card,{class:'detail-body'});
   if (record.quoteRevision) describe(form,[[T('Revision','Révision'),record.quoteRevision],[T('Quote status','Statut du devis'),statusLabel(record.quoteStage)],
     [T('Quoted total','Total du devis'),money(record.quoteAmount)],[T('Payment','Paiement'),statusLabel(record.quotePaymentStatus)]]);
-  const fields=element('div',form,{class:'fields'});
-  const province=field(fields,T('Province','Province'),{value:record.quoteAddress?.province || 'QC',attrs:{required:'',maxlength:'40'}});
-  const company=field(fields,T('Company','Entreprise'),{value:record.quoteDetails?.company});
-  const summary=field(fields,T('Customer-facing summary','Résumé pour le client'),{value:record.quoteDescription,wide:true,tag:'textarea',attrs:{rows:'2'}});
-  const shipping=field(fields,T('Travel or delivery, CAD','Déplacement ou livraison, CAD'),{value:record.quoteShipping||0,attrs:{type:'number',min:'0',step:'.01'}});
-  const discount=field(fields,T('Discount, CAD','Rabais, CAD'),{value:record.quoteDiscount||0,attrs:{type:'number',min:'0',step:'.01'}});
-  const quoteDetails={};
-  for (const [key,en,fr] of [
-    ['duration','Duration','Durée'],['included','Included materials and services','Matériel et services inclus'],
-    ['paymentTerms','Payment terms (French)','Modalités de paiement (français)'],['paymentTermsEn','Payment terms (English)','Modalités de paiement (anglais)'],
-    ['cancellations','Cancellation terms (French)','Annulation (français)'],['cancellationsEn','Cancellation terms (English)','Annulation (anglais)'],
-  ]) quoteDetails[key]=field(fields,T(en,fr),{value:record.quoteDetails?.[key]});
-  const notes=field(fields,T('Internal notes','Notes internes'),{value:record.adminNote,tag:'textarea',wide:true,attrs:{rows:'2'}});
-  const lines=element('div',form,{class:'stack'});
-  const fieldsForLines=[];
-  function line(row={}) {
-    const grid=element('div',lines,{class:'fields'});
-    const primary=field(grid,T('Item or service','Article ou service'),{value:row.name||'',attrs:{required:'',maxlength:'250'}});
-    const alternate=field(grid,T('English item description','Description de l’article en anglais'),{value:row.en||'',attrs:{maxlength:'250'}});
-    const quantity=field(grid,T('Quantity','Quantité'),{value:row.qty||1,attrs:{type:'number',min:'1',max:'1000',required:''}});
-    const price=field(grid,T('Unit price, CAD','Prix unitaire, CAD'),{value:row.unitPrice,attrs:{type:'number',min:'0',max:'10000',step:'.01',required:''}});
-    const entry={primary,alternate,quantity,price};
-    fieldsForLines.push(entry);
-    if(fieldsForLines.length>1) button(grid,T('Remove item','Retirer l’article'),()=>{fieldsForLines.splice(fieldsForLines.indexOf(entry),1);grid.remove();},{icon:'close'});
-  }
-  const existing=record.quoteLines?.length?record.quoteLines:original.inventoryItems?.length?original.inventoryItems.map(x=>({name:x.name,qty:x.quantity,unitPrice:''})):original.customKit?[{name:[original.customKit.productLabel,original.customKit.sizeLabel].filter(Boolean).join(' · '),qty:original.customKit.quantity||record.guests||1,unitPrice:''}]:[{name:record.eventType,unitPrice:record.quoteSubtotal||''}];
-  for (const row of existing) line(row);
-  button(form,T('Add line item','Ajouter une ligne'),()=>{if(fieldsForLines.length<30)line();},{icon:'add'});
-  const result=element('div',form,{class:'status',role:'status'});
-  const actions=element('div',form,{class:'actions'});
-  const path='/api/admin/event-requests/'+encodeURIComponent(record.id);
-  const payload=()=>({quoteDescription:summary.value,adminNote:notes.value,
-    quoteShipping:Number(shipping.value),quoteDiscount:Number(discount.value),quoteAddress:{...record.quoteAddress,province:province.value},
-    quoteDetails:{...record.quoteDetails,company:company.value,...Object.fromEntries(Object.entries(quoteDetails).map(([key,input])=>[key,input.value]))},
-    quoteLines:fieldsForLines.map(({primary,alternate,quantity,price})=>({description:primary.value,descriptionEn:alternate.value,quantity:Number(quantity.value),unitPrice:Number(price.value)})),
-  });
-  let previewed;
-  form.oninput=()=>{ previewed=null; };
-  form.onsubmit=event=>event.preventDefault();
-  button(actions,T('Preview quote','Aperçu du devis'),async()=>{
-    if (!form.reportValidity()) return;
-    try {
-      const data=await api(path+'/quote-preview','POST',payload());
-      previewed=JSON.stringify(payload());
-      result.replaceChildren();
-      describe(result,[[T('Subtotal','Sous-total'),money(data.quoteSubtotal)],[T('Discount','Rabais'),money(data.quoteDiscount)],
-        [T('Taxes','Taxes'),money(data.quoteTaxTotal)],[T('Total','Total'),money(data.quoteAmount)]]);
-      if (data.proposal) {
-        const doc=element('details',result);
-        element('summary',doc,{text:T('Customer proposal','Proposition client')});
-        const frame=element('div',doc,{class:'detail-body quote-preview'});
-        frame.innerHTML=data.proposal[language];
-      }
-    } catch(error) { text(result,error.message); }
-  },{class:'button',icon:'quotes'});
-  button(actions,T('Issue quote','Émettre le devis'),async()=>{
-    if (!previewed || previewed!==JSON.stringify(payload())) return text(result,T('Preview the current quote before issuing.','Vérifiez l’aperçu du devis avant de l’émettre.'));
-    if (!confirm(T('Issue this revision?','Émettre cette version?'))) return;
-    try {
-      const data=await api(path+'/payment-link','POST',payload());
-      result.replaceChildren();
-      const url=new URL(data.paymentLink,location.origin);
-      element('a',result,{href:url.href,rel:'noopener noreferrer',target:'_blank',text:T('Open issued quote','Ouvrir le devis émis')});
-    } catch(error) { text(result,error.message); }
-  },{class:'button primary'});
-  if (record.quoteRevision) button(actions,T('Resend existing quote','Renvoyer le devis existant'),async()=>{
-    if (!confirm(T('Resend the existing customer link?','Renvoyer le lien actuel au client?'))) return;
-    try {
-      const data=await api(path+'/resend-quote','POST',{});
-      text(result,T('Email status','Statut du courriel')+' · '+data.emailStatus);
-    } catch(error) { text(result,error.message); }
-  });
+  window.ARTYProjectEditor.mount(form,record);
 }
 
 function team(content) {
