@@ -244,6 +244,7 @@ function render() {
 
 function heading(target,key) {
   const active=routes.get(key),[glyph,en,fr]=workspaces[active.group];
+  if(active.group==='inbox')return;
   const header=element('div',target,{class:'page-head'});
   element('h1',header,{text:T(en,fr)});
   if(active.group==='home'){

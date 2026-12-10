@@ -295,7 +295,14 @@
     }
     if(mode==='forward'&&reply?.message)el('blockquote',form,{className:'crm-workspace-snippet',textContent:reply.message.snippet});
     el('small',form,{textContent:T('Sender signature is added when sent','La signature de l’expéditeur est ajoutée à l’envoi')+' · '+(currentUser.name||'')+' · Arty Création'});
-    const templateArea=el('div',form,{className:'crm-workspace-actions'});
+    const advanced=options.compact?el('details',form,{className:'inbox-composer-options'}):null;
+    if(advanced){
+      el('summary',advanced,{textContent:T('Recipients, templates & attachments','Destinataires, modèles et pièces jointes')});
+      const recipients=el('div',advanced,{className:'crm-workspace-formgrid'});
+      recipients.append(cc.closest('label'),bcc.closest('label'));
+      advanced.open=Boolean(info.cc?.length||info.bcc?.length||info.attachments?.length);
+    }
+    const templateArea=el('div',advanced||form,{className:'crm-workspace-actions'});
     const template=controls(T('My templates','Mes modèles'),[['','—'],...templates.map(item=>[item.id,item.title])],templateArea);
     template.onchange=()=>{
       const item=templates.find(row=>row.id===template.value);
@@ -339,7 +346,7 @@
       templates.push(item);el('option',template,{value:item.id,textContent:item.title});templateName.value='';
       report(T('Template saved.','Modèle enregistré.'));
     },report));
-    const files=el('fieldset',form);
+    const files=el('fieldset',advanced||form);
     el('legend',files,{textContent:direct?T('Contact attachments','Pièces jointes du contact'):
       T('Opportunity attachments','Pièces jointes de l’opportunité')});
     const selected=new Map();
@@ -349,8 +356,8 @@
       for(const item of list)selected.set(item.id,field(files,item.name,{type:'checkbox',checked:checked.includes(item.id)}));
     }
     draw(record.attachments,info.attachments||[]);
-    const pick=field(form,T('Upload PDF, PNG or JPEG','Téléverser un PDF, PNG ou JPEG'),{type:'file',accept:'application/pdf,image/png,image/jpeg'});
-    button(form,T('Add attachment','Ajouter une pièce jointe'),event=>act(event.currentTarget,async()=>{
+    const pick=field(advanced||form,T('Upload PDF, PNG or JPEG','Téléverser un PDF, PNG ou JPEG'),{type:'file',accept:'application/pdf,image/png,image/jpeg'});
+    button(advanced||form,T('Add attachment','Ajouter une pièce jointe'),event=>act(event.currentTarget,async()=>{
       const file=pick.files[0];
       if(!file||file.size>2097152)throw new Error(T('Choose a file up to 2 MiB.','Choisissez un fichier de 2 Mio maximum.'));
       const before=[...selected].filter(([,control])=>control.checked).map(([id])=>id);
@@ -369,10 +376,12 @@
     const actions=el('div',form,{className:'crm-workspace-actions'});
     const saveButton=el('button',actions,{type:'submit',className:'btn btn-ghost btn-sm',textContent:T('Save draft','Enregistrer le brouillon')});
     form.onsubmit=event=>{event.preventDefault();act(saveButton,async()=>{await save();report(T('Draft saved.','Brouillon enregistré.'));},report);};
-    const schedule=field(actions,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
+    const schedulePanel=options.compact?el('details',actions,{className:'inbox-schedule-options'}):null;
+    if(schedulePanel)el('summary',schedulePanel,{textContent:T('Send later','Envoyer plus tard')});
+    const schedule=field(schedulePanel||actions,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
     const sendable=account.status==='connected'&&account.sendEnabled&&account.features.includes('send')&&!record.contact.doNotContact;
     for(const [later,title] of [[false,T('Send now','Envoyer maintenant')],[true,T('Schedule send','Planifier l’envoi')]]){
-      button(actions,title,event=>act(event.currentTarget,async()=>{
+      button(later&&schedulePanel?schedulePanel:actions,title,event=>act(event.currentTarget,async()=>{
         if(later&&!schedule.value)throw new Error(T('Choose a date and time.','Choisissez une date et une heure.'));
         if(!confirm(later?T('Schedule this email?','Planifier ce courriel?'):T('Send this email from your connected account?','Envoyer ce courriel depuis votre compte connecté?')))return;
         await save();
@@ -395,7 +404,7 @@
       status.setAttribute('role',error?'alert':'status');
     };
     const reply=options.message?{mode:'reply',message:options.message}:null;
-    await composer(content,record,existing,reply,{ref,account,report,onSent:options.onSent});
+    await composer(content,record,existing,reply,{ref,account,report,onSent:options.onSent,compact:true});
   }
 
   function calendarPanel(host,items) {
