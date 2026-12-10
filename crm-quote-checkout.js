@@ -2,6 +2,7 @@
 
 const { SalesError, conflict } = require('./crm-sales-fields');
 const { confirmedPayment } = require('./stripe-reconciliation');
+const { paymentMode }=require('./crm-payment-policy');
 
 const dollars = cents => cents / 100;
 const cents = value => Math.round(Number(value || 0) * 100);
@@ -42,12 +43,12 @@ function eventStatus(event) {
 }
 
 function createCheckout({
-  readDb,writeDb,stripeReady,stripeEnvironment,stripeRequest,publicUrl,buildOrderItems,cancelOrder,contract,
+  readDb,writeDb,stripeReady,stripeEnvironment,stripeRequest,publicUrl,buildOrderItems,reserveInventory,cancelOrder,contract,
 }) {
   const pending = new Map();
 
   function configured() {
-    return process.env.ARTY_CRM_QUOTE_PAYMENTS==='1' && stripeReady() && stripeEnvironment()==='test' && Boolean(process.env.ARTY_PUBLIC_URL);
+    return stripeReady()&&process.env.ARTY_PUBLIC_URL?paymentMode(stripeEnvironment()):'';
   }
 
   function status({ pipeline,eventId,quoteId },db=readDb()) {
@@ -68,8 +69,11 @@ function createCheckout({
   }
 
   function canPay(input) {
-    if (!configured() || input.pipeline!=='product' || !input.agreement || input.snapshot.totalCents<50) return false;
-    return ['none','pending'].includes(status(input).state);
+    const mode=configured();
+    if (!mode || input.pipeline!=='product' || !input.agreement || input.snapshot.totalCents<50) return false;
+    const db=readDb(),existing=orderFor(db,input.quoteId);
+    if(existing&&existing.paymentEnvironment!==mode)return false;
+    return ['none','pending'].includes(status(input,db).state);
   }
 
   function buildItems(db,snapshot) {
@@ -84,9 +88,9 @@ function createCheckout({
     });
   }
 
-  function reserveOrder({ quoteId,snapshot,agreement,userId }) {
+  function reserveOrder({ quoteId,snapshot,agreement,userId },mode) {
     const db=readDb(), found=orderFor(db,quoteId);
-    if (found) return found;
+    if(found){if(found.paymentEnvironment!==mode)unavailable();return found;}
     const id=productOrderId(quoteId), items=buildItems(db,snapshot);
     const user=(db.users || []).find(person=>String(person.id)===String(userId) && person.email.toLowerCase()===snapshot.email);
     const now=new Date().toISOString();
@@ -97,12 +101,19 @@ function createCheckout({
       merchandiseTotal:dollars(snapshot.subtotalCents-snapshot.discountCents),shippingTotal:dollars(snapshot.shippingCents),
       taxTotal:dollars(snapshot.taxTotalCents),taxLines:taxLines(snapshot),taxProvince:snapshot.address.province,
       total:dollars(snapshot.totalCents),status:'en attente de paiement',paymentStatus:'pending',
-      paymentProvider:'stripe',paymentEnvironment:'test',isTest:true,paymentReference:'',
+      paymentProvider:'stripe',paymentEnvironment:mode,isTest:mode==='test',paymentReference:'',
       inventoryReserved:false,inventoryRestocked:false,refundStatus:'none',refundedTotal:0,ticketBookingIds:[],
       statusHistory:[{ from:'',to:'en attente de paiement',at:now,by:'crm-quote' }],createdAt:now,updatedAt:now,
       crmCheckoutExpires:Math.floor(Date.now()/1000)+3600,
       crmCheckoutOrigin:publicUrl(),
     };
+    // Reserve real stock in the authoritative website store before creating
+    // a live payment session. Sandbox never reserves inventory.
+    if(mode==='live'){
+      if(typeof reserveInventory!=='function')unavailable();
+      const reserved=reserveInventory(db,order);
+      if(!reserved||reserved.error)conflict('The quoted stock is unavailable. Contact Arty Creation before paying.','Le stock du devis est indisponible. Contactez Arty Création avant de payer.');
+    }
     (db.orders ||= []).push(order);
     writeDb(db);
     return order;
@@ -164,9 +175,10 @@ function createCheckout({
   }
 
   async function pay(input) {
-    if (!canPay(input)) unavailable();
-    const order=reserveOrder(input);
-    if (liveOrder(order)!==(stripeEnvironment()==='live')) unavailable();
+    const mode=configured();
+    if (!mode||!canPay(input)) unavailable();
+    const order=reserveOrder(input,mode);
+    if (order.paymentEnvironment!==mode||mode!==configured()) unavailable();
     if (pending.has(order.id)) return pending.get(order.id);
     const wait=sessionFor(order).finally(()=>pending.delete(order.id));
     pending.set(order.id,wait);
