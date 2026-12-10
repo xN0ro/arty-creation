@@ -307,6 +307,15 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     try{return res.json(projects.catalog(readDb(),String(req.query.q||''),String(req.query.id||'')));}
     catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
   });
+  app.get('/api/crm/website/events/:id/design/:file',context,member,(req,res)=>{
+    const db=readDb(),row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
+    if(!row||!eventAccess(db,req.crmActor,row)||!['paintedPreview','sourceImage','traceImage'].includes(req.params.file))return res.sendStatus(404);
+    const value=row.customKit?.[req.params.file]||'';
+    if(typeof value!=='string'||value.length>12000000)return res.sendStatus(404);
+    const match=/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(value);
+    if(!match)return res.sendStatus(404);
+    return res.set('X-Content-Type-Options','nosniff').type('image/'+(match[1].toLowerCase()==='jpg'?'jpeg':match[1].toLowerCase())).send(Buffer.from(match[2],'base64'));
+  });
   app.put('/api/crm/website/events/:id/project',context,member,(req,res)=>{
     const db=readDb(),actor=req.crmActor,row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
     if(!row||!eventAccess(db,actor,row))return res.sendStatus(404);
@@ -349,7 +358,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
         project:projects.draft(db,row),projectLocked:projects.locked(row),issuedItems:projects.issuedItems(row,req.locale),
-        originalRequest:{eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes}:null},
+        originalRequest:{eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {
