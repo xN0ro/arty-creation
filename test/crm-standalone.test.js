@@ -12,7 +12,7 @@ const bcrypt = require('bcryptjs');
 const temp = mkdtempSync(join(tmpdir(),'arty-standalone-'));
 Object.assign(process.env, { ARTY_DATA_DIR:temp, ARTY_CRM_ENABLED:'1', ARTY_CRM_ORIGIN:'',
   ARTY_CRM_MAIL_DISABLED:'1', PAYMENT_PROVIDER:'', ARTY_CRM_SALES_DATABASE_URL:'', ARTY_CRM_SALES_DATABASE_NAME:'' });
-const { app, writeDB, readDB } = require('../server');
+const { app, writeDB, readDB, eventQuoteDelivery } = require('../server');
 const password = 'synthetic-staff-preview';
 const hash = bcrypt.hashSync(password,4);
 const verified = '2026-12-01T08:00:00Z';
@@ -276,7 +276,7 @@ test('admin entry distinguishes explicitly disabled CRM from host or deployment 
 
 
 test('an issued unsigned private-event quote can be revised using the original link without changing the published offer early',async t=>{
-  const variables={ARTY_CRM_MAIL_DISABLED:'0',ARTY_CRM_TRANSACTIONAL_EMAIL:'1',ARTY_CRM_QUOTE_PAYMENTS:'1',
+  const variables={ARTY_CRM_MAIL_DISABLED:'0',ARTY_CRM_TRANSACTIONAL_EMAIL:'1',ARTY_CRM_QUOTE_PAYMENTS:'1',ARTY_CRM_QUOTE_EMAIL_QUEUE:'0',
     RESEND_API_KEY:'re_synthetic_crm',EMAIL_FROM:'Arty <sender@example.test>',ARTY_PUBLIC_URL:origin,
     PAYMENT_PROVIDER:'stripe',STRIPE_MODE:'test',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_PUBLISHABLE_KEY:'pk_test_fixture'};
   const previous=Object.fromEntries(Object.keys(variables).map(key=>[key,process.env[key]]));
@@ -305,7 +305,7 @@ test('an issued unsigned private-event quote can be revised using the original l
   db.eventRequests.push({id,reference:'EVT-REVISION-FIXTURE',name:'Original Contact',email:'shopper@example.test',userId:5,
     phone:'555-0100',eventType:'Private workshop',preferredDate:'2027-01-15',eventTime:'10:00',guests:12,
     address:{line1:'123 Example Street',city:'Gatineau',province:'QC',postal:'J8X 1A1',country:'Canada'},
-    location:'123 Example Street, Gatineau, QC',servicePath:'custom',customKit:{productLabel:'Custom canvas',quantity:12},
+    location:'123 Example Street, Gatineau, QC',servicePath:'custom',customKit:{productLabel:'Custom canvas',quantity:12,sourceImage:'data:image/png;base64,'+'A'.repeat(6*1024*1024),traceImage:'data:image/png;base64,'+'B'.repeat(2*1024*1024)},
     status:'nouvelle',locale:'en',createdAt:verified,updatedAt:verified,crm:{ownerUserId:'3',status:'new'}});
   writeDB(db);
   const owner=await login('owner');
@@ -326,7 +326,9 @@ test('an issued unsigned private-event quote can be revised using the original l
     assert.equal(preview.status,200);
     const response=await request(quotePath+'/payment-link',{cookie:owner,body:input});
     assert.equal(response.status,200);
-    return response.json();
+    const payload=await response.text();
+    assert(payload.length<4096,'Quote response must not return Studio artwork or full record history');
+    return JSON.parse(payload);
   };
   const first=await publish(await save(await readRecord(),12));
   assert.equal(first.emailStatus,'sent');
@@ -350,10 +352,15 @@ test('an issued unsigned private-event quote can be revised using the original l
   const preview=await request(quotePath+'/quote-preview',{cookie:owner,body:updated});
   assert.equal(preview.status,200);
   assert.equal((await preview.json()).quoteSubtotal,450);
+  process.env.ARTY_CRM_QUOTE_EMAIL_QUEUE='1';
   const second=await publish(updated);
   assert.equal(second.paymentLink,first.paymentLink);
   assert.equal(second.linkReused,true);
-  assert.equal(second.emailStatus,'sent');
+  assert.equal(second.emailStatus,'queued');
+  assert.equal(sent.size,1,'Revised email is not sent in the publishing request');
+  const status=async()=>{const r=await request(path+'/quote-delivery',{cookie:owner});assert.equal(r.status,200);return r.json();};
+  assert.deepEqual(await status(),{revision:2,status:'queued'});
+  assert.equal((await request(path+'/quote-delivery',{token:customerToken})).status,401);
   const current=await publicQuote();
   assert.equal(current.revision,2);
   assert.equal(current.guests,18);
@@ -373,6 +380,9 @@ test('an issued unsigned private-event quote can be revised using the original l
   assert.equal(published.quoteHistory[0].legalSnapshot.event.date,'2027-01-15');
   assert.equal(published.crmRequestDetailsDraft,undefined);
   assert.equal(published.email,'shopper@example.test');
+  assert.equal(await eventQuoteDelivery.drain(),true);
+  assert.deepEqual(await status(),{revision:2,status:'sent'});
+  assert.equal(await eventQuoteDelivery.drain(),false);
   const quoteEmails=[...sent].filter(([key])=>String(key).startsWith('event-quote-link-'+id+'-'));
   assert.equal(quoteEmails.length,2);
   assert(quoteEmails.some(([key])=>key.includes('-r1-')));

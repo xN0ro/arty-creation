@@ -3,7 +3,7 @@
 // Durable, single-flight delivery stored with the issued quote. An interrupted
 // send is ambiguous: don't automatically send a second email with a new PDF.
 function createQuoteDelivery({read,mutate,claim,send,onSent,enabled=()=>true,log=()=>{}}){
- let running=false, timer=null, scheduled=false;
+ let running=false, timer=null, scheduled=false, recovered=false;
  const same=(row,job)=>row&&row.id===job.id&&row.quoteRevision===job.revision&&row.paymentTokenHash===job.token&&row.quoteEmailDelivery?.status==='sending';
  const select=()=>{
   const db=read();
@@ -37,14 +37,22 @@ function createQuoteDelivery({read,mutate,claim,send,onSent,enabled=()=>true,log
     if(!row||row.quoteRevision!==job.revision||row.paymentTokenHash!==job.token||row.quoteEmailDelivery?.status!=='queued'||row.status==='fermée')return false;
     // Mark as sending durably before contacting the provider. A process restart
     // can distinguish an untouched job from an ambiguous provider submission.
+    if(!row.paymentLinkUrl||!Number.isFinite(Date.parse(row.paymentLinkExpiresAt))||Date.parse(row.paymentLinkExpiresAt)<=Date.now()){
+      row.quoteEmailDelivery={...row.quoteEmailDelivery,status:'requires_review',finishedAt:new Date().toISOString()};
+      return {skip:true};
+    }
     row.quoteEmailDelivery={...row.quoteEmailDelivery,status:'sending',startedAt:new Date().toISOString()};
     // No artwork, order history or database snapshot is retained during delivery.
-    const {customKit,inventoryItems,quoteHistory,crmProjectDraft,crmRequestDetailsDraft,...rest}=row;
+    const {customKit,inventoryItems}=row;
+    const fields=['id','reference','locale','email','name','eventType','preferredDate','eventTime','guests','location','servicePath',
+     'expertBrief','message','quoteRevision','quoteProject','quoteSnapshot','quoteDescription','quoteSubtotal','quoteDiscount',
+     'quoteShipping','quoteTaxLines','quoteAmount','paymentLinkUrl','paymentLinkExpiresAt'];
+    const request=Object.fromEntries(fields.map(key=>[key,row[key]]));
     return {actor:row.quoteEmailDelivery.actor||'system:quote-email',
-     request:{...rest,customKit:customKit?{productLabel:customKit.productLabel,sizeLabel:customKit.sizeLabel,quantity:customKit.quantity}:null,
+     request:{...request,customKit:customKit?{productLabel:customKit.productLabel,sizeLabel:customKit.sizeLabel,quantity:customKit.quantity}:null,
       inventoryItems:(inventoryItems||[]).map(x=>({name:x.name,quantity:x.quantity}))}};
    });
-   if(!planned)return false;
+   if(!planned||planned.skip)return false;
    let result;
    try{result=await send(planned.request);}
    catch{result={status:'requires_review'};}
@@ -64,11 +72,23 @@ function createQuoteDelivery({read,mutate,claim,send,onSent,enabled=()=>true,log
  function kick(){
   if(scheduled||running||!enabled())return;
   scheduled=true;
-  setImmediate(()=>{scheduled=false;drain().catch(()=>log('quote_email_error','requires_review'));}).unref();
+  setImmediate(async()=>{
+   scheduled=false;
+   if(running||!enabled())return;
+   try{
+    if(!recovered){recover();recovered=true;}
+    await drain();
+   }catch{
+    // A failed final write may leave a sending marker. On the next tick,
+    // convert it to review rather than attempting a duplicate provider send.
+    recovered=false;
+    log('quote_email_error','requires_review');
+   }
+  }).unref();
  }
  function start(){
   if(timer)return;
-  recover();
+  recovered=false;
   timer=setInterval(kick,15000);timer.unref();
   kick();
  }

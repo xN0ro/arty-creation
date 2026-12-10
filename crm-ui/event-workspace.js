@@ -126,6 +126,17 @@
     if(amount!=null)element('strong',panel,{class:'event-amount',text:money(amount)});
     element('p',panel,{class:'dim',text:record.quoteRevision?T('Issued total','Total émis'):T('Estimated total before taxes','Total estimé avant taxes')});
     describe(panel,[[T('Payment','Paiement'),record.quotePaymentStatus&&statusLabel(record.quotePaymentStatus)],[T('Quote version','Version du devis'),record.quoteRevision||null],[T('Quote email','Courriel du devis'),record.quoteRevision?({queued:T('Queued','En attente'),sending:T('Sending','En cours'),sent:T('Sent','Envoyé'),requires_review:T('Needs review','À vérifier'),failed:T('Failed','Échec'),disabled:T('Disabled','Désactivé')}[record.quoteEmailStatus]||record.quoteEmailStatus):'']]);
+    if(record.quoteRevision&&record.quotePaymentStatus!=='paid'&&record.status!=='fermée'&&['failed','requires_review','not_configured','disabled'].includes(record.quoteEmailStatus)){
+      const notice=element('p',panel,{class:'dim',role:'status'});
+      const retry=button(panel,T('Resend existing quote','Renvoyer le devis existant'),async()=>{
+        if(retry.disabled||!confirm(T('Verify delivery with the customer first. Resend the existing quote without changing it?','Vérifiez d’abord la livraison auprès du client. Renvoyer le devis sans modification?')))return;
+        retry.disabled=true;
+        try{const response=await api('/api/admin/event-requests/'+encodeURIComponent(record.id)+'/resend-quote','POST',{});
+          text(notice,T('Email status: ','Statut du courriel : ')+response.emailStatus);
+          if(response.emailStatus!=='sent')retry.disabled=false;
+        }catch(error){text(notice,error.message);retry.disabled=false;}
+      },{class:'button'});
+    }
     button(panel,record.projectLocked?T('View quote','Voir le devis'):T('Prepare / revise quote','Préparer / réviser le devis'),()=>route(record,'project'),{class:'button event-quote-button',icon:'quotes'});
   }
   function createRequest(options={}){
