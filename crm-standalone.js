@@ -155,7 +155,10 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
 
   // Exchange a current website staff session for a separate, short-lived CRM
   // cookie. The original token is never exposed in a URL or in the response.
-  app.post('/api/crm/admin-entry', context, (req,res) => {
+  app.post('/api/crm/admin-entry', (req,res,next)=>{
+    if(process.env.ARTY_CRM_ENABLED!=='1')return res.status(404).json({code:'CRM_DISABLED'});
+    return next();
+  }, context, (req,res) => {
     const actor=getSession(req);
     if(!actor||actor.audience==='crm')return res.sendStatus(401);
     if(!staffMember(actor)||!['crm_dashboard','leads','customers'].some(permission=>access.has(actor,permission)))return res.sendStatus(403);

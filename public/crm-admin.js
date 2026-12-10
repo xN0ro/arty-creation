@@ -51,7 +51,7 @@ async function api(path,opts={}){
 }
 function addCrmTab(){
   const tabs=document.querySelector('.admin-tabs');if(!tabs||tabs.querySelector('[data-crm-main]'))return;
-  const b=document.createElement('button');b.type='button';b.className='admin-tab';b.dataset.crmMain='1';b.dataset.adminTabKey='crm';b.textContent='CRM';b.setAttribute('onclick',"switchAdminTab('crm',this)");
+  const b=document.createElement('button');b.type='button';b.className='admin-tab';b.dataset.crmMain='1';b.dataset.adminTabKey='crm';b.textContent='CRM';b.addEventListener('click',()=>void showCrm(b));
   const after=tabs.querySelector('.admin-tab[onclick*="dashboard"]');if(after)after.insertAdjacentElement('afterend',b);else tabs.prepend(b);
 }
 function ensurePanels(){
@@ -613,7 +613,20 @@ async function section(next){
   }
 }
 async function showCrm(button){
-  if(!(has('crm_dashboard')||has('customers')||has('leads')))return;
+  if(!['admin','staff'].includes(currentUser?.role)||!(has('crm_dashboard')||has('customers')||has('leads')))return;
+  if(state.launching)return;
+  state.launching=true;if(button)button.disabled=true;
+  try{
+    const response=await artyFetch('/api/crm/admin-entry',{method:'POST',headers:authH(),body:'{}'});
+    const result=await response.json().catch(()=>({}));
+    // Only the server's explicit disabled state allows the legacy workspace.
+    if(response.status===404&&result.code==='CRM_DISABLED')return await showLegacyCrm(button);
+    if(!response.ok||result.path!=='/crm')throw Error(T('Accès CRM indisponible. Reconnectez-vous.','CRM access unavailable. Sign in again.'));
+    location.assign('/crm');
+  }catch(error){showToast(error.message||T('Impossible d’ouvrir le CRM.','Could not open CRM.'),'error');}
+  finally{state.launching=false;if(button)button.disabled=false;}
+}
+async function showLegacyCrm(button){
   ensure();document.querySelectorAll('.admin-tab').forEach(x=>x.classList.remove('active'));(button||document.querySelector('[data-crm-main]'))?.classList.add('active');
   document.querySelectorAll('#page-admin [id^="admin"][id$="Panel"]').forEach(x=>x.style.display='none');
   await section(state.activeSection&&((state.activeSection==='overview'&&has('crm_dashboard'))||(state.activeSection==='leads'&&has('leads'))||(state.activeSection==='customers'&&has('customers')))?state.activeSection:defaultSection());
@@ -656,7 +669,7 @@ window.ARTYCRM={
   archiveLead,restoreLead,openTask,taskForm,newTaskForm,renderActivityForm,saveActivity:()=>guarded(saveActivity),retryCalendar:()=>guarded(retryCalendar),openClientFromLead,openSupport,
   activityFilter:q=>{state.activityFilter=q;renderCustomerDetail()},
   dayQueue:q=>{state.dayQueue=q;renderOverview()},dayOwner:q=>{state.dayOwner=q;renderOverview()},leadPreset:q=>{state.leadPreset=q;saveView('preset',q);renderLeads()},leadView:q=>{state.leadView=q;saveView('mode',q);renderLeads()},
-  install,loadAll,renderOverview,renderCustomers,renderLeads,openCustomer,section,connectGoogleCalendar,disconnectGoogleCalendar,previewQuoteAction,
+  install,openAdmin:showCrm,loadAll,renderOverview,renderCustomers,renderLeads,openCustomer,section,connectGoogleCalendar,disconnectGoogleCalendar,previewQuoteAction,
   searchCustomers:q=>{state.customerQuery=q;preserveSearch(renderCustomers)},filterCustomers:v=>{state.customerFilter=v;renderCustomers()},
   searchLeads:q=>{state.leadQuery=q;preserveSearch(renderLeads)},filterOwner:v=>{state.leadOwner=v;renderLeads()},filterStatus:v=>{state.leadStatus=v;renderLeads()},
   saveCustomerTags,addCustomerNote,saveAccount,toggleAccount,sendPasswordReset,resendWelcome,

@@ -261,3 +261,15 @@ test('public homepage remains storefront when CRM is enabled',async()=>{
  assert.equal(crm.status,200);
  assert.match(await crm.text(),/crm-assets\/shell\.js/);
 });
+
+
+test('admin entry distinguishes explicitly disabled CRM from host or deployment errors',async t=>{
+  const previous=process.env.ARTY_CRM_ENABLED;
+  t.after(()=>{process.env.ARTY_CRM_ENABLED=previous;});
+  process.env.ARTY_CRM_ENABLED='0';
+  const response=await request('/api/crm/admin-entry',{body:{}});
+  assert.equal(response.status,404);
+  assert.deepEqual(await response.json(),{code:'CRM_DISABLED'});
+  process.env.ARTY_CRM_ENABLED='1';
+  assert.equal((await request('/api/crm/admin-entry',{body:{}})).status,401);
+});

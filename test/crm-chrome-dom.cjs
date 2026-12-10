@@ -123,3 +123,30 @@ test('product and partnership pipeline cards, quote directory and website events
     assert.match(w.document.querySelector('main').textContent,/Pipeline board/);
   }finally{w.close();}
 });
+
+
+test('website admin CRM button bypasses late legacy navigation wrappers',async()=>{
+ const {window:w}=new JSDOM('<div id="page-admin"><div class="admin-pro-container"><div class="admin-tabs"><button class="admin-tab">Dashboard</button></div><div id="adminDashboardPanel"></div></div></div>',{runScripts:'dangerously',url:'https://example.test/#/admin'});
+ const calls=[],errors=[];
+ try{
+   w.currentUser={role:'admin',permissions:[]};w.I18n={language:()=> 'en'};
+   w.authH=()=>({Authorization:'Bearer fixture','Content-Type':'application/json'});
+   w.artyFetch=async(path,opts)=>{calls.push({path,method:opts.method});return {status:404,ok:false,json:async()=>({})};};
+   w.showToast=(message,type)=>errors.push({message,type});
+   w.switchAdminTab=()=>{};
+   w.loadAdminData=async()=>{};
+   w.eval(fs.readFileSync(path.join(__dirname,'../public/crm-admin.js'),'utf8'));
+   w.ARTYCRM.install();
+   await wait();
+   const button=w.document.querySelector('[data-crm-main]');
+   assert.ok(button);
+   let legacyCalls=0;
+   w.switchAdminTab=()=>{legacyCalls++;};
+   button.click();await wait();
+   assert.deepEqual(calls,[{path:'/api/crm/admin-entry',method:'POST'}]);
+   assert.equal(legacyCalls,0);
+   assert.equal(errors.length,1);
+   assert.equal(button.disabled,false);
+   assert.equal(w.document.getElementById('adminCrmOverviewPanel').style.display,'none');
+ }finally{w.close();}
+});
