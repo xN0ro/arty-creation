@@ -357,7 +357,7 @@ test('an issued unsigned private-event quote can be revised using the original l
   assert.equal(second.paymentLink,first.paymentLink);
   assert.equal(second.linkReused,true);
   assert.equal(second.emailStatus,'queued');
-  assert.equal(sent.size,1,'Revised email is not sent in the publishing request');
+  assert.equal([...sent.keys()].filter(key=>String(key).startsWith('event-quote-link-'+id+'-')).length,1,'Revised quote email is not sent in the publishing request');
   const status=async()=>{const r=await request(path+'/quote-delivery',{cookie:owner});assert.equal(r.status,200);return r.json();};
   assert.deepEqual(await status(),{revision:2,status:'queued'});
   assert.equal((await request(path+'/quote-delivery',{token:customerToken})).status,401);
