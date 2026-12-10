@@ -139,6 +139,14 @@ function leadStage(row,event){
  if(row?.kind==='lead'||(row?.sourceLeadId&&!details.interest&&!quote&&(!real||real==='new'))||(row?.manualId&&!details.interest&&!quote&&(!real||real==='new')))return details.interest?'new':'prospect';
  return details.interest||row?.kind==='opportunity'?'new':'prospect';
 }
+// Category is separate from the financial pipeline. Website and legacy
+// customer inquiries always remain customer leads, including bridges that
+// use the product quote engine.
+function leadCategory(row){
+ if(row.eventId||row.manualId)return 'event';
+ const category=row.category||row.details?.crmLeadCategory||row.pipeline||'event';
+ return ['event','product','partnership'].includes(category)?category:'event';
+}
 function unified(db,records,options={}){
  const {canRead=()=>false,ownerOf=()=>null,term='',ownerId='',sort='recent'}=options;
  const hidden=crm.hiddenCrmLeadKeys(db),linked=new Map(),manuals=new Map(),rows=[];
@@ -151,7 +159,7 @@ function unified(db,records,options={}){
  for(const row of records){
    if(row.eventId){linked.set(String(row.eventId),row);continue;}
    if(row.manualId){manuals.set(String(row.manualId),row);continue;}
-   add(row);
+   if(leadCategory(row)==='event')add(row);
  }
  for(const event of db.eventRequests||[]){
    if(!canRead(event)||hidden.has('event:'+event.id))continue;
@@ -187,4 +195,4 @@ function unified(db,records,options={}){
  for(const row of rows){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
  return {records:rows,stageTotals,stages:leadStages};
 }
-module.exports={stage,board,create,stages,eventStage,combine,leadStage,unified,leadStages};
+module.exports={stage,board,create,stages,eventStage,combine,leadStage,leadCategory,unified,leadStages};

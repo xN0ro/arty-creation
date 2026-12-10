@@ -50,15 +50,34 @@ test('manual prospect can be created without a request and retain the canonical 
  const request={...lead,eventType:'Painting kits',crmProspectOnly:false};
  assert.equal(request.id,lead.id);assert.equal(p.leadStage({},request),'new');
 });
-test('unified pipeline includes old leads, website requests and opportunities without duplicate cards',()=>{
+test('customer pipeline includes old leads and website requests but excludes business pipelines',()=>{
  const db={eventRequests:[{id:1,name:'Website',eventType:'Workshop'},{id:2,name:'Linked',eventType:'Kits',quoteRevision:1,quoteStage:'sent'},{id:3,name:'Future',crmProspectOnly:true},{id:4,name:'Restricted'}],
  crmLeads:[{id:'manual',name:'Old lead',title:'Old lead'},{id:'converted',convertedEventRequestId:1}]};
  const records=[{id:'lead',kind:'lead',name:'Cold lead',details:{}},{id:'opportunity',kind:'opportunity',pipeline:'product',pipelineStage:'payment',name:'Wholesale',details:{}},{id:'linked',eventId:'2',kind:'opportunity',details:{}}];
  const result=p.unified(db,records,{canRead:row=>row.id!==4});
- assert.equal(result.records.length,6);
+ assert.equal(result.records.length,5);
  assert.equal(result.stageTotals.prospect.count,3);
  assert.equal(result.stageTotals.quoted.count,1);
- assert.equal(result.stageTotals.payment.count,1);
+ assert.equal(result.stageTotals.payment,undefined);
+ assert.equal(result.records.some(row=>row.id==='opportunity'),false);
  assert.equal(result.records.filter(row=>row.eventId==='2').length,1);
  assert.equal(p.unified(db,records,{canRead:()=>true,term:'linked'}).records.length,1);
+});
+
+test('separate lead categories preserve the quote-engine bridge and legacy customer requests',()=>{
+ const db={eventRequests:[{id:1,name:'Website',eventType:'Corporate workshop'}],crmLeads:[{id:2,name:'Manual lead'}]};
+ const records=[
+  {id:'wholesale',kind:'opportunity',pipeline:'product',name:'Retail reseller',details:{}},
+  {id:'partner',kind:'opportunity',pipeline:'partnership',name:'Cafe',details:{}},
+  {id:'old-customer',kind:'opportunity',pipeline:'product',category:'event',name:'Customer quote',details:{}},
+  {id:'marked-customer',kind:'opportunity',pipeline:'product',name:'Customer lead',details:{crmLeadCategory:'event'}},
+  {id:'website-link',kind:'opportunity',pipeline:'product',eventId:'1',name:'Workshop',details:{}},
+  {id:'manual-link',kind:'opportunity',pipeline:'product',manualId:'2',name:'Manual quote',details:{}},
+  {id:'new-wholesale',kind:'opportunity',pipeline:'product',name:'Wholesale',details:{crmLeadCategory:'product'}},
+ ];
+ assert.equal(p.leadCategory(records[0]),'product');assert.equal(p.leadCategory(records[1]),'partnership');
+ assert.equal(p.leadCategory(records[2]),'event');assert.equal(p.leadCategory(records[4]),'event');
+ const result=p.unified(db,records,{canRead:()=>true});
+ assert.deepEqual(result.records.map(row=>row.id).sort(),['manual-link','marked-customer','old-customer','website-link']);
+ assert.equal(Object.values(result.stageTotals).reduce((n,x)=>n+x.count,0),4);
 });

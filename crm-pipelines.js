@@ -90,20 +90,32 @@ function createPipelines(pool, authorize, change, readDb) {
     const sort=query.sort||'recent';
     if(!Object.hasOwn(sorts,sort))f.invalid();
     const today = clock().slice(0,10);
-    const mainRequests=id==='event'&&query.requests==='1';
-    const result = await pool.query(`SELECT r.*,a.status AS agreement_status,a.renew_on::text AS renew_on,
+    const managed=query.requests==='1';
+    const mainRequests=id==='event'&&managed;
+    // Website and manual legacy records use the customer category. Older
+    // automatically converted leads can use the product quote engine without
+    // becoming wholesale leads. Explicit business pipeline assignments stay.
+    const categorySql="CASE WHEN r.legacy_kind IN ('event','manual') THEN 'event' "+
+      "WHEN r.details->>'crmLeadCategory' IN ('event','product','partnership') THEN r.details->>'crmLeadCategory' "+
+      "WHEN r.converted_from_id IS NOT NULL AND r.pipeline_id='product' AND NOT EXISTS "+
+      "(SELECT 1 FROM arty_crm.sales_history h WHERE h.record_id=r.id AND h.action='pipelineStage') THEN 'event' "+
+      "ELSE coalesce(r.pipeline_id,'event') END";
+    const result = await pool.query(`SELECT r.*,(${categorySql}) AS lead_category,a.status AS agreement_status,a.renew_on::text AS renew_on,
       q.id AS quote_id,q.status AS quote_status,q.expires_on
       FROM arty_crm.sales_record r
       LEFT JOIN LATERAL (SELECT status,renew_on FROM arty_crm.sales_agreement WHERE opportunity_id=r.id ORDER BY revision DESC LIMIT 1) a ON true
       LEFT JOIN LATERAL (SELECT q.id,q.status,v.snapshot->>'expiresOn' AS expires_on FROM arty_crm.sales_quote q
         JOIN arty_crm.sales_quote_version v ON v.quote_id=q.id AND v.revision=q.revision WHERE q.opportunity_id=r.id
         ORDER BY q.created_at DESC,q.id LIMIT 1) q ON true
-      WHERE (r.pipeline_id=$1 OR ($8::boolean AND r.kind IN ('lead','opportunity'))) AND r.archived_at IS NULL AND ($2 OR r.owner_user_id=ANY($3::text[]))
-        AND ($4='' OR strpos(lower(concat_ws(' ',r.name,r.details->>'nameKey')),$4)>0)
+      WHERE ((NOT $8::boolean AND r.pipeline_id=$1) OR ($8::boolean AND r.kind IN ('lead','opportunity') AND (${categorySql})=$1))
+        AND r.archived_at IS NULL AND ($2 OR r.owner_user_id=ANY($3::text[]))
+        AND ($4='' OR strpos(lower(concat_ws(' ',r.name,r.details->>'nameKey',r.details->'crmLeadProfile'->>'name',r.details->'crmLeadProfile'->>'company')),$4)>0
+          OR EXISTS(SELECT 1 FROM arty_crm.sales_record c WHERE c.id=r.contact_id AND c.archived_at IS NULL
+            AND ($2 OR c.owner_user_id=ANY($3::text[])) AND strpos(lower(concat_ws(' ',c.name,c.details->>'email')),$4)>0))
         AND (NOT $5 OR (a.status='signed' AND a.renew_on <= $6::date+30))
         AND ($7='' OR r.owner_user_id=$7)
       ORDER BY ${sorts[sort]},r.id LIMIT 2001`,
-    [id,ctx.scope.all,ctx.ids,mainRequests?'':term,query.renewals==='1',today,mainRequests?'':ownerId,mainRequests]);
+    [id,ctx.scope.all,ctx.ids,mainRequests?'':term,query.renewals==='1',today,mainRequests?'':ownerId,managed]);
     if(result.rows.length>2000)throw new f.SalesError(422,'Narrow the board by searching or choosing an owner.','Filtrez le tableau par nom ou par responsable.');
     const db=readDb();
     const display=await applyProgress(pool,ctx,result.rows,db);
@@ -120,8 +132,8 @@ function createPipelines(pool, authorize, change, readDb) {
       const source=row.legacy_id&&ctx.legacy(row.legacy_kind,row.legacy_id);
       const event=source?.display.kind==='event'&&eventById.get(String(source.display.id));
       const order=orderByQuote.get(row.quote_id);
-      if(mainRequests&&row.legacy_id&&!source)return null;
-      return { ...present(row,ctx),...(mainRequests&&{eventId:event?String(event.id):'',manualId:source?.display.kind==='manual'?String(source.display.id):'',sourceLeadId:row.converted_from_id||'',ownerId:row.owner_user_id||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
+      if(managed&&row.legacy_id&&!source)return null;
+      return { ...present(row,ctx),...(managed&&{category:row.lead_category,eventId:event?String(event.id):'',manualId:source?.display.kind==='manual'?String(source.display.id):'',sourceLeadId:row.converted_from_id||'',ownerId:row.owner_user_id||'',customerName:row.details.crmLeadProfile?.name||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
         quoteStatus:event?.quoteStage||(row.quote_status==='issued'&&row.expires_on<today?'expired':row.quote_status)||'',
         paymentStatus:event?.quotePaymentStatus||order?.paymentStatus||'' };
     }).filter(Boolean);
@@ -171,6 +183,7 @@ function createPipelines(pool, authorize, change, readDb) {
       const previous = row.details.stage || 'new';
       const status = target.outcome === 'open' ? ['won','lost'].includes(previous) ? 'new' : previous : target.outcome;
       const detail = { ...row.details, stage:status, reason };
+      if(!row.legacy_id&&row.pipeline_id&&row.pipeline_id!==pipeline)detail.crmLeadCategory=pipeline;
       const { rows:[saved] } = await client.query(`UPDATE arty_crm.sales_record SET pipeline_id=$2,stage_id=$3,details=$4,revision=revision+1,
         pipeline_auto=$5,updated_at=now() WHERE id=$1 RETURNING *`,[id,pipeline,stage,detail,automatic]);
       await writeHistory(client,ctx,id,'pipelineStage',pipeline+'/'+stage);

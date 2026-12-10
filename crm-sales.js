@@ -162,6 +162,8 @@ function createService(pool, authorize, readDb) {
     ensureScope(latest, authorize(actor));
     return {
       ...present(display, latest),
+      category:row.legacy_id?'event':row.details.crmLeadCategory||
+        (row.converted_from_id&&row.pipeline_id==='product'&&!events.rows.some(entry=>entry.action==='pipelineStage')?'event':row.pipeline_id||'event'),
       sourceLeadId:row.converted_from_id||'',
       stageLabel:stage?.rows[0]||null,
       companyId: parents.find(link => link.id === row.company_id)?.id || '',
@@ -212,7 +214,32 @@ function createService(pool, authorize, readDb) {
 
   async function create(actor, input) {
     return change(actor, async (client, ctx) => {
-      const row = await normalized(client, ctx, f.object(input).kind, input);
+      f.object(input);
+      // Business lead creation is atomic: existing contact deduplication,
+      // category assignment and the lead are saved in the same transaction.
+      if(Object.hasOwn(input,'businessLead')){
+        const data=f.object(input.businessLead),category=f.text(data.category,32);
+        if(input.kind!=='opportunity'||!['product','partnership'].includes(category))f.invalid();
+        const name=f.text(data.name,140),email=f.text(data.email,240).toLowerCase(),phone=f.text(data.phone||'',80);
+        const title=f.text(data.title||'',180),company=f.text(data.company||'',180),notes=f.text(data.message||'',3000);
+        if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))f.invalid();
+        const requestedDate=f.date(data.preferredDate||''),quantity=f.number(data.guests??1,1000);
+        if(!quantity)f.invalid();
+        const source=f.object(data.address||{});
+        const address=Object.fromEntries([['line1',180],['city',80],['province',80],['postal',30],['country',80]].map(([key,max])=>[key,f.text(source[key]||'',max)]));
+        address.country||='Canada';
+        const contactId=await requestContact(client,ctx,{name,email,phone},ctx.actorId,null);
+        const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id=$1 AND outcome='open' ORDER BY position LIMIT 1",[category]);
+        if(!initial)f.conflict('The selected pipeline is unavailable.','La filière sélectionnée est indisponible.');
+        const row=await normalized(client,ctx,'opportunity',{name:title||name,contactId,details:{interest:title,notes,source:'manual lead',stage:'new'}});
+        row.details.crmLeadCategory=category;
+        row.details.crmLeadProfile={name,company,address,requestedDate,quantity};
+        const saved=await insert(client,ctx,row,'created');
+        const {rows:[assigned]}=await client.query("UPDATE "+records+" SET pipeline_id=$2,stage_id=$3,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",[saved.id,category,initial.id]);
+        await writeHistory(client,ctx,saved.id,'pipelineStage',category+'/'+initial.id);
+        return present(assigned,ctx);
+      }
+      const row = await normalized(client, ctx, input.kind, input);
       return present(await insert(client, ctx, row, 'created'), ctx);
     });
   }
@@ -288,6 +315,7 @@ function createService(pool, authorize, readDb) {
       const converted = await normalized(client, ctx, 'opportunity', {
         name: source.name, details: source.details, companyId: source.company_id, contactId,
       }, { owner_user_id: source.owner_user_id });
+      if(input.prepareLead===true)converted.details.crmLeadCategory='event';
       let saved = await insert(client, ctx, { ...converted, converted_from_id: id }, 'convertedFromLead');
       if(input.prepareLead===true){
         const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id='product' AND outcome='open' ORDER BY position LIMIT 1");
