@@ -3,7 +3,7 @@
 const f = require('./crm-sales-fields');
 const { record, present, writeHistory } = require('./crm-sales');
 const { clock } = require('./crm-workflow');
-const { applyProgress } = require('./crm-pipeline-progress');
+const { applyProgress,paymentRecorded } = require('./crm-pipeline-progress');
 
 const kinds = ['partnership','product','event'];
 const outcomes = ['open','won','lost'];
@@ -82,19 +82,46 @@ function createPipelines(pool, authorize, change, readDb) {
     const term = f.text(query.q || '',100).toLowerCase();
     const page = f.number(Number(query.page || 1),100000);
     if (!page) f.invalid();
+    const owner=f.text(query.owner||'',240);
+    const ownerId=owner?[...ctx.people.values()].find(person=>person.email===owner)?.id||'!':'';
+    const sorts={recent:'r.updated_at DESC',value:"NULLIF(r.details->>'amountCents','')::bigint DESC NULLS LAST",
+      action:"NULLIF(r.details->>'followUpOn','') ASC NULLS LAST",name:'lower(r.name) ASC'};
+    const sort=query.sort||'recent';
+    if(!Object.hasOwn(sorts,sort))f.invalid();
     const today = clock().slice(0,10);
-    const result = await pool.query(`SELECT r.*,a.status AS agreement_status,a.renew_on::text AS renew_on
+    const result = await pool.query(`SELECT r.*,a.status AS agreement_status,a.renew_on::text AS renew_on,
+      q.id AS quote_id,q.status AS quote_status,q.expires_on
       FROM arty_crm.sales_record r
       LEFT JOIN LATERAL (SELECT status,renew_on FROM arty_crm.sales_agreement WHERE opportunity_id=r.id ORDER BY revision DESC LIMIT 1) a ON true
+      LEFT JOIN LATERAL (SELECT q.id,q.status,v.snapshot->>'expiresOn' AS expires_on FROM arty_crm.sales_quote q
+        JOIN arty_crm.sales_quote_version v ON v.quote_id=q.id AND v.revision=q.revision WHERE q.opportunity_id=r.id
+        ORDER BY q.created_at DESC,q.id LIMIT 1) q ON true
       WHERE r.pipeline_id=$1 AND r.archived_at IS NULL AND ($2 OR r.owner_user_id=ANY($3::text[]))
         AND ($4='' OR strpos(lower(concat_ws(' ',r.name,r.details->>'nameKey')),$4)>0)
         AND (NOT $5 OR (a.status='signed' AND a.renew_on <= $6::date+30))
-      ORDER BY r.updated_at DESC,r.id LIMIT $7 OFFSET $8`,
-    [id,ctx.scope.all,ctx.ids,term,query.renewals==='1',today,size+1,size*(page-1)]);
-    const display=await applyProgress(pool,ctx,result.rows.slice(0,size),readDb());
+        AND ($7='' OR r.owner_user_id=$7)
+      ORDER BY ${sorts[sort]},r.id LIMIT 2001`,
+    [id,ctx.scope.all,ctx.ids,term,query.renewals==='1',today,ownerId]);
+    if(result.rows.length>2000)throw new f.SalesError(422,'Narrow the board by searching or choosing an owner.','Filtrez le tableau par nom ou par responsable.');
+    const db=readDb();
+    const display=await applyProgress(pool,ctx,result.rows,db);
     if (authorize(req).accessKey !== ctx.accessKey) f.missing();
-    return { records:display.map(row=>({ ...present(row,ctx), renewOn:row.renew_on || '', agreementStatus:row.agreement_status || '' })),
-      more:result.rows.length>size, today };
+    const totals={};
+    for(const row of display){
+      const group=totals[row.stage_id]||={count:0,valueCents:0};
+      group.count++;
+      group.valueCents+=Number(row.details.amountCents)||0;
+    }
+    const eventById=new Map((db.eventRequests||[]).map(item=>[String(item.id),item]));
+    const orderByQuote=new Map((db.orders||[]).filter(item=>item.crmQuoteId&&item.id==='ARTY-Q-'+item.crmQuoteId).map(item=>[item.crmQuoteId,item]));
+    return { records:display.slice(size*(page-1),size*page).map(row=>{
+      const source=row.legacy_id&&ctx.legacy(row.legacy_kind,row.legacy_id);
+      const event=source?.display.kind==='event'&&eventById.get(String(source.display.id));
+      const order=orderByQuote.get(row.quote_id);
+      return { ...present(row,ctx),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
+        quoteStatus:event?.quoteStage||(row.quote_status==='issued'&&row.expires_on<today?'expired':row.quote_status)||'',
+        paymentStatus:event?.quotePaymentStatus||order?.paymentStatus||'' };
+    }),stageTotals:totals,more:display.length>size*page,today };
   }
 
   async function move(req,id,body) {
@@ -114,6 +141,17 @@ function createPipelines(pool, authorize, change, readDb) {
       if (pipeline==='partnership' && stage==='signed') {
         const { rows:[agreement] } = await client.query('SELECT status FROM arty_crm.sales_agreement WHERE opportunity_id=$1 ORDER BY revision DESC LIMIT 1',[id]);
         if (agreement?.status!=='signed') f.conflict('Record a signed agreement first.', 'Enregistrez d’abord une entente signée.');
+      }
+      if (target.outcome==='won'&&['product','event'].includes(pipeline)) {
+        const website=readDb(),includeTest=process.env.ARTY_CRM_SYNTHETIC_REVIEW==='1';
+        const source=row.legacy_id&&ctx.legacy(row.legacy_kind,row.legacy_id);
+        const event=source?.display.kind==='event'&&(website.eventRequests||[]).find(item=>String(item.id)===String(source.display.id));
+        const {rows:issued}=pipeline==='product'?await client.query(`SELECT id FROM arty_crm.sales_quote
+          WHERE opportunity_id=$1 AND status IN ('issued','accepted')`,[id]):{rows:[]};
+        if ((event?.quoteRevision&&!paymentRecorded({...event,paymentCapturedAt:event.quotePaidAt,paymentStatus:event.quotePaymentStatus},includeTest))||
+          (issued.length&&!(website.orders||[]).some(order=>order.id==='ARTY-Q-'+order.crmQuoteId&&issued.some(quote=>quote.id===order.crmQuoteId)&&paymentRecorded(order,includeTest)))) {
+          f.conflict('Wait for the verified quote payment before marking this deal won.','Attendez la confirmation du paiement du devis avant de clôturer cette affaire comme gagnée.');
+        }
       }
       const reason = f.text(body.reason || '',180);
       if (target.outcome !== 'open' && !reason) f.invalid();

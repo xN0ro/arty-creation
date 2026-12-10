@@ -102,4 +102,4 @@ async function applyProgress(client, ctx, rows, db) {
   return rows.map(row => projected.get(row.id) || row);
 }
 
-module.exports = { applyProgress };
+module.exports = { applyProgress, paymentRecorded };

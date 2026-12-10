@@ -105,6 +105,7 @@ function createService(pool, authorize, readDb) {
   async function list(actor, query) {
     const ctx = authorize(actor), c = criteria(query);
     const ownerId = c.owner ? [...ctx.people.values()].find(person => person.email === c.owner)?.id || '!' : '';
+    const closed=query.closed==='1'&&c.kind==='opportunity';
     const { rows } = await pool.query(`SELECT * FROM ${records} WHERE
        ($1 OR owner_user_id=ANY($2::text[])) AND kind=$3 AND (archived_at IS NOT NULL)=$4
        AND ($5='' OR strpos(lower(concat_ws(' ',name,details->>'nameKey',details->>'email',details->>'phone',
@@ -113,9 +114,18 @@ function createService(pool, authorize, readDb) {
        AND ($8='' OR (NULLIF(details->>'followUpOn','')<=$8 AND details->>'stage' NOT IN ('won','lost')))
        AND ($9='' OR owner_user_id=$9)
        ORDER BY ${c.order} LIMIT $10 OFFSET $11`,
-    [ctx.scope.all, ctx.ids, c.kind, c.archived, c.term, c.stage, c.priority, c.due, ownerId, pageSize + 1, pageSize * (c.page - 1)]);
-    const display = await applyProgress(pool,ctx,rows.slice(0,pageSize),readDb());
+    [ctx.scope.all, ctx.ids, c.kind, c.archived, c.term, closed?'':c.stage, c.priority, c.due, ownerId,
+      closed?2001:pageSize+1,closed?0:pageSize*(c.page-1)]);
+    if(closed&&rows.length>2000)throw new f.SalesError(422,'Narrow results by name or owner.','Filtrez les résultats par nom ou responsable.');
+    const display = await applyProgress(pool,ctx,closed?rows:rows.slice(0,pageSize),readDb());
     ensureScope(ctx, authorize(actor));
+    if(closed){
+      const terminal=display.filter(row=>{
+        const status=row.outcome||row.details.stage;
+        return ['won','lost'].includes(status)&&(!c.stage||status===c.stage);
+      });
+      return {records:terminal.slice(pageSize*(c.page-1),pageSize*c.page).map(row=>present(row,ctx)),more:terminal.length>pageSize*c.page};
+    }
     return { records: display.map(row => present(row, ctx)), more: rows.length > pageSize };
   }
 

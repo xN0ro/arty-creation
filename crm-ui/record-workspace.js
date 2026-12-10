@@ -1,0 +1,424 @@
+'use strict';
+
+(() => {
+  const tabs=()=>[
+    ['overview',T('Overview','Vue d’ensemble')],['activity',T('Activity','Activité')],
+    ['opportunities',T('Opportunities','Opportunités')],['quotes',T('Quotes & agreements','Devis et ententes')],
+    ['orders',T('Orders & events','Commandes et événements')],['files',T('Files','Fichiers')],
+  ];
+  const names=()=>({
+    company:T('Company','Entreprise'),contact:T('Contact','Contact'),lead:T('Lead','Prospect'),
+    opportunity:T('Opportunity','Opportunité'),call:T('Call','Appel'),note:T('Note','Note'),
+    email:T('Email','Courriel'),meeting:T('Meeting','Rencontre'),quote:T('Quote','Devis'),
+    changed:T('Record updated','Dossier modifié'),state:T('Stage changed','Étape modifiée'),
+    pipelineStage:T('Pipeline stage changed','Étape de filière modifiée'),created:T('Record created','Dossier créé'),
+    assigned:T('Owner assigned','Responsable attribué'),archived:T('Archived','Archivé'),
+  });
+  let pendingQuote;
+  const empty=(parent,label)=>element('p',parent,{class:'empty',text:label});
+  const timestamp=value=>value?new Intl.DateTimeFormat(T('en-CA','fr-CA'),{dateStyle:'medium',timeStyle:'short'}).format(new Date(value)):'';
+  const refreshRecord=()=>showDrawer(detailFromRoute(routeParams));
+  const loadRecord=(id,params=new URLSearchParams())=>api(salesPath+'/records/'+id+(params.size?'?'+params:''));
+  const loadContext=record=>record.archived?Promise.resolve({}):api(salesPath+'/records/'+record.id+'/workspace');
+  const linkedSales=(row,options={})=>openRecordRoute(row.kind,row.id,{replace:true,...options});
+  const group=(host,heading,glyph,rows,activate,options)=>links(host,heading,glyph,rows,activate,options);
+
+  function sheet(host,title,glyph){
+    return element('div',panelFor(host,title,glyph),{class:'detail-body'});
+  }
+  function problem(host){return element('p',host,{class:'notice',role:'alert'});}
+  async function run(control,status,work){
+    if(control.disabled)return;
+    control.disabled=true;
+    text(status,'');
+    try{await work();}catch(error){text(status,error.message);}
+    finally{control.disabled=false;}
+  }
+
+  function recordTabs(host,detail,active){
+    const nav=element('nav',host,{class:'record-tabs workspace-tabs','aria-label':T('Record sections','Sections du dossier')});
+    for(const [key,label] of tabs()){
+      const params=new URLSearchParams(routeParams);
+      params.set('detail',key);
+      params.delete('thread');
+      const link=element('a',nav,{href:routeURL(section,params),text:label,'aria-current':key===active?'page':null});
+      link.onclick=event=>{
+        if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+        event.preventDefault();
+        void openRecordRoute(detail.kind,detail.id,{tab:key,replace:true});
+      };
+    }
+  }
+
+  function editRecord(record){
+    const body=openDialog(T('Edit record','Modifier le dossier'));
+    body.classList.add('crm-sales','compact-editor');
+    api(salesPath+'/team').then(team=>{
+      if(body.isConnected)window.ARTYSales.edit(body,record,{team,saved:async()=>{dialog.close();await refreshWorkspace();}});
+    }).catch(error=>text(problem(body),error.message));
+  }
+
+  function create(kind,defaults={}){
+    const body=openDialog(T('New record','Nouveau dossier')+' · '+(names()[kind]||kind));
+    body.classList.add('crm-sales','compact-editor');
+    const status=problem(body);
+    api(salesPath+'/team').then(team=>{
+      if(!body.isConnected)return;
+      window.ARTYSales.edit(body,null,{kind,team,company:defaults.company,contact:defaults.contact,saved:async saved=>{
+        let stageError;
+        if(kind==='opportunity'&&defaults.pipeline){
+          try{
+            const {pipelines}=await api(salesPath+'/pipelines');
+            const pipeline=pipelines.find(row=>row.id===defaults.pipeline);
+            const stage=pipeline?.stages.find(row=>!['won','lost'].includes(row.id));
+            if(stage)await api(salesPath+'/records/'+saved.id+'/pipeline','PATCH',{
+              pipeline:pipeline.id,stage:stage.id,automatic:true,revision:saved.revision,
+            });
+          }catch(error){stageError=error;}
+        }
+        dialog.close();
+        if(defaults.after)await useOpportunity(saved.id,defaults.after,defaults.day);
+        else await openRecordRoute(defaults.pipeline?'pipeline':kind,saved.id);
+        await refreshWorkspace();
+        if(stageError)text(problem(drawer.querySelector('.drawer-content')||view),stageError.message);
+      }});
+    }).catch(error=>text(status,error.message));
+  }
+
+  function useOpportunity(id,action,day){
+    if(action==='newQuote')return openRecordRoute('pipeline',id,{tab:'newQuote',replace:drawer.open});
+    return openRecordRoute('mail',id,{tab:action,thread:day,replace:drawer.open});
+  }
+
+  function pickOpportunity(action,day,options={}){
+    const body=openDialog(T('Choose an opportunity','Choisir une opportunité'));
+    const form=element('form',body,{class:'workspace-toolbar'});
+    const query=field(form,T('Search opportunities','Rechercher les opportunités'),{attrs:{type:'search',maxlength:120}});
+    element('button',form,{type:'submit',class:'button',text:T('Search','Rechercher')});
+    const results=element('div',body,{class:'rows'});
+    const status=problem(body);
+    let epoch=0;
+    async function load(){
+      const request=++epoch;
+      results.replaceChildren();
+      const progress=loading(results);
+      try{
+        const rows=options.opportunities?options.opportunities.filter(row=>row.name.toLowerCase().includes(query.value.trim().toLowerCase())):
+          (await api(salesPath+'/records?kind=opportunity&q='+encodeURIComponent(query.value))).records;
+        if(request!==epoch||!body.isConnected)return;
+        if(!rows.length)empty(results,T('No opportunities match.','Aucune opportunité trouvée.'));
+        for(const row of rows)item(results,{title:row.name},()=>{
+          dialog.close();void useOpportunity(row.id,action,day);
+        },'opportunity');
+      }catch(error){if(request===epoch)text(status,error.message);}
+      finally{progress.remove();}
+    }
+    form.onsubmit=event=>{event.preventDefault();void load();};
+    button(body,T('New opportunity','Nouvelle opportunité'),()=>create('opportunity',{...options.defaults,after:action,day}),{icon:'add'});
+    query.focus();
+    void load();
+  }
+
+  function composeQuote(id,url){
+    pendingQuote={id,url};
+    return openRecordRoute('mail',id,{tab:'compose',replace:drawer.open});
+  }
+
+  function log(record,method){
+    const body=openDialog(method==='call'?T('Log a call','Consigner un appel'):T('Add a note','Ajouter une note'));
+    const form=element('form',body,{class:'stack'});
+    const memo=field(form,T('Details','Détails'),{tag:'textarea',attrs:{required:'',rows:4,maxlength:4000}});
+    const status=problem(form);
+    const save=element('button',form,{type:'submit',class:'button primary',text:T('Save activity','Enregistrer l’activité')});
+    form.onsubmit=event=>{
+      event.preventDefault();
+      void run(save,status,async()=>{
+        await api(salesPath+'/records/'+record.id+'/history','POST',{method,body:memo.value});
+        dialog.close();
+        await openRecordRoute(record.kind,record.id,{tab:'activity',replace:true});
+        if(record.kind==='opportunity')void refreshWorkspace();
+      });
+    };
+    memo.focus();
+  }
+
+  function quickActions(host,record,context){
+    if(record.archived)return;
+    const actions=element('div',host,{class:'record-quick actions'});
+    const defaults={company:record.kind==='company'?record:record.parents.find(row=>row.kind==='company'),
+      contact:record.kind==='contact'?record:record.parents.find(row=>row.kind==='contact')};
+    function act(action){
+      const opportunities=context.opportunities||[];
+      if(opportunities.length===1)return useOpportunity(opportunities[0].id,action);
+      pickOpportunity(action,null,{opportunities,defaults});
+    }
+    button(actions,T('Send email','Envoyer un courriel'),()=>act('compose'),{icon:'inbox',class:'button primary'});
+    button(actions,T('Log call','Consigner un appel'),()=>log(record,'call'),{icon:'contact'});
+    button(actions,T('Add task','Ajouter une tâche'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
+    button(actions,T('Schedule meeting','Planifier une rencontre'),()=>act('schedule'),{icon:'calendar'});
+    button(actions,T('Create opportunity','Créer une opportunité'),()=>create('opportunity',defaults),{icon:'opportunity'});
+    button(actions,T('Prepare quote','Préparer un devis'),()=>act('newQuote'),{icon:'quotes'});
+    button(actions,T('Add note','Ajouter une note'),()=>log(record,'note'));
+  }
+
+  function timeline(host,record,context,websiteData){
+    const activity=[
+      ...(record?.history||[]).map(row=>({at:row.happened_at,title:names()[row.action]||window.ARTYSales.word(row.action),
+        detail:row.value,actor:row.actor})),
+      ...(context.meetings||[]).map(row=>({at:row.startsAt,title:names().meeting,detail:row.title,
+        open:()=>openRecordRoute('mail',row.opportunityId,{tab:'calendar',replace:true})})),
+      ...(context.quotes||[]).flatMap(row=>[
+        [row.date,T('Quote created','Devis créé')],[row.issuedAt,T('Quote sent','Devis envoyé')],
+        [row.decidedAt,row.status==='accepted'?T('Quote accepted','Devis accepté'):T('Quote decision','Décision sur le devis')],
+      ].filter(([at])=>at).map(([at,title])=>({at,title,detail:row.title,
+        open:()=>openRecordRoute('quote',row.id,{replace:true})}))),
+      ...(context.email||[]).map(row=>({at:row.date,title:names().email,detail:row.subject,
+        open:()=>openRecordRoute('mail',row.opportunityId,{tab:'mail',thread:row.id,replace:true})})),
+      ...(websiteData?.timeline||[]).map(row=>({at:row.at,title:row.label||statusLabel(row.status)||row.type,detail:row.detail})),
+    ].filter(row=>row.at).sort((a,b)=>new Date(b.at)-new Date(a.at));
+    if(!activity.length)return empty(host,T('No activity recorded yet.','Aucune activité consignée pour le moment.'));
+    const list=element('ol',host,{class:'activity-timeline sheet'});
+    for(const row of activity){
+      const item=element('li',list);
+      const head=element('div',item,{class:'activity-heading'});
+      if(row.open)button(head,row.title,row.open,{class:'text-button'});
+      else element('strong',head,{text:row.title});
+      element('time',head,{datetime:row.at,text:timestamp(row.at)});
+      if(row.actor)element('small',item,{text:row.actor});
+      if(row.detail)element('p',item,{text:row.detail});
+    }
+    if(record?.moreHistory)button(host,T('Older activity','Activités antérieures'),event=>{
+      const control=event.currentTarget;
+      const page=Number(control.dataset.page||1)+1;
+      const status=problem(host);
+      void run(control,status,async()=>{
+        const older=await loadRecord(record.id,new URLSearchParams({historyPage:page}));
+        timeline(host,older,{});
+        control.remove();
+        const controls=host.querySelectorAll('button');
+        if(older.moreHistory)controls[controls.length-1].dataset.page=page;
+      });
+    });
+  }
+
+  function commerce(host,data){
+    if(!data)return empty(host,T('No linked website customer is available.','Aucun client Web lié n’est accessible.'));
+    group(host,T('Orders','Commandes'),'orders',data.orders||[],canOpen('orders')?row=>openRecordRoute('orders',row.id,{replace:true}):null,
+      {map:row=>({...row,title:row.id,subtitle:statusLabel(row.paymentStatus),badge:money(row.total),date:row.createdAt})});
+    group(host,T('Events','Événements'),'calendar',data.events||[],canOpen('events')?row=>openRecordRoute('events',row.id,{replace:true}):null,
+      {map:row=>({...row,title:row.eventType,date:row.preferredDate,badge:statusLabel(row.status)})});
+    if(data.bookings?.length)group(host,T('Bookings','Réservations'),'calendar',data.bookings,null,{map:row=>({...row,title:row.eventName})});
+  }
+
+  function tools(host,record){
+    const path=salesPath+'/records/'+record.id;
+    const menu=element('details',host,{class:'record-tools sheet'});
+    element('summary',menu,{text:T('Record management','Gestion du dossier')});
+    const controls=element('div',menu,{class:'actions'});
+    const status=problem(menu);
+    const candidates=element('div',menu,{class:'stack'});
+    if(!record.archived)button(controls,T('Edit details','Modifier les détails'),()=>editRecord(record),{icon:'settings'});
+    if(!record.merged&&!record.converted)button(controls,record.archived?T('Restore','Restaurer'):T('Archive','Archiver'),event=>
+      run(event.currentTarget,status,async()=>{
+        await api(path+'/archive','PATCH',{archived:!record.archived,revision:record.revision});await refreshWorkspace();
+      }));
+    if(record.archived)return;
+    if(record.kind==='lead'&&record.details.stage==='qualified')button(controls,T('Convert to opportunity','Convertir en opportunité'),event=>
+      run(event.currentTarget,status,async()=>{
+        const saved=await api(path+'/convert','POST',{revision:record.revision});
+        await openRecordRoute('opportunity',saved.id,{replace:true});await refreshWorkspace();
+      }));
+    button(controls,T('Find duplicates','Rechercher les doublons'),event=>run(event.currentTarget,status,async()=>{
+      const matches=await api(path+'/duplicates');
+      candidates.replaceChildren();
+      if(!matches.length)empty(candidates,T('No likely duplicates found.','Aucun doublon probable.'));
+      for(const source of matches){
+        const row=element('div',candidates,{class:'actions'});
+        button(row,source.name,()=>linkedSales({...source,kind:record.kind}),{class:'text-button'});
+        button(row,T('Merge into this record','Fusionner dans ce dossier'),event=>{
+          if(!confirm(T('Keep this record and archive the duplicate?','Conserver ce dossier et archiver le doublon?')))return;
+          void run(event.currentTarget,status,async()=>{
+            await api(path+'/merge','POST',{sourceId:source.id,sourceRevision:source.revision,revision:record.revision});
+            await refreshWorkspace();
+          });
+        });
+      }
+    }));
+  }
+
+  function files(host,record){
+    const panel=sheet(host,T('Attachments','Pièces jointes'),'quotes');
+    const status=problem(panel);
+    for(const file of record.attachments)button(panel,file.name,event=>run(event.currentTarget,status,()=>
+      window.ARTYSales.download('/records/'+record.id+'/attachments/'+file.id,file.name)));
+    if(!record.attachments.length)empty(panel,T('No files attached.','Aucun fichier joint.'));
+    if(record.archived)return;
+    const form=element('form',panel,{class:'actions'});
+    const file=field(form,T('Attach a file','Joindre un fichier'),{attrs:{type:'file',required:'',accept:'.pdf,.png,.jpg,.jpeg,.txt'}});
+    const save=element('button',form,{type:'submit',class:'button primary',text:T('Upload file','Téléverser le fichier')});
+    form.onsubmit=event=>{
+      event.preventDefault();
+      void run(save,status,async()=>{
+        const attachment=file.files[0];
+        if(attachment.size>2097152)throw new Error(T('Choose a file under 2 MB.','Choisissez un fichier de moins de 2 Mo.'));
+        await api(salesPath+'/records/'+record.id+'/attachments','POST',{name:attachment.name,base64:await window.ARTYSales.readFile(attachment)});
+        await refreshRecord();
+      });
+    };
+  }
+
+  function quotes(host,context){
+    group(host,T('Quotes','Devis'),'quotes',context.quotes||[],
+      row=>openRecordRoute('quote',row.id,{replace:true}),{map:row=>({...row,badge:window.ARTYSales.word(row.status)})});
+    group(host,T('Agreements','Ententes'),'agreements',context.agreements||[],
+      row=>openRecordRoute('agreement',row.opportunityId,{replace:true}),{map:row=>({...row,badge:window.ARTYSales.word(row.status),date:row.renewOn})});
+    if(context.legacy?.kind==='event')button(host,T('Open event proposal','Ouvrir le devis événementiel'),
+      ()=>openRecordRoute('events',String(context.legacy.id),{replace:true}),{icon:'quotes'});
+  }
+
+  async function linkedWebsite(record){
+    if(!allowed('customers'))return null;
+    const candidates=[record,...(record.parents||[])].filter(row=>row.kind==='contact');
+    const people=await Promise.all(candidates.map(row=>row===record?row:loadRecord(row.id)));
+    const email=people.find(row=>row.website?.email)?.website.email;
+    if(!email)return null;
+    try{return await api('/api/crm/website/customers/'+encodeURIComponent(email));}
+    catch(error){if(error.status!==404)throw error;return null;}
+  }
+
+  async function relatedContacts(host,record,context){
+    const rows=new Map([...record.parents,...record.related,...(context.related||[])].map(row=>[row.id,row]));
+    group(host,T('Related contacts and companies','Contacts et entreprises associés'),'contact',
+      [...rows.values()].filter(row=>['contact','company'].includes(row.kind)),linkedSales,
+      {map:row=>({...row,title:row.name,subtitle:names()[row.kind]})});
+    if(!record.moreLinks)return;
+    const status=problem(host);
+    button(host,T('More linked records','Autres dossiers associés'),event=>{
+      const control=event.currentTarget;
+      void run(control,status,async()=>{
+        const page=Number(control.dataset.page||1)+1;
+        const batch=await loadRecord(record.id,new URLSearchParams({linkPage:page}));
+        for(const row of batch.related)item(host,{title:row.name,subtitle:names()[row.kind]},()=>linkedSales(row),row.kind);
+        control.dataset.page=page;
+        if(!batch.moreLinks)control.remove();
+      });
+    });
+  }
+
+  async function website(host,detail,title){
+    const encoded=encodeURIComponent(detail.id);
+    const customer=await api('/api/crm/website/customers/'+encoded);
+    const related=customer.accountId&&allowed('leads')?
+      await api(salesPath+'/website/'+encodeURIComponent(customer.accountId)+'/contacts'):[];
+    text(title,customer.name||customer.email);
+    const active=tabs().some(([key])=>key===detail.tab)?detail.tab:'overview';
+    recordTabs(host,detail,active);
+    const contexts=['activity','opportunities','quotes'].includes(active)?
+      await Promise.all(related.map(row=>loadContext({...row,kind:'contact'}))):[];
+    const combined=Object.fromEntries(['quotes','agreements','opportunities','meetings','email'].map(key=>[
+      key,[...new Map(contexts.flatMap(value=>value[key]||[]).map(row=>[row.id||row.opportunityId,row])).values()],
+    ]));
+    if(active==='orders')return commerce(host,customer);
+    if(active==='activity')return timeline(host,null,combined,customer);
+    if(active==='quotes')return quotes(host,combined);
+    if(active==='opportunities')return group(host,T('Opportunities','Opportunités'),'opportunity',combined.opportunities,
+      row=>linkedSales({...row,kind:'opportunity'}),{map:row=>({...row,title:row.name})});
+    if(active==='files')return group(host,T('Contacts with sales files','Contacts et fichiers de vente'),'contact',related,
+      row=>linkedSales({...row,kind:'contact'},{tab:'files'}),{map:row=>({...row,title:row.name})});
+    const panel=sheet(host,T('Customer information','Informations client'),'contact');
+    const paid=customer.orders.filter(row=>['paid','refunded','partial_refund'].includes(row.paymentStatus));
+    describe(panel,[[T('Email','Courriel'),customer.email],[T('Phone','Téléphone'),customer.phone],
+      [T('Owner','Responsable'),customer.owner],[T('Purchase history','Historique d’achat'),money(paid.reduce((sum,row)=>sum+Number(row.total||0)-Number(row.refundedTotal||0),0))]]);
+    group(host,T('Linked sales contacts','Contacts commerciaux associés'),'contact',related,
+      row=>linkedSales({...row,kind:'contact'}),{map:row=>({...row,title:row.name})});
+    if(currentUser.role!=='admin')return;
+    const people=await api('/api/crm/customer-owners');
+    const owner=field(panel,T('Assigned staff member','Membre du personnel assigné'),{tag:'select'});
+    element('option',owner,{value:'',text:T('Unassigned','Sans responsable')});
+    for(const person of people)element('option',owner,{value:person.email,text:person.name});
+    owner.value=customer.owner||'';
+    const status=problem(panel);
+    button(panel,T('Save assignment','Enregistrer l’attribution'),event=>run(event.currentTarget,status,async()=>{
+      await api('/api/crm/customers/'+encoded+'/assignment','PUT',{owner:owner.value});await refreshWorkspace();
+    }));
+  }
+
+  async function mount(host,detail,title){
+    if(detail.kind==='customers')return website(host,detail,title);
+    if(detail.kind==='quote'){
+      const entry=await api(salesPath+'/quotes/'+detail.id);
+      const record=await loadRecord(entry.opportunityId);
+      text(title,entry.document?.title||record.name);
+      button(host,record.name,()=>linkedSales(record),{class:'text-button',icon:'opportunity'});
+      return window.ARTYPipeline.recordPanel(host,record,{tab:'quote',quoteId:detail.id,refresh:refreshWorkspace});
+    }
+    const record=await loadRecord(detail.id);
+    if(!host.isConnected)return;
+    if(['company','contact','lead','opportunity'].includes(detail.kind)&&detail.kind!==record.kind||
+        ['mail','agreement','pipeline'].includes(detail.kind)&&record.kind!=='opportunity')
+      throw new Error(T('Record unavailable.','Dossier indisponible.'));
+    text(title,record.name);
+    if(detail.kind==='mail'){
+      const tab=detail.tab;
+      const quoteUrl=pendingQuote?.id===record.id?pendingQuote.url:undefined;
+      pendingQuote=undefined;
+      return window.ARTYWorkspace.mount(host,{id:record.id,tab:['schedule','calendar'].includes(tab)?'calendar':'mail',
+        compose:tab==='compose',schedule:tab==='schedule',day:tab==='schedule'?detail.thread:undefined,quoteUrl,
+        threadId:tab==='mail'?detail.thread:undefined,draftId:['drafts','scheduled','sent'].includes(tab)?detail.thread:undefined});
+    }
+    if(detail.kind==='agreement')return window.ARTYPipeline.recordPanel(host,record,{tab:'agreement',refresh:refreshWorkspace});
+    if(detail.kind==='pipeline'&&detail.tab&&!tabs().some(([key])=>key===detail.tab)){
+      button(host,T('Opportunity overview','Vue d’ensemble de l’opportunité'),
+        ()=>openRecordRoute('pipeline',record.id,{tab:'overview',replace:true}),{class:'text-button',icon:'opportunity'});
+      return window.ARTYPipeline.recordPanel(host,record,{tab:detail.tab,refresh:refreshWorkspace});
+    }
+
+    const active=tabs().some(([key])=>key===detail.tab)?detail.tab:'overview';
+    const context=await loadContext(record);
+    if(!host.isConnected)return;
+    const banner=element('div',host,{class:'record-banner'});
+    element('span',banner,{class:'pill',text:names()[record.kind]});
+    if(record.archived)element('span',banner,{class:'pill overdue',text:T('Archived','Archivé')});
+    if(record.owner)element('span',banner,{class:'dim',text:record.owner.name});
+    if(record.details.email)element('span',banner,{class:'dim',text:record.details.email});
+    quickActions(host,record,context);
+    recordTabs(host,detail,active);
+    const body=element('div',host,{class:'record-body stack'});
+    if(active==='files')return files(body,record);
+    if(active==='orders')return commerce(body,await linkedWebsite(record));
+    if(active==='activity'){
+      const opportunities=new Set((context.opportunities||[]).map(row=>row.id));
+      const [websiteData,mail]=await Promise.all([linkedWebsite(record),opportunities.size?
+        api(salesPath+'/workspace/inbox').catch(()=>null):null]);
+      context.email=(mail?.threads||[]).filter(row=>opportunities.has(row.opportunityId))
+        .map(row=>({...row,date:row.updatedAt||row.date}));
+      return timeline(body,record,context,websiteData);
+    }
+    if(active==='quotes')return quotes(body,context);
+    if(active==='opportunities'){
+      group(body,T('Opportunities','Opportunités'),'opportunity',context.opportunities||[],
+        row=>linkedSales({...row,kind:'opportunity'}),{map:row=>({...row,title:row.name,
+          badge:row.amountCents==null?'':money(row.amountCents/100)})});
+      return;
+    }
+    const info=sheet(body,T('Record information','Informations du dossier'),record.kind);
+    describe(info,[[T('Owner','Responsable'),record.owner?.name],
+      [T('Status','Statut'),record.archived?T('Archived','Archivé'):window.ARTYSales.word(record.pipelineStage||record.details.stage||record.details.status||'')],
+      [T('Email','Courriel'),record.details.email],[T('Phone','Téléphone'),record.details.phone],
+      [T('Company','Entreprise'),record.parents.find(row=>row.kind==='company')?.name],
+      [T('Role','Poste'),record.details.title],[T('Website','Site Web'),record.details.website],
+      [T('Sales value','Valeur des ventes'),record.details.amountCents!=null?money(record.details.amountCents/100):
+        context.opportunities?.length?money(context.opportunities.reduce((sum,row)=>sum+Number(row.amountCents||0),0)/100):null],
+      [T('Notes','Notes'),record.details.notes]]);
+    if(record.website?.email&&allowed('customers'))button(info,T('Open linked website customer','Ouvrir le client Web associé'),
+      ()=>openRecordRoute('customers',record.website.email,{replace:true}),{icon:'contact'});
+    await relatedContacts(body,record,context);
+    if(context.meetings?.length)group(body,T('Upcoming meetings','Rencontres à venir'),'calendar',context.meetings,
+      row=>openRecordRoute('mail',row.opportunityId,{tab:'calendar',replace:true}),{map:row=>({...row,subtitle:timestamp(row.startsAt)})});
+    if(!record.archived&&record.kind==='opportunity')await window.ARTYPipeline.recordPanel(body,record,{refresh:refreshWorkspace});
+    if(!record.archived)void window.ARTYOperations.tasks(body,{record,mine:false,compact:true});
+    tools(body,record);
+  }
+
+  window.ARTYRecord={mount,create,pickOpportunity,composeQuote};
+})();

@@ -105,6 +105,24 @@ function install(app,{pool,readDb,resolveSession,route}) {
     return res.json({enabled:true,threads:rows.slice(0,40),more:rows.length>40});
   });
   add('get','/drafts/:id',async(req,res,person)=>res.json(await drafts.read(person,id(req))));
+  add('get','/outbox',async(req,res,person)=>{
+    const groups={drafts:['draft','failed','uncertain'],sent:['sent'],scheduled:['queued','sending']};
+    const mode=req.query.view||'drafts';
+    const page=f.number(Number(req.query.page||1),10000);
+    if(!page||!Object.hasOwn(groups,mode))f.invalid();
+    const people=[person.id,...person.scope.people.map(user=>user.id)].sort();
+    const {rows}=await pool.query(`SELECT d.id,d.status,d.send_at AS "sendAt",d.updated_at AS date,
+      d.content->>'subject' AS title,o.id AS "opportunityId",o.name AS "opportunityName",c.name AS "contactName"
+      FROM arty_crm.workspace_draft d JOIN arty_crm.sales_record o ON o.id=d.opportunity_id
+      JOIN arty_crm.sales_record c ON c.id=d.contact_id AND o.contact_id=c.id
+      WHERE d.user_id=$1 AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))
+      AND o.archived_at IS NULL AND c.archived_at IS NULL AND d.contact_email=c.details->>'email'
+      AND d.status=ANY($4::text[]) ORDER BY d.updated_at DESC,d.id LIMIT 41 OFFSET $5`,
+    [person.id,person.scope.all,people,groups[mode],(page-1)*40]);
+    const latest=accounts.checkMember(person.id,req.session.tokenHash);
+    if(latest.scope.all!==person.scope.all||[latest.id,...latest.scope.people.map(user=>user.id)].sort().join()!==people.join())f.missing();
+    res.json({messages:rows.slice(0,40),more:rows.length>40});
+  });
   add('put','/drafts/:id',async(req,res,person)=>res.json(await drafts.edit(person,id(req),body(req))));
   add('post','/drafts/:id/send',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req))));
   add('post','/drafts/:id/retry',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req),true)));

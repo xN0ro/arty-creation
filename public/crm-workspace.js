@@ -154,10 +154,13 @@
         const editor=mailPanel(area,data);
         const target=intent?.threadId&&data.threads.find(item=>item.id===intent.threadId);
         if(target)await thread(editor,data,target);
-        else if(intent?.compose)await composer(editor,data);
+        else if(intent?.draftId){
+          const entry=await api('/drafts/'+intent.draftId);
+          if(entry.status==='draft')await composer(editor,data,entry);
+        }else if(intent?.compose)await composer(editor,data,null,null,intent);
       } else {
         const editor=calendarPanel(area,data);
-        if(intent?.schedule)meeting(editor);
+        if(intent?.schedule)meeting(editor,null,intent.day);
       }
     }catch(error){if(epoch===state.epoch)el('p',area,{role:'alert',textContent:error.message});}
   }
@@ -257,7 +260,7 @@
     });
   }
 
-  async function composer(host,record,existing,reply) {
+  async function composer(host,record,existing,reply,options={}) {
     const templates=await api('/templates');
     host.replaceChildren();
     const info=existing?.content||{};
@@ -277,6 +280,10 @@
     const editor=el('div',form,{className:'crm-workspace-rich',contentEditable:'true',role:'textbox',
       'aria-label':T('Email message','Message du courriel'),'aria-multiline':'true',onpaste:plainPaste,ondrop:event=>event.preventDefault()});
     editor.innerHTML=info.html||'';
+    if(options.quoteUrl&&!existing){
+      subject.value=T('Your Arty proposal','Votre proposition Arty');
+      editor.textContent=T('Please review your proposal: ','Veuillez consulter votre proposition : ')+options.quoteUrl;
+    }
     for(const [command,title] of [['bold',T('Bold','Gras')],['italic',T('Italic','Italique')],['insertUnorderedList',T('Bullet list','Liste à puces')]]){
       const node=button(toolbar,title,()=>{editor.focus();document.execCommand(command,false);});
       node.onmousedown=event=>event.preventDefault();
@@ -402,14 +409,14 @@
     return room;
   }
 
-  function meeting(host,item) {
+  function meeting(host,item,day) {
     host.replaceChildren();
     const form=el('form',host,{className:'crm-workspace-form'});
     const grid=el('div',form,{className:'crm-workspace-formgrid'});
     const title=field(grid,T('Activity title','Titre de l’activité'),{value:item?.title||'',maxLength:180,required:true});
     const kind=controls(T('Type','Type'),['meeting','followup','reminder'].map(key=>[key,label(key)]),grid,item?.kind||'meeting');
-    const start=field(grid,T('Start (local time)','Début (heure locale)'),{type:'datetime-local',value:dateLocal(item?.startsAt||Date.now()+5*60000),required:true});
-    const end=field(grid,T('End (local time)','Fin (heure locale)'),{type:'datetime-local',value:dateLocal(item?.endsAt||Date.now()+35*60000),required:true});
+    const start=field(grid,T('Start (local time)','Début (heure locale)'),{type:'datetime-local',value:day?day+'T09:00':dateLocal(item?.startsAt||Date.now()+5*60000),required:true});
+    const end=field(grid,T('End (local time)','Fin (heure locale)'),{type:'datetime-local',value:day?day+'T09:30':dateLocal(item?.endsAt||Date.now()+35*60000),required:true});
     const reminder=field(grid,T('Reminder minutes','Minutes avant le rappel'),{type:'number',min:'0',max:'10080',value:item?.reminderMinutes??15});
     const details=field(form,T('Activity details','Détails de l’activité'),{rows:2,maxLength:3000,value:item?.details||''},'textarea');
     const canSync=state.account.status==='connected'&&state.account.features.includes('calendar');
@@ -423,13 +430,26 @@
     });};
   }
 
-  async function mount(host) {
+  async function mount(host,options={}) {
     state.epoch++;
     state.tab||='mail';
     state.ref=null;
     state.notice=el('p',host,{className:'crm-sales-notice',role:'status'});
     const panel=el('div',host,{className:'crm-workspace crm-sales'});
     state.profile=el('section',panel,{className:'crm-workspace-profile'});
+    if(options.integration||options.id){
+      state.select=null;
+      state.detail=el('article',panel,{className:'crm-workspace-detail'});
+      try{
+        await status();
+        if(options.id){
+          state.tab=options.tab||'mail';
+          state.intent=options;
+          await open(options.id);
+        }
+      }catch(error){feedback(error.message,true);}
+      return;
+    }
     const filter=el('form',panel,{className:'crm-workspace-actions'});
     const search=field(filter,T('Find an opportunity','Rechercher une opportunité'),{type:'search',maxLength:100});
     const select=controls(T('Opportunity','Opportunité'),[],filter);
@@ -447,6 +467,7 @@
     }
   });
   window.ARTYWorkspace={ mount,open:async (id,options={})=>{
+    if(window.ARTYCRM.record)return window.ARTYCRM.record('mail',id,{tab:options.compose?'compose':options.schedule?'schedule':options.tab,thread:options.threadId});
     await window.ARTYCRM.section('workspace');
     state.tab=options.tab||'mail';
     state.intent=options;

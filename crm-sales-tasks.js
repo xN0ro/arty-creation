@@ -90,7 +90,7 @@ async function recordWorkspace(pool, authorize, req, id) {
   const ctx = authorize(req);
   const row = await record(pool, ctx, id, true);
   const { rows: related } = await pool.query(
-    "SELECT r.id,r.name,r.kind FROM arty_crm.sales_record r " +
+    "SELECT r.id,r.name,r.kind,r.details->'amountCents' AS \"amountCents\" FROM arty_crm.sales_record r " +
     "LEFT JOIN arty_crm.sales_record contact ON contact.id=r.contact_id " +
     "WHERE r.archived_at IS NULL AND r.id<>$3 AND ($1 OR r.owner_user_id=ANY($2::text[])) " +
     "AND (r.id=ANY($4::uuid[]) OR r.contact_id=$3 OR r.company_id=$3 OR r.converted_from_id=$3 " +
@@ -101,7 +101,7 @@ async function recordWorkspace(pool, authorize, req, id) {
   const opportunities = [row,...related].filter(item=>item.kind==='opportunity');
   const ids = opportunities.map(item=>item.id);
   const [quotes, agreements, meetings] = await Promise.all([
-    pool.query("SELECT q.id,q.opportunity_id AS \"opportunityId\",q.status,v.snapshot->>'title' AS title " +
+    pool.query("SELECT q.id,q.opportunity_id AS \"opportunityId\",q.status,v.snapshot->>'title' AS title,q.created_at AS date,v.issued_at AS \"issuedAt\",v.decided_at AS \"decidedAt\" " +
       "FROM arty_crm.sales_quote q JOIN arty_crm.sales_quote_version v ON v.quote_id=q.id AND v.revision=q.revision " +
       "WHERE q.opportunity_id=ANY($1::uuid[]) AND q.pipeline_id<>'event' ORDER BY q.created_at DESC,q.id LIMIT 20",[ids]),
     pool.query("SELECT DISTINCT ON (opportunity_id) opportunity_id AS \"opportunityId\",title,status,renew_on::text AS \"renewOn\" " +
@@ -111,7 +111,7 @@ async function recordWorkspace(pool, authorize, req, id) {
   ]);
   ensureScope(ctx, authorize(req));
   const legacy = row.legacy_id ? ctx.legacy(row.legacy_kind, row.legacy_id)?.display : null;
-  return { related, opportunities: opportunities.map(({id,name})=>({id,name})),
+  return { related, opportunities: opportunities.map(item=>({id:item.id,name:item.name,amountCents:item.amountCents??item.details?.amountCents})),
     quotes:quotes.rows, agreements:agreements.rows, meetings:meetings.rows, legacy };
 }
 

@@ -154,6 +154,10 @@ test('three pipelines are scoped and an administrator can customize and reorder 
   assert(values.records.some(row=>row.id===record.id));
   const hidden=await call('/pipelines/product/board?q='+prefix,{actor:'other'});
   assert(!hidden.records.some(row=>row.id===record.id));
+  assert.equal(hidden.stageTotals.new,undefined);
+  const owner=await call('/pipelines/product/board?owner='+encodeURIComponent(email('rep'))+'&q='+prefix);
+  assert(owner.records.some(row=>row.id===record.id));
+  assert.equal(owner.stageTotals.new.count,1);
   await call('/pipelines/product',{actor:'admin',method:'PUT',body:{...saved,stages:saved.stages.filter(row=>row.id!=='new')},code:409});
   await call(card(record.id)+'/pipeline',patch({pipeline:'product',stage:'lost',revision:record.revision},400));
   const lost=await call(card(record.id)+'/pipeline',patch({pipeline:'product',stage:'lost',revision:record.revision,reason:'Budget shifted'}));
@@ -166,6 +170,14 @@ test('quote updates preserve revisions and protect customer terms and PDFs',asyn
   assert.equal(quote.document.subtotalCents,8250);
   assert.equal(quote.document.totalCents,10118);
   const old=await issue(quote);
+  const directory=await call('/quote-directory?pipeline=product&q='+prefix);
+  assert(directory.records.some(row=>row.id===quote.id&&row.status==='issued'));
+  assert(!JSON.stringify(directory).includes('CONFIDENTIAL-MARGIN'));
+  const hidden=await call('/quote-directory?q='+prefix,{actor:'other'});
+  assert.equal(hidden.records.length,0);
+  const next=await call('/quote-directory?q='+prefix+'&page=2');
+  assert.equal(next.records.length,0);
+  await call(card(record.id)+'/pipeline',patch({pipeline:'product',stage:'won',revision:record.revision,reason:'Manual close'},409));
   const second=await call('/quotes/'+quote.id,patch({...doc({title:'Version suivante'}),revision:quote.revision}));
   assert.equal(second.revision,2);
   await request(api,{token:old,code:404});

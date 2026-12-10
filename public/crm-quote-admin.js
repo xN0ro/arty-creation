@@ -92,12 +92,12 @@
     });
   }
 
-  async function mount(host,record,kit) {
+  async function mount(host,record,kit,options={}) {
     const { T,el,field,button,run,json,download,money }=kit;
     const names=labels(T);
     host.replaceChildren();
     const top=el('div',host,{className:'crm-pipeline-actions'});
-    el('h4',top,{textContent:T('Quotes and proposals','Devis et propositions')});
+    if(!options.quoteId)el('h4',top,{textContent:T('Quotes and proposals','Devis et propositions')});
     const list=el('div',host,{className:'crm-pipeline-actions'});
     const pane=el('div',host,{className:'crm-quote-pane'});
 
@@ -112,13 +112,13 @@
       return download(path+'/pdf?version='+version,'Arty-'+id.split('-')[0]+'-v'+version+'.pdf');
     }
     async function show(id) {
-      await load();
+      if(!options.quoteId)await load();
       const path='/quotes/'+id;
       const quote=await json(path);
       const doc=quote.document;
       pane.replaceChildren();
       const title=el('div',pane,{className:'crm-pipeline-actions'});
-      el('h4',title,{textContent:doc.title});
+      if(!options.quoteId)el('h4',title,{textContent:doc.title});
       el('span',title,{textContent:names[quote.status]+' · v'+quote.revision});
       if (quote.status!=='draft') el('p',pane,{textContent:quote.accountLinked?
         T('Visible in the customer’s Arty account','Visible dans le compte Arty du client'):
@@ -137,6 +137,12 @@
         el('p',pane,{textContent:names[quote.payment.state]+amount+(quote.payment.isTest?' · Test':'')});
       }
       const actions=el('div',pane,{className:'crm-pipeline-actions'});
+      if(window.ARTYCRM?.record){
+        el('a',actions,{href:'/api/admin/crm/sales'+path+'/pdf?preview=1&version='+quote.revision,target:'_blank',
+          rel:'noopener noreferrer',className:'btn btn-ghost btn-sm',textContent:T('Preview proposal','Voir la proposition')});
+        if(quote.payment?.capturedCents&&window.ARTYCRM.canOpen?.('orders'))button(actions,T('View related order','Voir la commande associée'),
+          ()=>window.ARTYCRM.record('orders','ARTY-Q-'+id,{replace:true}));
+      }
       button(actions,T('Download quote PDF','Télécharger le devis PDF'),event=>run(event.currentTarget,()=>pdf(path,quote.revision,id)));
       if (!record.archived && ['draft','issued'].includes(quote.status)) {
         button(actions,quote.status==='issued'?T('Replace share link','Remplacer le lien de partage'):T('Create share link','Créer un lien de partage'),
@@ -148,6 +154,13 @@
             if (target.origin!==location.origin || target.pathname!=='/sales-quote.html') return;
             const link=field(pane,T('Customer share link','Lien de partage client'),{value:target.href,readOnly:true});
             link.focus();link.select();
+            const sharing=el('div',pane,{className:'crm-pipeline-actions'});
+            button(sharing,T('Copy link','Copier le lien'),event=>run(event.currentTarget,()=>navigator.clipboard.writeText(target.href)));
+            el('a',sharing,{href:target.href,target:'_blank',rel:'noopener noreferrer',className:'btn btn-ghost btn-sm',
+              textContent:T('Open customer proposal','Ouvrir le devis client')});
+            if(window.ARTYRecord)button(sharing,T('Compose quote email','Rédiger le courriel de devis'),()=>{
+              void window.ARTYRecord.composeQuote(record.id,target.href);
+            });
           }),true);
       }
       const history=el('details',pane);
@@ -164,10 +177,16 @@
         editor(revise,record,quote,kit,show);
       }
     }
-    if (!record.archived) button(top,T('New quote','Nouveau devis'),()=>{
-      pane.replaceChildren(); editor(pane,record,null,kit,show); pane.querySelector('input')?.focus();
-    },true);
-    await load();
+    const create=()=>{
+      const saved=options.create&&window.ARTYCRM?.record?id=>window.ARTYCRM.record('quote',id,{replace:true}):show;
+      pane.replaceChildren(); editor(pane,record,null,kit,saved); pane.querySelector('input')?.focus();
+    };
+    if (!record.archived&&!options.quoteId) button(top,T('New quote','Nouveau devis'),create,true);
+    if(options.quoteId)await show(options.quoteId);
+    else{
+      await load();
+      if(options.create&&!record.archived)create();
+    }
   }
 
   window.ARTYQuoteEditor={ mount };

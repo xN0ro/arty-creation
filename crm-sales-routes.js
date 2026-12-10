@@ -144,11 +144,13 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     if (!token) f.missing();
     await action(req,res,token);
   },false));
-  async function sendPdf(res,doc,revision,id) {
+  async function sendPdf(res,doc,revision,id,preview=false) {
     const { renderQuote }=require('./crm-quote-pdf');
     const buffer=await renderQuote(doc,revision,id);
-    res.attachment('Arty-'+id.split('-')[0]+'-v'+revision+'.pdf').type('application/pdf')
-      .set('X-Content-Type-Options','nosniff').send(buffer);
+    const name='Arty-'+id.split('-')[0]+'-v'+revision+'.pdf';
+    if(preview)res.set('Content-Disposition','inline; filename="'+name+'"');
+    else res.attachment(name);
+    res.type('application/pdf').set('X-Content-Type-Options','nosniff').send(buffer);
   }
 
   route('get', '/team', (req, res) => {
@@ -239,6 +241,30 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   route('get','/records/:id/agreement',async(req,res)=>res.json(await pipelines.agreement(req,f.uuid(req.params.id))));
   route('post','/records/:id/agreement',async(req,res)=>res.status(201).json(await pipelines.saveAgreement(req,f.uuid(req.params.id),f.object(req.body))));
   route('get','/catalog',async(req,res)=>res.json(require('./crm-quote-data').catalog(readDb(),req.query.q,req.query.language==='fr'?'fr':req.query.language==='en'?'en':req.locale)));
+  route('get','/quote-directory',async(req,res)=>res.json(await quotes.directory(req,req.query)));
+  route('get','/agreement-directory',async(req,res)=>res.json(await quotes.directory(req,req.query,true)));
+  route('get','/calendar-range',async(req,res)=>{
+    const ctx=authorize(req);
+    const start=f.date(f.text(req.query.start,10)),end=f.date(f.text(req.query.end,10));
+    if(!start||!end||end<start||new Date(end)-new Date(start)>45*86400000)f.invalid();
+    const timeZone=require('./crm-workflow').zone();
+    const args=[ctx.scope.all,ctx.ids,ctx.actorId,start,end,timeZone];
+    const [meetings,tasks]=await Promise.all([
+      pool.query(`SELECT m.id,m.kind,m.title,m.starts_at AS date,m.ends_at AS "endsAt",o.id AS "opportunityId",o.name,
+        to_char(m.starts_at AT TIME ZONE $6,'YYYY-MM-DD') AS day,m.sync_state AS "syncState"
+        FROM arty_crm.workspace_meeting m JOIN arty_crm.sales_record o ON o.id=m.opportunity_id
+        WHERE ($1 OR o.owner_user_id=ANY($2::text[])) AND m.user_id=$3 AND m.status='active' AND o.archived_at IS NULL
+        AND m.starts_at<((($5::date+1)::timestamp) AT TIME ZONE $6) AND m.ends_at>=($4::date::timestamp AT TIME ZONE $6)
+        ORDER BY m.starts_at,m.id LIMIT 300`,args),
+      pool.query(`SELECT t.id,t.title,'task' AS kind,t.due_on::text AS day,r.id AS "recordId",r.kind AS "recordKind"
+        FROM arty_crm.sales_task t LEFT JOIN arty_crm.sales_record r ON r.id=t.record_id
+        WHERE t.assignee_user_id=$3 AND t.completed_at IS NULL
+        AND (r.id IS NULL OR (r.archived_at IS NULL AND ($1 OR r.owner_user_id=ANY($2::text[]))))
+        AND t.due_on BETWEEN $4 AND $5 ORDER BY t.due_on,t.id LIMIT 300`,args.slice(0,5)),
+    ]);
+    if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+    res.json([...meetings.rows,...tasks.rows]);
+  });
   route('get','/records/:id/quotes',async(req,res)=>res.json(await quotes.list(req,f.uuid(req.params.id))));
   route('post','/records/:id/quotes',async(req,res)=>res.status(201).json(await quotes.create(req,f.uuid(req.params.id),f.object(req.body))));
   route('get','/quotes/:id',async(req,res)=>res.json(await quotes.detail(req,f.uuid(req.params.id))));
@@ -247,7 +273,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   route('get','/quotes/:id/version/:revision',async(req,res)=>res.json(await quotes.version(req,f.uuid(req.params.id),f.number(Number(req.params.revision),2147483647))));
   route('get','/quotes/:id/pdf',async(req,res)=>{
     const id=f.uuid(req.params.id),version=await quotes.version(req,id,f.number(Number(req.query.version||0),2147483647));
-    await sendPdf(res,version.snapshot,version.revision,id);
+    await sendPdf(res,version.snapshot,version.revision,id,req.query.preview==='1');
   });
   customer('get','',async(req,res,token)=>res.json(await quotes.customer(token)));
   customer('post','/decision',async(req,res,token)=>res.json(await quotes.decide(token,f.object(req.body))));

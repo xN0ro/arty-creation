@@ -116,12 +116,16 @@
     state.notice.setAttribute('role', error ? 'alert' : 'status');
   }
 
-  async function action(control, work) {
+  async function action(control, work, localStatus) {
     if (control.disabled) return;
     control.disabled = true;
-    notice('');
+    if(localStatus)localStatus.textContent='';
+    else notice('');
     try { await work(); }
-    catch (error) { notice(error.message, true); }
+    catch (error) {
+      if(localStatus)localStatus.textContent=error.message;
+      else notice(error.message, true);
+    }
     finally { control.disabled = false; }
   }
 
@@ -171,18 +175,18 @@
     }));
   }
 
-  function edit(parent, record) {
+  function edit(parent, record, options={}) {
     const form = el('form', parent, { className:'crm-sales-form' });
-    const kind = record?.kind || state.kind;
+    const kind = record?.kind || options.kind || state.kind;
     const grid = el('div', form, { className:'crm-sales-fields' });
     const name = kind === 'contact' ? null : field(grid, 'name', record?.name);
     if (name) { name.required = true; name.maxLength = 180; }
     const controls = Object.fromEntries(fields[kind].filter(key=>!record?.pipeline||key!=='stage').map(key => [key, field(grid, key, record?.details[key])]));
     const links = record?.parents || [];
-    const company = kind !== 'company' ? picker(grid, 'company', links.find(r => r.id === record?.companyId)) : null;
-    const contact = ['lead','opportunity'].includes(kind) ? picker(grid, 'contact', links.find(r => r.id === record?.contactId)) : null;
+    const company = kind !== 'company' ? picker(grid, 'company',links.find(r => r.id === record?.companyId)||options.company) : null;
+    const contact = ['lead','opportunity'].includes(kind) ? picker(grid, 'contact',links.find(r => r.id === record?.contactId)||options.contact) : null;
     const website = kind === 'contact' && (currentUser.role === 'admin' || currentUser.permissions?.includes('customers')) ? websitePicker(grid, record?.website) : null;
-    const team = state.team;
+    const team = options.team || state.team;
     const owner = team?.canAssign
       ? select(labeled(grid, T('Assigned salesperson', 'Responsable commercial')),
         [...(team.canUnassign ? [['',T('Unassigned','Non assigné')]] : []), ...team.people.map(person => [person.email, person.name])],
@@ -190,6 +194,7 @@
     const initialOwner = owner?.value;
     const initialWebsite = website?.value;
     const save = el('button', form, { type:'submit', className:'btn btn-orange btn-sm', textContent:T('Save record', 'Enregistrer') });
+    const localStatus=options.saved?el('p',form,{className:'notice',role:'alert'}):null;
     form.onsubmit = event => {
       event.preventDefault();
       action(save, async () => {
@@ -202,9 +207,12 @@
         if (!record) payload.kind = kind;
         else payload.revision = record.revision;
         const saved = await json(record ? '/records/' + record.id : '/records', record ? 'PATCH' : 'POST', payload);
-        await refreshRecord(saved.id);
-        notice(T('Record saved.', 'Dossier enregistré.'));
-      });
+        if(options.saved)await options.saved(saved);
+        else {
+          await refreshRecord(saved.id);
+          notice(T('Record saved.', 'Dossier enregistré.'));
+        }
+      },localStatus);
     };
   }
 
@@ -356,19 +364,33 @@
   async function showList() {
     const request = ++state.request;
     try {
-      const { records, more } = await json('/records?' + new URLSearchParams({ ...state.filters, kind:state.kind, page:state.page }));
+      const { records, more } = await json('/records?' + new URLSearchParams({ ...state.filters, kind:state.kind, page:state.page,closed:state.closed?'1':'' }));
       if (request !== state.request) return;
       state.list.replaceChildren();
-      for (const item of records) {
-        const row = button(state.list, item.name, () => openRecord(item.id));
-        row.classList.add('crm-sales-record');
-        const status = item.details.stage || item.details.relationship;
-        for (const value of [status && word(status), item.owner?.name, item.details.followUpOn].filter(Boolean)) {
-          el('small', row, { textContent:value });
+      if(state.managed&&records.length){
+        const table=el('table',el('div',state.list,{className:'data-table-wrap sheet'}),{className:'data-table'});
+        const head=el('tr',el('thead',table));
+        for(const label of [T('Name','Nom'),T('Status','Statut'),T('Owner','Responsable'),T('Next follow-up','Prochain suivi')])el('th',head,{scope:'col',textContent:label});
+        const body=el('tbody',table);
+        for(const item of records){
+          const row=el('tr',body);
+          button(el('td',row),item.name,()=>window.ARTYCRM.record(item.kind,item.id)).classList.add('text-button');
+          el('td',row,{textContent:word(item.pipelineStage||item.details.stage||item.details.relationship)||'—'});
+          el('td',row,{textContent:item.owner?.name||'—'});
+          el('td',row,{textContent:item.details.followUpOn||'—'});
+        }
+      }else{
+        for (const item of records) {
+          const row = button(state.list, item.name, () => openRecord(item.id));
+          row.classList.add('crm-sales-record');
+          const status = item.details.stage || item.details.relationship;
+          for (const value of [status && word(status), item.owner?.name, item.details.followUpOn].filter(Boolean)) {
+            el('small', row, { textContent:value });
+          }
         }
       }
       if (records.length === 0) el('p', state.list, { textContent:T('No matching records.', 'Aucun dossier correspondant.') });
-      paging(state.list, state.page, more, page => { state.page = page; showList(); });
+      paging(state.list, state.page, more, page => { state.page = page; state.onState?.({page:page===1?'':page}); showList(); });
     } catch (error) {
       if (request === state.request) { state.list.replaceChildren(); notice(error.message, true); }
     }
@@ -394,10 +416,12 @@
 
   function render() {
     state.view.replaceChildren();
-    const nav = el('div', state.view, { className:'crm-sales-actions' });
-    for (const kind of kinds) {
-      const tab = button(nav, word(kind), () => switchKind(kind), state.kind === kind);
-      tab.setAttribute('aria-pressed', String(state.kind === kind));
+    if(!state.managed){
+      const nav = el('div', state.view, { className:'crm-sales-actions' });
+      for (const kind of kinds) {
+        const tab = button(nav, word(kind), () => switchKind(kind), state.kind === kind);
+        tab.setAttribute('aria-pressed', String(state.kind === kind));
+      }
     }
     const form = el('form', state.view, { className:'crm-sales-filters' });
     const controls = filterSchema(form);
@@ -406,9 +430,15 @@
       event.preventDefault();
       state.filters = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key,control.value]));
       state.page = 1;
+      state.onState?.({...state.filters,page:''});
       notice('');
       showList();
     };
+    if(state.managed){
+      button(form,T('New record','Nouveau dossier'),()=>window.ARTYRecord.create(state.kind),true);
+      state.list=el('div',state.view,{className:'workspace-record-list'});
+      return;
+    }
     const columns = el('div', state.view, { className:'crm-sales-grid' });
     const left = el('div', columns);
     button(left, T('New record', 'Nouveau dossier'), () => {
@@ -433,9 +463,16 @@
     if (id) await openRecord(id);
   }
 
-  async function mount(host,kind) {
+  async function mount(host,kind,options={}) {
     const request = ++state.mountRequest;
     if (kinds.includes(kind)) { state.kind=kind; state.page=1; state.filters={}; }
+    state.managed=Boolean(options.state);
+    state.closed=Boolean(options.closed);
+    state.onState=options.onState;
+    if(state.managed){
+      state.filters=Object.fromEntries(['q','sort','owner','archived','stage','priority','due'].map(key=>[key,options.state.get(key)||'']));
+      state.page=Number(options.state.get('page'))||1;
+    }
     state.request++;
     state.detailRequest++;
     state.notice = el('p', host, { className:'crm-sales-notice', role:'status' });
@@ -449,7 +486,7 @@
     } catch (error) {
       if (request !== state.mountRequest) return;
       notice(error.message, true);
-      const retry = button(state.view, T('Retry', 'Réessayer'), () => { state.notice.remove(); state.view.remove(); mount(host); });
+      const retry = button(state.view, T('Retry', 'Réessayer'), () => { state.notice.remove(); state.view.remove(); mount(host,kind,options); });
       retry.focus();
     }
   }
@@ -457,17 +494,18 @@
   async function fromLegacy(kind, id) {
     const record = await json('/legacy', 'POST', { kind, id:String(id) });
     window.ARTYCRM.closeLeadEditor();
-    await window.ARTYCRM.section('sales');
-    await switchKind('opportunity', record.id);
+    return open('opportunity',record.id);
   }
 
   async function open(kind,id) {
     const tabs={company:'companies',contact:'contacts',lead:'leads',opportunity:'opportunities'};
+    if(window.ARTYCRM.record)return window.ARTYCRM.record(kind,id,{key:tabs[kind]});
     await window.ARTYCRM.section(tabs[kind]);
     await switchKind(kind,id);
   }
 
-  window.ARTYSales = { mount, fromLegacy, open, openOpportunity:id=>open('opportunity',id), create:kind=>{
+  window.ARTYSales = { mount, fromLegacy, open, openOpportunity:id=>open('opportunity',id), edit, readFile,download,word, create:kind=>{
+    if(window.ARTYRecord)return window.ARTYRecord.create(kind);
     if (!state.detail || !kinds.includes(kind)) return;
     state.detail.replaceChildren();
     state.detail.hidden=false;

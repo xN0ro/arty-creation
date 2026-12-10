@@ -62,6 +62,40 @@ function createQuotes(pool, authorize, change, readDb, payments) {
       totalCents:row.snapshot.totalCents, createdAt:row.created_at })) };
   }
 
+  async function directory(req, query, agreementList=false) {
+    const ctx=authorize(req), term=f.text(query.q||'',100).toLowerCase();
+    const page=f.number(Number(query.page||1),10000);
+    if(!page||!Number.isInteger(page))f.invalid();
+    const offset=(page-1)*40;
+    if (agreementList) {
+      const {rows}=await pool.query(`SELECT a.opportunity_id AS "opportunityId",a.title,a.status,a.renew_on::text AS "renewOn",
+        a.created_at AS date,o.name AS customer FROM arty_crm.sales_agreement a
+        JOIN arty_crm.sales_record o ON o.id=a.opportunity_id AND o.archived_at IS NULL
+        WHERE ($1 OR o.owner_user_id=ANY($2::text[])) AND ($3='' OR strpos(lower(a.title||' '||o.name),$3)>0)
+        AND a.revision=(SELECT max(revision) FROM arty_crm.sales_agreement WHERE opportunity_id=a.opportunity_id)
+        ORDER BY a.created_at DESC,a.opportunity_id LIMIT 41 OFFSET $4`,[ctx.scope.all,ctx.ids,term,offset]);
+      if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+      return {records:rows.slice(0,40),more:rows.length>40};
+    }
+    const {rows}=await pool.query(`SELECT q.*,v.snapshot,v.change_request,o.name AS opportunity_name FROM ${q} q
+      JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
+      JOIN arty_crm.sales_record o ON o.id=q.opportunity_id AND o.archived_at IS NULL
+      WHERE q.pipeline_id<>'event' AND ($1 OR o.owner_user_id=ANY($2::text[]))
+      AND ($3='' OR strpos(lower(concat_ws(' ',v.snapshot->>'title',v.snapshot->>'recipient',v.snapshot->>'company',o.name,q.id)),$3)>0)
+      AND ($4='' OR q.pipeline_id=$4)
+      ORDER BY coalesce(q.issue_time,q.created_at) DESC,q.id LIMIT 41 OFFSET $5`,[ctx.scope.all,ctx.ids,term,
+      f.text(query.pipeline||'',32),offset]);
+    if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+    const db=readDb();
+    const records=rows.slice(0,40).map(row=>({
+      id:row.id,opportunityId:row.opportunity_id,pipeline:row.pipeline_id,title:row.snapshot.title,
+      customer:row.snapshot.recipient||row.opportunity_name,status:view(row).status,
+      payment:payments.status(publicContext(row),db).state,expiresOn:row.snapshot.expiresOn,
+      changed:Boolean(row.change_request),totalCents:row.snapshot.totalCents,date:row.issue_time||row.created_at,
+    }));
+    return {records,more:rows.length>40};
+  }
+
   async function detail(req,id) {
     const ctx=authorize(req), row=await quote(pool,id);
     const opportunity=await record(pool,ctx,row.opportunity_id);
@@ -248,7 +282,7 @@ function createQuotes(pool, authorize, change, readDb, payments) {
     return payments.pay(publicContext(row));
   }
 
-  return { list,detail,create,revise,issue,customer,decide,pay,version,accountList,accountQuote,decideAccount,payAccount };
+  return { list,directory,detail,create,revise,issue,customer,decide,pay,version,accountList,accountQuote,decideAccount,payAccount };
 }
 
 module.exports = { createQuotes };

@@ -237,8 +237,16 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     const kind = req.params.kind;
     let rows;
     if (kind === 'events' && (access.has(actor, 'events') || access.has(actor, 'leads'))) {
-      rows = (db.eventRequests || []).filter(row => eventAccess(db, actor, row)).map(row => ({
+      const quotes = req.query.quotes==='1';
+      const start = String(req.query.start||'');
+      const end = String(req.query.end||'');
+      rows = (db.eventRequests || []).filter(row => eventAccess(db, actor, row) &&
+        (!start || String(row.preferredDate||'')>=start) && (!end || String(row.preferredDate||'')<=end) &&
+        (!quotes || row.quoteRevision || row.quoteAmount || row.quoteSubtotal || row.quoteDescription)).map(row => ({
         id: row.id, name: row.name, title: row.eventType, date: row.preferredDate, status: row.status,
+        ...(quotes&&{customer:row.name,pipeline:'event',status:row.quoteStage||'draft',payment:row.quotePaymentStatus||'',
+          confirmed:Boolean(row.quoteConfirmedAt),totalCents:Math.round(Number(row.quoteAmount||0)*100),
+          expiresOn:row.paymentLinkExpiresAt, date:row.paymentLinkCreatedAt||row.updatedAt||row.createdAt,reference:row.reference}),
       }));
     } else if (kind === 'customers' && access.has(actor, 'customers')) {
       rows = scope.all ? crm.buildCustomerIndex(db) : Object.entries(access.customerAssignments(db, scope)).map(([email]) => {
@@ -253,8 +261,12 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         date: row.createdAt, status: row.status }));
     } else return res.sendStatus(403);
     const query = String(req.query.q || '').trim().toLowerCase().slice(0, 120);
-    res.json(rows.filter(row => !query || [row.id, row.name, row.title].some(item => String(item || '').toLowerCase().includes(query)))
-      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 100));
+    const result=rows.filter(row => !query || [row.id, row.name, row.title,row.reference].some(item => String(item || '').toLowerCase().includes(query)))
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    if (req.query.page===undefined) return res.json(result.slice(0,100));
+    const page=Number(req.query.page);
+    if(!Number.isSafeInteger(page)||page<1||page>10000)return res.sendStatus(400);
+    return res.json({records:result.slice((page-1)*40,page*40),more:result.length>page*40});
   });
 
   app.get('/api/crm/website/:kind/:id', context, member, (req, res) => {
