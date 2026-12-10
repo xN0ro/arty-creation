@@ -717,6 +717,13 @@ async function showDetail(content,{kind,id}) {
 
 function eventEditor(parent,record) {
   const card=panelFor(parent,T('Event quote','Devis événementiel'),'quotes');
+  const original=record.originalRequest||{};
+  const source=element('details',card,{class:'detail-body'});
+  source.open=!record.quoteRevision;
+  element('summary',source,{text:T('Original customer request','Demande originale du client')});
+  for(const item of original.inventoryItems||[])element('p',source,{text:item.name+' × '+item.quantity});
+  if(original.customKit)element('p',source,{text:[original.customKit.productLabel,original.customKit.sizeLabel,original.customKit.notes].filter(Boolean).join(' · ')});
+  if(original.expertBrief||original.message)element('p',source,{text:original.expertBrief||original.message});
   const form=element('form',card,{class:'detail-body'});
   if (record.quoteRevision) describe(form,[[T('Revision','Révision'),record.quoteRevision],[T('Quote status','Statut du devis'),statusLabel(record.quoteStage)],
     [T('Quoted total','Total du devis'),money(record.quoteAmount)],[T('Payment','Paiement'),statusLabel(record.quotePaymentStatus)]]);
@@ -745,7 +752,7 @@ function eventEditor(parent,record) {
     fieldsForLines.push(entry);
     if(fieldsForLines.length>1) button(grid,T('Remove item','Retirer l’article'),()=>{fieldsForLines.splice(fieldsForLines.indexOf(entry),1);grid.remove();},{icon:'close'});
   }
-  const existing=record.quoteLines?.length?record.quoteLines:[{name:record.eventType,unitPrice:record.quoteSubtotal||''}];
+  const existing=record.quoteLines?.length?record.quoteLines:original.inventoryItems?.length?original.inventoryItems.map(x=>({name:x.name,qty:x.quantity,unitPrice:''})):original.customKit?[{name:[original.customKit.productLabel,original.customKit.sizeLabel].filter(Boolean).join(' · '),qty:original.customKit.quantity||record.guests||1,unitPrice:''}]:[{name:record.eventType,unitPrice:record.quoteSubtotal||''}];
   for (const row of existing) line(row);
   button(form,T('Add line item','Ajouter une ligne'),()=>{if(fieldsForLines.length<30)line();},{icon:'add'});
   const result=element('div',form,{class:'status',role:'status'});
