@@ -254,7 +254,7 @@ function render() {
   for(const [key,[glyph,title,translated]] of Object.entries(workspaces)){
     if(!baseTabs(key).length)continue;
     const parent=['reports','settings'].includes(key)?secondary:list;
-    const link=button(parent,T(title,translated),()=>void navigate(viewState.get(key)?.key||baseTabs(key)[0][1],true),
+    const link=button(parent,T(title,translated),()=>void navigate(key==='sales'?'pipelines':viewState.get(key)?.key||baseTabs(key)[0][1],true),
       {class:'nav-link',icon:glyph,labelClass:'nav-text'});
     navButtons.set(key,link);
   }
@@ -295,7 +295,7 @@ function heading(target,key) {
     const today=new Intl.DateTimeFormat(T('en-CA','fr-CA'),{dateStyle:'long',timeZone:'America/Toronto'}).format(new Date());
     element('p',header,{class:'date',text:today});
   }
-  const tabs=baseTabs(active.group).filter(tab=>active.group!=='sales'||['pipelines','leads','closedDeals'].includes(tab[1])||tab[1]===key);
+  const tabs=baseTabs(active.group).filter(tab=>active.group!=='sales'||['pipelines'].includes(tab[1])||tab[1]===key);
   if(tabs.length>1&&active.group!=='inbox'){
     const row=element('nav',target,{class:'workspace-tabs','aria-label':T('Workspace views','Vues de travail')});
     for(const [,id,title,translated] of tabs){
@@ -415,7 +415,7 @@ async function showRoute(key,params,focus=false,refresh=false) {
   const request=++pageVersion;
   // Every sales opportunity and event inquiry has a dedicated workspace.
   // Keep the inbox and contact drawers for their unrelated workflows.
-  const fullPage=detail&&(['events','pipeline','opportunity','quote','agreement'].includes(detail.kind)||
+  const fullPage=detail&&(['events','pipeline','opportunity','lead','leads','quote','agreement'].includes(detail.kind)||
     (detail.kind==='mail'&&['sales','quotes','operations'].includes(group)));
   if(fullPage){
     let eventRoute,routeError;
@@ -441,7 +441,7 @@ async function showRoute(key,params,focus=false,refresh=false) {
       const bar=element('div',page,{class:'event-page-breadcrumb'});
       button(bar,T('Back to '+routes.get(key).en,'Retour · '+routes.get(key).fr),
         ()=>closeRecordRoute(),{class:'button event-back'});
-      const title=element('h1',bar,{class:'event-page-label',text:T('Request details','Détails de la demande')});
+      const title=element('h1',bar,{class:'event-page-label',text:T('Lead details','Détails du prospect')});
       const host=element('div',page,{class:'event-page-content'});
       const pending=loading(host);
       window.scrollTo(0,0);
@@ -449,7 +449,9 @@ async function showRoute(key,params,focus=false,refresh=false) {
         if(routeError)throw routeError;
         if(!eventRoute)throw new Error(T('Request unavailable.','Demande indisponible.'));
         if(eventRoute.detail.kind==='events')await window.ARTYEventWorkspace.mount(host,eventRoute.detail,title,eventRoute.opportunity);
-        else await window.ARTYRecord.mountOpportunityPage(host,eventRoute.detail,eventRoute.opportunity,eventRoute.quote);
+        else if(eventRoute.detail.kind==='lead')await window.ARTYRecord.mountLeadPage(host,eventRoute.detail,eventRoute.lead);
+        else if(eventRoute.detail.kind==='leads')await window.ARTYRecord.mountLegacyLeadPage(host,eventRoute.detail,eventRoute.lead);
+        else await window.ARTYRecord.mountOpportunityPage(host,eventRoute.detail,eventRoute.opportunity,eventRoute.quote,eventRoute.lead);
       }
       catch(error){
         if(request===pageVersion&&host.isConnected)element('p',host,{class:'notice',role:'alert',text:error.message});
@@ -810,16 +812,11 @@ function createMenu(body,close) {
     const caption=element('small',control,{class:'request-create-caption',text:description});
     return control;
   };
-  entry(T('New customer request','Nouvelle demande client'),T('Record a kit order or event inquiry','Consigner une demande de trousses ou d’événement'),'quotes',()=>window.ARTYEventWorkspace.createRequest());
-  entry(T('New lead','Nouveau prospect'),T('Potential customer; save their name, email and phone','Client potentiel ; nom, courriel et téléphone'),'lead',()=>window.ARTYRecord.create('lead'));
-  entry(T('Follow-up task','Tâche de suivi'),T('Reminder to call, email or follow up','Rappel pour appeler, écrire ou faire un suivi'),'tasks',async()=>{
+  entry(T('New lead','Nouveau prospect'),T('Customer information, with or without a request','Coordonnées client, avec ou sans demande'),'lead',()=>window.ARTYEventWorkspace.createRequest({lead:true}));
+  entry(T('New quote','Nouveau devis'),T('Prepare a quote for an existing lead','Préparer un devis pour un prospect existant'),'quotes',()=>window.ARTYRecord.pickLead());
+  entry(T('New task','Nouvelle tâche'),T('Reminder to call, email or follow up','Rappel pour appeler, écrire ou faire un suivi'),'tasks',async()=>{
     await navigate('tasks',true);window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
   });
-  element('div',body,{class:'chrome-menu-divider','aria-hidden':'true'});
-  const advanced=element('details',body,{class:'request-create-more'});
-  element('summary',advanced,{text:T('Business development','Développement des affaires')});
-  entry(T('Wholesale sale','Vente en gros'),T('Proactive product sales','Vente proactive de produits'),'opportunity',()=>window.ARTYRecord.create('opportunity',{pipeline:'product'}),advanced);
-  entry(T('Partnership','Partenariat'),T('Collaboration or commercial agreement','Collaboration ou entente commerciale'),'opportunity',()=>window.ARTYRecord.create('opportunity',{pipeline:'partnership'}),advanced);
 }
 
 window.ARTYCRM={

@@ -103,12 +103,18 @@
       }));
       if (request!==state.request || !block.isConnected) return;
       block.replaceChildren();
-      const launch=record=>record.eventId&&state.managed?window.ARTYCRM.record('events',String(record.eventId)):(state.open||openOpportunity)(record.id);
+      const unified=Boolean(state.managed&&pipeline.id==='event'&&response.stages);
+      const boardPipeline=unified?{...pipeline,stages:response.stages}:pipeline;
+      const launch=record=>record.eventId&&state.managed?window.ARTYCRM.record('events',String(record.eventId)):
+        record.manualId&&state.managed?window.ARTYCRM.record('leads','manual:'+record.manualId):
+        record.kind==='lead'&&state.managed?window.ARTYCRM.record('lead',record.id):
+        record.sourceLeadId&&state.managed?window.ARTYCRM.record('lead',record.sourceLeadId):
+        (state.open||openOpportunity)(record.id);
       if (state.mode==='table') {
         const scroll=el('div',block,{className:'crm-pipeline-scroll',tabIndex:0,role:'region','aria-label':T('Pipeline table','Tableau de la filière')});
         const table=el('table',scroll,{className:'crm-pipeline-table'});
         const head=el('tr',el('thead',table));
-        for (const title of [T('Opportunity','Opportunité'),T('Stage','Étape'),T('Owner','Responsable'),T('Estimated revenue','Revenu estimé'),
+        for (const title of [unified?T('Lead','Prospect'):T('Opportunity','Opportunité'),T('Stage','Étape'),T('Owner','Responsable'),T('Estimated revenue','Revenu estimé'),
           T('Next action','Prochaine action'),T('Quote','Devis'),T('Payment','Paiement')]) {
           el('th',head,{textContent:title,scope:'col'});
         }
@@ -116,7 +122,7 @@
         for (const record of response.records) {
           const row=el('tr',rows);
           button(el('td',row),record.name,()=>launch(record));
-          const stage=stageChoices(pipeline).find(([id])=>id===record.pipelineStage)?.[1]||'';
+          const stage=stageChoices(boardPipeline).find(([id])=>id===record.pipelineStage)?.[1]||'';
           el('td',row,{textContent:[stage,progressLabel(record.pipelineProgress)].filter(Boolean).join(' · ')});
           el('td',row,{textContent:record.owner?.name||'—'});
           el('td',row,{textContent:record.details.amountCents==null?'—':money(record.details.amountCents)});
@@ -126,7 +132,7 @@
         }
       } else {
         const columns=el('div',block,{className:'crm-pipeline-columns',tabIndex:0,role:'region','aria-label':T('Kanban board','Tableau Kanban')});
-        for (const stage of pipeline.stages) {
+        for (const stage of boardPipeline.stages) {
           const column=el('section',columns,{className:'crm-pipeline-column'});
           const totals=response.stageTotals?.[stage.id];
           const head=el('header',column,{className:'stage-heading'});
@@ -141,13 +147,13 @@
             column.ondrop=event=>{
               event.preventDefault();column.classList.remove('drop-target');
               const record=state.dragged;state.dragged=null;
-              if(record&&record.pipelineStage!==stage.id)void moveCard(record,stage,pipeline);
+              if(record&&record.pipelineStage!==stage.id)void moveCard(record,stage,boardPipeline,unified);
             };
           }
           for (const rec of response.records.filter(record=>record.pipelineStage===stage.id)) {
             const card=button(column,rec.name,()=>launch(rec));
             card.classList.add('crm-pipeline-card');
-            if(state.managed&&!rec.requestOnly){
+            if(state.managed&&!rec.requestOnly&&rec.kind!=='lead'&&(!unified||rec.pipeline)){
               card.draggable=true;
               card.ondragstart=event=>{state.dragged=rec;event.dataTransfer?.setData('text/plain',rec.id);};
               card.ondragend=()=>{state.dragged=null;for(const target of columns.querySelectorAll('.drop-target'))target.classList.remove('drop-target');};
@@ -165,7 +171,7 @@
         }
         columns.scrollLeft=scrollLeft;
       }
-      if (response.records.length===0) el('p',block,{textContent:T('No matching opportunities.','Aucune opportunité correspondante.')});
+      if (response.records.length===0) el('p',block,{textContent:unified?T('No matching leads.','Aucun prospect correspondant.'):T('No matching opportunities.','Aucune opportunité correspondante.')});
       const pages=el('div',block,{className:'crm-pipeline-actions'});
       if (state.page>1) button(pages,T('Previous','Précédent'),()=>changePage(-1));
       if (response.more) button(pages,T('Next','Suivant'),()=>changePage(1));
@@ -182,9 +188,17 @@
       modification_requested:T('Changes requested','Modifications demandées'),ready:T('Payment ready','Paiement prêt'),
     })[value]||'—';
   }
-  async function moveCard(record,stage,pipeline) {
+  async function moveCard(record,stage,pipeline,unified=false) {
+    if(unified){
+      const actual=state.pipelines.find(p=>p.id===record.pipeline);
+      const target={new:record.pipeline==='partnership'?'prospecting':'new',discussion:'contacted',quoted:record.pipeline==='partnership'?'proposed':'quoted',payment:'payment',won:record.pipeline==='event'?'booked':'won',lost:'lost'}[stage.id];
+      const next=actual?.stages.find(s=>s.id===target);
+      if(!next||record.prospectOnly){message(T('Open the lead to change its status or add request details.','Ouvrez le prospect pour modifier son statut ou ajouter sa demande.'),true);return;}
+      const current={...record,pipelineStage:record.actualPipelineStage};
+      return moveCard(current,next,actual,false);
+    }
     if(stage.outcome!=='open'||pipeline.stages.findIndex(item=>item.id===stage.id)<pipeline.stages.findIndex(item=>item.id===record.pipelineStage)){
-      return state.open(record.id,'stage:'+stage.id);
+      return record.eventId?window.ARTYCRM.record('events',String(record.eventId),{tab:'stage:'+stage.id}):state.open(record.id,'stage:'+stage.id);
     }
     try{
       await json('/records/'+record.id+'/pipeline','PATCH',{pipeline:pipeline.id,stage:stage.id,revision:record.revision,automatic:record.pipelineAutomatic!==false});
@@ -320,21 +334,21 @@
     const nav=el('div',host,{className:'crm-pipeline-actions'});
     const ordered=state.managed&&!state.settings?[...state.pipelines].sort((a,b)=>['event','product','partnership'].indexOf(a.id)-['event','product','partnership'].indexOf(b.id)):state.pipelines;
     for (const row of ordered) {
-      const title=state.managed&&!state.settings&&row.id==='event'?T('Customer requests','Demandes clients'):label(row);
+      const title=state.managed&&!state.settings&&row.id==='event'?T('All leads','Tous les prospects'):label(row);
       const control=button(nav,title,()=>choose(row.id),row.id===state.pipeline);
       control.setAttribute('aria-pressed',String(row.id===state.pipeline));
       if(state.managed&&!state.settings&&row.id==='event')control.classList.add('customer-requests-tab');
     }
     if(state.settings){configure(host,current);return;}
     if(state.managed&&current.id==='event'){
-      el('p',host,{className:'customer-request-intro dim',textContent:T('All customer kit and event requests in one pipeline. Website requests appear automatically.','Toutes les demandes de trousses et d’événements dans une seule filière. Les demandes Web apparaissent automatiquement.')});
+      el('p',host,{className:'customer-request-intro dim',textContent:T('All leads and website requests, from first contact to confirmed sale.','Tous les prospects et demandes Web, du premier contact à la vente confirmée.')});
     }else if(state.managed){
       el('p',host,{className:'customer-request-intro dim',textContent:current.id==='product'?
         T('For proactive wholesale and business kit sales. Website requests are in Customer requests.','Pour la vente proactive de trousses aux entreprises. Les demandes Web sont dans Demandes clients.'):
         T('For collaborations, venues, resellers and commercial agreements.','Pour les collaborations, lieux, revendeurs et ententes commerciales.')});
     }
     const form=el('form',host,{className:'crm-pipeline-filters'});
-    const search=field(form,current.id==='event'&&state.managed?T('Search customer requests','Rechercher les demandes clients'):T('Search opportunities','Rechercher une opportunité'),{type:'search',value:state.q,maxLength:100});
+    const search=field(form,current.id==='event'&&state.managed?T('Search leads','Rechercher les prospects'):T('Search opportunities','Rechercher une opportunité'),{type:'search',value:state.q,maxLength:100});
     const modes=select(form,T('View','Vue'),[['board','Kanban'],['table',T('Table','Tableau')]],state.mode);
     modes.onchange=()=>{state.mode=modes.value;state.onState?.({view:state.mode});loadBoard();};
     const reminders=current.id==='partnership'?field(form,T('Renewal review due within 30 days','Révision du renouvellement dans les 30 jours'),{type:'checkbox',checked:state.renewals}):null;
@@ -352,7 +366,8 @@
     if(state.managed){
       const actions=el('div',host,{className:'crm-pipeline-actions board-actions'});
       if(current.id==='event'){
-        button(actions,T('New customer request','Nouvelle demande client'),()=>window.ARTYEventWorkspace.createRequest(),true);
+        button(actions,T('New lead','Nouveau prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true}),true);
+        button(actions,T('New quote','Nouveau devis'),()=>window.ARTYRecord.pickLead());
         if(window.ARTYCRM.canOpen?.('orders'))button(actions,T('Online orders','Commandes Web'),()=>window.ARTYCRM.section('orders'));
       }else button(actions,current.id==='product'?T('New wholesale sale','Nouvelle vente en gros'):T('New partnership','Nouveau partenariat'),()=>window.ARTYRecord.create('opportunity',{pipeline:current.id}),true);
       button(actions,T('Saved views','Vues enregistrées'),()=>savedViews());

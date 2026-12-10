@@ -6,7 +6,7 @@ const workspaces = {
     ['today','day','Today','Aujourd’hui'],
     ['tasks','tasks','Tasks','Tâches','leads'],
   ]],
-  sales: ['pipelines','Sales','Ventes',[
+  sales: ['pipelines','Leads','Prospects',[
     ['pipeline','pipelines','Pipeline','Filière','leads'],
     ['leads','leads','Leads','Prospects','leads'],
     ['opportunities','opportunities','Opportunities','Opportunités','leads'],
@@ -62,7 +62,7 @@ const workspaces = {
 const routes = new Map(Object.entries(workspaces).flatMap(([group,meta]) =>
   meta[3].map(([tab,key,en,fr,permission])=>[key,{ group,tab,key,en,fr,permission,glyph:meta[0] }])
 ));
-const routeAliases = { sales:'companies', calendar:'calendarMonth',partnerships:'pipelines' };
+const routeAliases = { sales:'pipelines', calendar:'calendarMonth',partnerships:'pipelines' };
 const hasPermission = permission => permission==='owner' ? currentUser?.role==='admin' :
   !permission || [].concat(permission).some(allowed);
 const canOpen = key => routes.has(routeAliases[key]||key) && hasPermission(routes.get(routeAliases[key]||key).permission);
