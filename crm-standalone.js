@@ -7,6 +7,7 @@ const crm = require('./crm-core');
 const workflow = require('./crm-workflow');
 const audit = require('./crm-audit');
 const { ownsMailbox } = require('./account-ownership');
+const projects=require('./crm-projects');
 
 const cookie = 'arty_crm_session';
 const directory = path.join(__dirname, 'crm-ui');
@@ -301,6 +302,22 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     return res.json({records:result.slice((page-1)*40,page*40),more:result.length>page*40});
   });
 
+  app.get('/api/crm/catalog',context,member,(req,res)=>{
+    if(!access.has(req.crmActor,'events')&&!access.has(req.crmActor,'leads'))return res.sendStatus(403);
+    try{return res.json(projects.catalog(readDb(),String(req.query.q||''),String(req.query.id||'')));}
+    catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
+  });
+  app.put('/api/crm/website/events/:id/project',context,member,(req,res)=>{
+    const db=readDb(),actor=req.crmActor,row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
+    if(!row||!eventAccess(db,actor,row))return res.sendStatus(404);
+    try{
+      const draft=projects.normalize(db,row,req.body);
+      row.crmProjectDraft=draft;
+      audit.record(db,actor,'event.project.saved','event:'+row.id,{version:draft.version,lineCount:draft.lines.length});
+      writeDb(db);
+      return res.json({project:draft,updatedAt:row.updatedAt||''});
+    }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
+  });
   app.post('/api/crm/website/events/:id/complete',context,member,(req,res)=>{
     const db=readDb(),actor=req.crmActor;
     if(!access.has(actor,'events'))return res.sendStatus(403);
@@ -330,6 +347,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
         updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
+        project:projects.draft(db,row),projectLocked:projects.locked(row),
         originalRequest:{servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes}:null},
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
