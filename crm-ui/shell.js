@@ -57,6 +57,8 @@ const icons = {
   exit: '<path d="M11 5H5v14h6m3-4 3-3-3-3m-4 3h9"/>',
   dark: '<path d="M19.5 15A8 8 0 0 1 9 4.5 8 8 0 1 0 19.5 15Z"/>',
   pin: '<path d="m14 4 6 6-4 1-3 3v4l-2 2-6-6 2-2h4l3-3zM8 16l-4 4"/>',
+  phone: '<path d="m7 3 3 5-2 2c1.3 2.5 2.5 3.7 5 5l2-2 5 3v3c0 1-1 2-2 2C10 20 4 14 3 6c0-1 1-2 2-2z"/>',
+  sms: '<path d="M4 5h16v11H9l-5 4zM8 9h8m-8 3h5"/>',
 };
 const navItems = routes;
 const salesKinds = { leads:'lead', contacts:'contact', companies:'company', opportunities:'opportunity', closedDeals:'opportunity' };
@@ -166,6 +168,7 @@ function login() {
 async function signOut() {
   try {
     await api('/api/crm/logout','POST');
+    window.ARTYPhone?.disconnect();
     window.currentUser = null;
     render();
   } catch(error) { text(notice,error.message); }
@@ -248,7 +251,7 @@ function heading(target,key) {
     element('p',header,{class:'date',text:today});
   }
   const tabs=baseTabs(active.group);
-  if(tabs.length>1){
+  if(tabs.length>1&&active.group!=='inbox'){
     const row=element('nav',target,{class:'workspace-tabs','aria-label':T('Workspace views','Vues de travail')});
     for(const [,id,title,translated] of tabs){
       const params=active.group==='calendar'?baseParams():viewState.get(active.group)?.views.get(id);
@@ -378,10 +381,11 @@ async function showRoute(key,params,focus=false,refresh=false) {
       open:(id,tab)=>openRecordRoute('pipeline',id,{tab}),managed:true,
     });
     else if(group==='quotes')await window.ARTYViews.quotes(content,key,routeParams);
-    else if(group==='inbox')await window.ARTYViews.inbox(content,key,routeParams);
+    else if(group==='inbox')await window.ARTYInbox.mount(content,key,routeParams);
     else if(group==='calendar')await window.ARTYCalendar.mount(content,key,routeParams);
     else if(key==='workspace')await window.ARTYWorkspace.mount(content,{integration:true});
-    else if(key==='settingsTemplates')await window.ARTYViews.inbox(content,'templates',routeParams);
+    else if(key==='integrations')await window.ARTYPhone.settings(content);
+    else if(key==='settingsTemplates')await window.ARTYViews.templates(content);
     else if(key==='automation')await window.ARTYManagement.automation(content);
     else if(key==='reports'&&allowed('leads'))await window.ARTYManagement.reports(content);
     else if(key==='tasks')await window.ARTYOperations.tasks(content);
@@ -766,10 +770,8 @@ function createDialog() {
   for (const [key,kind] of Object.entries(salesKinds)) {
     if(key==='closedDeals') continue;
     const item=navItems.get(key);
-    button(body,T(...({companies:['Company','Entreprise'],contacts:['Contact','Contact'],leads:['Lead','Prospect'],opportunities:['Opportunity','Opportunité']}[key])),async()=>{
-      dialog.close();
-      await navigate(key,true);
-      window.ARTYSales.create(kind);
+    button(body,T(...({companies:['Company','Entreprise'],contacts:['Contact','Contact'],leads:['Lead','Prospect'],opportunities:['Opportunity','Opportunité']}[key])),()=>{
+      window.ARTYRecord.create(kind,kind==='opportunity'?{pipeline:routeParams.get('pipeline')||'product'}:{});
     },{icon:item.glyph});
   }
 }

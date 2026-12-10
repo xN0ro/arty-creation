@@ -63,9 +63,13 @@ function safeDraft(input) {
   return values;
 }
 
-async function salesContact(client,person,opportunityId) {
+async function salesContact(client,person,opportunityId,trackContact=false) {
   const ctx={scope:person.scope};
   const opportunity=await record(client,ctx,opportunityId,true);
+  if(trackContact&&opportunity.kind==='contact'){
+    const context=await directContact(client,person,opportunityId);
+    return {...context,opportunity,direct:true};
+  }
   if (opportunity.kind!=='opportunity'||!opportunity.contact_id) {
     f.conflict('Link a contact with a professional email to this opportunity first.', 'Liez d’abord un contact avec un courriel professionnel à cette opportunité.');
   }

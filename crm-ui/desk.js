@@ -8,19 +8,22 @@
   });
   const recordPages={company:'companies',contact:'contacts',lead:'leads',opportunity:'opportunities'};
   const glyphs={customers:'contact',contact:'contact',company:'company',lead:'lead',opportunity:'opportunity',
-    quotes:'quotes',orders:'orders',events:'calendar',tasks:'tasks',pages:'overview'};
+    quotes:'quotes',orders:'orders',events:'calendar',tasks:'tasks',pages:'overview',phone:'phone'};
   const captions=()=>({
     lead:T('New assigned lead','Nouveau prospect attribué'),reply:T('Customer replied','Réponse du client'),
     accepted:T('Quote accepted','Devis accepté'),paid:T('Verified payment received','Paiement vérifié reçu'),
     overdue:T('Overdue follow-up','Suivi en retard'),task:T('Task due','Tâche à faire'),meeting:T('Upcoming meeting','Rencontre à venir'),
     event:T('Event confirmed','Événement confirmé'),eventComplete:T('Event completed','Événement terminé'),
+    missedCall:T('Missed call','Appel manqué'),voicemail:T('Voicemail received','Message vocal reçu'),
   });
   function open(entry){
     if(entry.kind==='pages')return navigate(entry.id,true);
     if(entry.kind==='tasks')return navigate('tasks',true,null,{params:{task:entry.id,
       done:entry.completedAt?'1':'0',team:entry.assignee&&entry.assignee!==currentUser.email?'1':'0'}});
     if(entry.kind==='quotes')return openRecordRoute(entry.pipeline==='event'?'events':'quote',entry.id,{key:'quotes'});
-    if(entry.kind==='mail')return openRecordRoute('mail',entry.id,{key:'inbox',tab:'mail',thread:entry.thread});
+    if(entry.kind==='mail'||entry.kind==='contactMail')return navigate('inbox',true,null,{params:{
+      conversation:entry.thread,medium:'mail',emailRecord:entry.id,contactOnly:entry.kind==='contactMail'?'1':''}});
+    if(entry.kind==='phone')return navigate('inbox',true,null,{params:{conversation:entry.id,medium:'phone'}});
     if(entry.kind==='meeting')return openRecordRoute('mail',entry.id,{key:'calendarAgenda',tab:'calendar'});
     if(recordPages[entry.kind])return openRecordRoute(entry.kind,entry.id,{key:recordPages[entry.kind]});
     return openRecordRoute(entry.kind,entry.id,{key:entry.kind});

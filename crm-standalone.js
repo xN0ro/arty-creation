@@ -96,9 +96,13 @@ function overview(db, actor, scope) {
 function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin, publicUrl, supportMessages }) {
   function shell(req, res, next) {
     if (!settings(req)) return next();
+    const phone=require('./crm-twilio').config();
+    const voice=phone?.mode==='twilio'&&phone.voice;
     res.set({
       'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"+
+        (voice?"; connect-src 'self' wss://voice-js.roaming.twilio.com https://eventgw.twilio.com https://eventgw.us1.twilio.com https://sdk.twilio.com; media-src 'self' https://sdk.twilio.com blob:":''),
+      ...(voice&&{'Permissions-Policy':'camera=(), microphone=(self), geolocation=()'}),
     }).sendFile(path.join(directory, 'index.html'));
   }
   app.get('/', (req, res, next) => {
@@ -127,6 +131,12 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   }
   const publicActor = actor => ({ name: actor.name, email: actor.email, role: actor.role, permissions: actor.permissions });
   const cookieOptions = config => ({ httpOnly: true, secure: config.secure, sameSite: 'strict', path: '/api' });
+
+  app.get('/api/crm/voice-sdk',context,member,(req,res)=>{
+    const phone=require('./crm-twilio').config();
+    if(!access.has(req.crmActor,'leads')||phone?.mode!=='twilio'||!phone.voice)return res.sendStatus(404);
+    return res.type('application/javascript').sendFile(path.resolve(__dirname,'node_modules','@twilio','voice-sdk','dist','twilio.min.js'));
+  });
 
   app.get('/api/crm/config', context, (req, res) => {
     const fallback = req.crmConfig.dedicated ? 'https://creationarty.com' : req.crmConfig.origin;

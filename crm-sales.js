@@ -109,7 +109,7 @@ function createService(pool, authorize, readDb) {
     const { rows } = await pool.query(`SELECT * FROM ${records} WHERE
        ($1 OR owner_user_id=ANY($2::text[])) AND kind=$3 AND (archived_at IS NOT NULL)=$4
        AND ($5='' OR strpos(lower(concat_ws(' ',name,details->>'nameKey',details->>'email',details->>'phone',
-           details->>'industry',details->>'category',details->>'source',details->>'tags')), $5)>0)
+           details->>'industry',details->>'category',details->>'interest',details->>'source',details->>'tags')), $5)>0)
        AND ($6='' OR details->>'stage'=$6) AND ($7='' OR details->>'priority'=$7)
        AND ($8='' OR (NULLIF(details->>'followUpOn','')<=$8 AND details->>'stage' NOT IN ('won','lost')))
        AND ($9='' OR owner_user_id=$9)

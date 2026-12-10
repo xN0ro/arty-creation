@@ -44,7 +44,6 @@ function mail(pool,connections) {
   async function edit(person,id,input) {
     const draft=content.safeDraft(input), opportunityId=input.opportunityId?f.uuid(input.opportunityId):null, cfg=google.config();
     const contactId=opportunityId?null:f.uuid(input.contactId);
-    if(!opportunityId&&draft.mode!=='new')f.invalid();
     if(!cfg)throw new f.SalesError(503,'Workspace is not configured.', 'Workspace n’est pas configuré.');
     return transaction(pool,async client=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 4422)',[person.id]);
@@ -55,7 +54,7 @@ function mail(pool,connections) {
         existing.contact_id!==context.contact.id||existing.contact_email!==context.email))busy();
       if(!existing&&input.revision!==0)busy();
       if(draft.mode!=='new'){
-        const allowed=await fromMessage(client,current,opportunityId,draft.anchor);
+        const allowed=await fromMessage(client,current,opportunityId||contactId,draft.anchor);
         const h=allowed.headers;
         if(draft.mode==='forward'){
           const quote='<blockquote>'+content.escape(allowed.snippet).replace(/\n/g,'<br>')+'</blockquote>';
@@ -137,7 +136,7 @@ function mail(pool,connections) {
       const d=saved.content;
       if(d.mode!=='forward'||d.to.includes(saved.contact_email))await client.query(`INSERT INTO ${threads} (user_id,provider_id,opportunity_id,subject)
         SELECT user_id,$3,opportunity_id,$4 FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2 AND contact_email=$5 AND active
-        ON CONFLICT(user_id,provider_id) DO NOTHING`,[saved.user_id,saved.opportunity_id,result.threadId,d.subject,saved.contact_email]);
+        ON CONFLICT(user_id,provider_id) DO NOTHING`,[saved.user_id,saved.opportunity_id||saved.contact_id,result.threadId,d.subject,saved.contact_email]);
     });
   }
 

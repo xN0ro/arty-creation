@@ -123,6 +123,7 @@ async function start(config, dataDir) {
     seedWebsite(dataDir,config.password);
   }
   configureReview(dataDir,config);
+  process.env.ARTY_COMMS_MODE='off';
   const server = require('../server');
   try {
     if (!existing) {

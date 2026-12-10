@@ -88,7 +88,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     if (!pool) throw new f.SalesError(503, 'The sales database is not enabled here.', 'La base commerciale n’est pas activée ici.');
     if (!prepared) {
       prepared = pool.query(`SELECT current_database() AS name, EXISTS(
-        SELECT 1 FROM arty_crm.schema_migration WHERE name='009_pipeline_progress.sql'
+        SELECT 1 FROM arty_crm.schema_migration WHERE name='011_workspace_communications.sql'
       ) AS migrated`)
         .then(({ rows: [db] }) => {
           if (db.name !== name || !db.migrated) throw new Error('Sales database setup is incomplete');
@@ -139,6 +139,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     };
   }
   if(pool)require('./crm-workspace-routes').install(app,{pool,readDb,resolveSession,route});
+  if(pool)require('./crm-phone-routes').install(app,{pool,readDb,route,authorize});
   const customer = (method,suffix,action) => app[method]('/api/sales-quote'+suffix,handler(async(req,res)=>{
     const token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')||'')?.[1];
     if (!token) f.missing();

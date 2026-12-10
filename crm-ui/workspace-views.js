@@ -132,57 +132,5 @@
     for(const row of rows)item(area,{title:row.title,subtitle:row.subject},()=>edit(row),'inbox');
   }
 
-  async function inbox(host,key,params) {
-    if(key==='templates')return templates(host);
-    const actions=element('div',host,{class:'workspace-toolbar'});
-    button(actions,T('Compose','Rédiger'),()=>window.ARTYRecord.pickOpportunity('compose'),{class:'button primary',icon:'add'});
-    button(actions,T('Mailbox settings','Paramètres de la boîte'),()=>navigate('workspace',true),{icon:'settings'});
-    const pane=element('div',host,{class:'inbox-shell sheet'});
-    const list=element('section',pane,{class:'inbox-rows','aria-label':T('Messages','Messages')});
-    const preview=element('section',pane,{class:'mail-preview','aria-label':T('Message preview','Aperçu du message')});
-    const conversations=['inbox','unread'].includes(key);
-    let page=Number(params.get('page'))||1,epoch=0,selection=0;
-    async function load() {
-      const request=++epoch;
-      list.replaceChildren();
-      const pending=loading(list);
-      const data=await api(workspacePath+(conversations?'/inbox?'+new URLSearchParams({page,unread:key==='unread'?'1':'0'}):
-        '/outbox?'+new URLSearchParams({page,view:key})));
-      pending.remove();
-      if(request!==epoch||!pane.isConnected)return;
-      const rows=conversations?data.threads:data.messages;
-      if(conversations&&!data.enabled)empty(list,'Connect Google Workspace to view synced conversations.','Connectez Google Workspace pour consulter les conversations synchronisées.');
-      else if(!rows.length)empty(list,'No messages in this view.','Aucun message dans cette vue.');
-      for(const row of rows)item(list,{title:row.subject||row.title||T('No subject','Sans objet'),
-        subtitle:[row.contactName,row.opportunityName].filter(Boolean).join(' · '),badge:row.unread?T('Unread','Non lu'):labels()[row.status]},
-      ()=>void show(row),'inbox');
-      pages(list,page,data.more,value=>{page=value;updateViewParams({page:value===1?'':value});void load();});
-    }
-    async function show(row) {
-      const id=++selection;
-      preview.replaceChildren();
-      element('h2',preview,{text:row.subject||row.title||T('No subject','Sans objet')});
-      element('p',preview,{class:'dim',text:[row.contactName,row.opportunityName].filter(Boolean).join(' · ')});
-      try{
-        const entry=conversations?await api(workspacePath+'/opportunities/'+row.opportunityId+'/threads/'+encodeURIComponent(row.id)):
-          await api(workspacePath+'/drafts/'+row.id);
-        if(selection!==id||!preview.isConnected)return;
-        for(const message of entry.messages||[]){
-          const article=element('article',preview,{class:'message-preview'});
-          element('strong',article,{text:message.direction==='incoming'?row.contactName:T('Sent','Envoyé')});
-          element('p',article,{text:message.snippet||''});
-        }
-        if(!conversations)element('p',preview,{class:'message-preview',text:new DOMParser().parseFromString(entry.content?.html||'','text/html').body.textContent});
-        button(preview,conversations?T('Open conversation','Ouvrir la conversation'):T('Open message','Ouvrir le message'),
-          ()=>openRecordRoute(row.opportunityId?'mail':'contactMail',row.opportunityId||row.contactId,
-            {tab:conversations?'mail':key,thread:row.id}),{icon:'next'});
-      }catch(error){if(selection===id)element('p',preview,{class:'notice',role:'alert',text:error.message});}
-    }
-    const prompt=element('div',preview,{class:'preview-empty'});
-    icon('inbox',prompt);
-    element('p',prompt,{text:T('Select a message to read it here.','Sélectionnez un message pour le lire ici.')});
-    await load();
-  }
-
-  window.ARTYViews={quotes,inbox,quoteData,openQuote};
+  window.ARTYViews={quotes,templates,quoteData,openQuote};
 })();

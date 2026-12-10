@@ -18,7 +18,7 @@
     decisionRole:['Decision-making role','Rôle décisionnel'], method:['Preferred channel','Canal préféré'], consent:['Outreach consent','Consentement à la prospection'],
     consentOn:['Consent date','Date du consentement'], consentSource:['Consent evidence or source','Preuve ou source du consentement'],
     doNotContact:['Do not contact','Ne pas contacter'], priority:['Priority','Priorité'], stage:['Stage','Étape'],
-    qualification:['Qualification','Qualification'], amountCents:['Estimated revenue (CAD)','Revenu estimé (CAD)'],
+    qualification:['Qualification','Qualification'], interest:['Interest or service','Intérêt ou service'], amountCents:['Estimated revenue (CAD)','Revenu estimé (CAD)'],
     closeOn:['Expected close date','Date de clôture prévue'], probability:['Closing probability (%)','Probabilité de clôture (%)'],
     nextAction:['Next action','Prochaine action'], followUpOn:['Follow-up date','Date de suivi'], reason:['Won or lost reason','Motif du gain ou de la perte'],
     fr:['French','Français'], en:['English','Anglais'], hot:['Hot','Chaud'], warm:['Warm','Tiède'], cold:['Cold','Froid'],
@@ -38,13 +38,15 @@
     workspaceMailSent:['Gmail accepted the email','Gmail a accepté le courriel'],workspaceReply:['Gmail reply synced','Réponse Gmail synchronisée'],
     workspaceMeeting:['Calendar activity scheduled','Activité ou rappel planifié'],workspaceRescheduled:['Calendar activity rescheduled','Activité replanifiée'],
     workspaceCancelled:['Calendar activity cancelled','Activité annulée'],
+    phoneSmsSent:['SMS sent','SMS envoyé'],phoneSmsReply:['Customer replied by SMS','Réponse du client par SMS'],
+    phoneCallCompleted:['Call completed','Appel terminé'],
   };
   const options = {
     language:['fr','en'], relationship:['prospect','active','partner','inactive'], potential:['low','medium','high'],
     method:['email','phone','meeting'], consent:['unknown','opted_in','opted_out'],
     priority:['hot','warm','cold'], stage:['new','qualified','negotiation','won','lost'],
   };
-  const saleFields = ['priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'];
+  const saleFields = ['interest','priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'];
   const fields = {
     company:['industry','category','website','address','phone','email','social','language','source','tags','relationship','potential','notes'],
     contact:['firstName','lastName','title','decisionRole','email','phone','method','language','consent','consentOn','consentSource','doNotContact','source','notes'],
@@ -179,21 +181,35 @@
     const form = el('form', parent, { className:'crm-sales-form' });
     const kind = record?.kind || options.kind || state.kind;
     const grid = el('div', form, { className:'crm-sales-fields' });
-    const name = kind === 'contact' ? null : field(grid, 'name', record?.name);
+    const quick=!record&&options.quick;
+    const essential={lead:['email','phone','interest','notes'],contact:['firstName','lastName','email','phone','notes'],
+      company:['industry','email','phone','notes'],opportunity:['interest','notes']}[kind];
+    const name = kind === 'contact' ? null : field(grid, 'name', record?.name||options.defaults?.name);
+    if(quick&&kind==='lead')name.labels[0].firstChild.textContent=T('Customer name','Nom du client');
     if (name) { name.required = true; name.maxLength = 180; }
-    const controls = Object.fromEntries(fields[kind].filter(key=>!record?.pipeline||key!=='stage').map(key => [key, field(grid, key, record?.details[key])]));
+    const advanced=quick?el('div',el('details',form,{className:'quick-advanced'}),{className:'crm-sales-fields'}):grid;
+    if(quick){
+      const disclosure=el('summary',null,{textContent:T('More details','Plus de détails')});
+      advanced.parentElement.prepend(disclosure);
+    }
+    const visibleKeys=quick?[...essential,...fields[kind].filter(key=>!essential.includes(key))]:fields[kind];
+    const controls=Object.fromEntries(visibleKeys.filter(key=>!record?.pipeline||key!=='stage').map(key=>[
+      key,field(quick&&!essential.includes(key)?advanced:grid,key,record?.details[key]??options.defaults?.[key]),
+    ]));
+    if(quick&&controls.notes)controls.notes.labels[0].classList.add('quick-notes');
     const links = record?.parents || [];
-    const company = kind !== 'company' ? picker(grid, 'company',links.find(r => r.id === record?.companyId)||options.company) : null;
-    const contact = ['lead','opportunity'].includes(kind) ? picker(grid, 'contact',links.find(r => r.id === record?.contactId)||options.contact) : null;
-    const website = kind === 'contact' && (currentUser.role === 'admin' || currentUser.permissions?.includes('customers')) ? websitePicker(grid, record?.website) : null;
+    const company = kind !== 'company' ? picker(advanced, 'company',links.find(r => r.id === record?.companyId)||options.company) : null;
+    const contact = ['lead','opportunity'].includes(kind) ? picker(advanced, 'contact',links.find(r => r.id === record?.contactId)||options.contact) : null;
+    const website = kind === 'contact' && (currentUser.role === 'admin' || currentUser.permissions?.includes('customers')) ? websitePicker(advanced, record?.website) : null;
     const team = options.team || state.team;
     const owner = team?.canAssign
-      ? select(labeled(grid, T('Assigned salesperson', 'Responsable commercial')),
+      ? select(labeled(advanced, T('Assigned salesperson', 'Responsable commercial')),
         [...(team.canUnassign ? [['',T('Unassigned','Non assigné')]] : []), ...team.people.map(person => [person.email, person.name])],
         record ? record.owner?.email || '' : currentUser.email) : null;
     const initialOwner = owner?.value;
     const initialWebsite = website?.value;
-    const save = el('button', form, { type:'submit', className:'btn btn-orange btn-sm', textContent:T('Save record', 'Enregistrer') });
+    const save = el('button', form, { type:'submit', className:'btn btn-orange btn-sm', textContent:quick&&kind==='lead'?
+      T('Create lead','Créer le prospect'):T('Save record', 'Enregistrer') });
     const localStatus=options.saved?el('p',form,{className:'notice',role:'alert'}):null;
     form.onsubmit = event => {
       event.preventDefault();
@@ -214,6 +230,7 @@
         }
       },localStatus);
     };
+    if(quick)(name||controls.firstName)?.focus();
   }
 
   function paging(parent, page, more, change) {

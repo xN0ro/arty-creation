@@ -295,6 +295,29 @@ test('explicit provider rejection is retryable and uncertain sends reconcile wit
   assert.equal(sendCount,afterSend);
 });
 
+test('direct contact tracking keeps Gmail replies in the Inbox and archives only the mailbox view',async()=>{
+  const direct=workspace+'/contacts/'+contact.id, thread='/threads/'+approvedThread;
+  await call(direct+'/watch',put({active:true},409));
+  await call(recordPath()+'/watch',put({active:false}));
+  await call(direct+'/watch',put({active:true}));
+  const view=await call(direct+'/mail');
+  assert(view.threads.some(row=>row.id===approvedThread));
+  const details=await call(direct+thread);
+  assert(details.messages.some(item=>item.id===replyId));
+  const directDraft=await call(pathFor(crypto.randomUUID()),put({revision:0,contactId:contact.id,mode:'reply',anchor:replyId,
+    to:[contactEmail],html:'<p>Thanks for your message.</p>'}));
+  assert.equal(directDraft.content.threadId,approvedThread);
+  await call(direct+thread+'/archive',put({archived:true}));
+  assert(!(await call(workspace+'/inbox')).threads.some(row=>row.id===approvedThread));
+  const archived=(await call(workspace+'/inbox?archived=1&q=studio')).threads.find(row=>row.id===approvedThread);
+  assert.equal(archived.contactId,contact.id);
+  assert.equal(archived.opportunityId,null);
+  await call(direct+thread+'/archive',put({archived:false}));
+  await call(direct+'/watch',put({active:false}));
+  await call(recordPath()+'/watch',put({active:true}));
+  assert((await call(recordPath()+'/mail')).threads.some(row=>row.id===approvedThread));
+});
+
 test('individual Calendar events are idempotent, scoped and leave the shared connection intact',async()=>{
   const id=crypto.randomUUID();
   const startsAt=new Date(Date.now()+86400000).toISOString(),endsAt=new Date(Date.now()+88200000).toISOString();

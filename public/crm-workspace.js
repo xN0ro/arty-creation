@@ -38,10 +38,10 @@
     state.notice.textContent=text;
     state.notice.setAttribute('role',error?'alert':'status');
   }
-  async function act(control,work) {
+  async function act(control,work,report=feedback) {
     if(control.disabled)return;
-    control.disabled=true;feedback('');
-    try{await work();}catch(error){feedback(error.message,true);}
+    control.disabled=true;report('');
+    try{await work();}catch(error){report(error.message,true);}
     finally{control.disabled=false;}
   }
   async function api(path,method='GET',body,which=base) {
@@ -56,7 +56,7 @@
   }
   function opportunityPath() { return (state.ref.direct?'/contacts/':'/opportunities/')+state.ref.id; }
   function controls(name,values,parent,choice) {
-    const list=field(parent,name,{},'select');
+    const list=field(parent,name,{'aria-label':name},'select');
     for(const [value,textContent] of values)el('option',list,{value,textContent});
     if(choice)list.value=choice;
     return list;
@@ -212,7 +212,7 @@
     button(head,T('New email','Nouveau courriel'),event=>act(event.currentTarget,()=>composer(editor,data)),true);
     if(data.contact.doNotContact)el('p',host,{role:'status',textContent:T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.')});
     const body=el('div',host,{className:'crm-workspace-columns'});
-    if(!data.direct){
+    if(data.watch){
     const inbox=el('section',body);
     el('h4',inbox,{textContent:T('Tracked conversations','Conversations suivies')});
     el('p',inbox,{textContent:[label(data.watch.state),human(data.watch.lastSyncedAt)].filter(Boolean).join(' · ')});
@@ -263,16 +263,19 @@
   }
 
   async function composer(host,record,existing,reply,options={}) {
+    const context=options.ref||state.ref;
+    const account=options.account||state.account;
+    const report=options.report||feedback;
     const templates=await api('/templates');
     host.replaceChildren();
     const info=existing?.content||{};
     const mode=reply?.mode||info.mode||'new';
     const anchored=reply?.message?.headers;
-    const draftId=existing?.id||crypto.randomUUID(), linkedId=state.ref.id, direct=state.ref.direct;
+    const draftId=existing?.id||crypto.randomUUID(), linkedId=context.id, direct=context.direct;
     let revision=existing?.revision||0;
     el('h4',host,{textContent:mode==='forward'?T('Forward email','Transférer le courriel'):
       mode.startsWith('reply')?T('Reply to conversation','Répondre à la conversation'):T('Email composer','Rédiger un courriel')});
-    el('p',host,{textContent:T('From ','Expéditeur ')+(state.account.email||T('Connect your Google account','Connectez votre compte Google'))});
+    el('p',host,{textContent:T('From ','Expéditeur ')+(account.email||T('Connect your Google account','Connectez votre compte Google'))});
     const form=el('form',host,{className:'crm-workspace-form'});
     const grid=el('div',form,{className:'crm-workspace-formgrid'});
     const to=field(grid,T('To','À'),{value:(info.to||(mode==='forward'?[]:[record.contact.email])).join(', '),readOnly:mode.startsWith('reply')});
@@ -327,17 +330,18 @@
           editor.replaceChildren();
           el('p',editor,{textContent:T('Hello ','Bonjour ')+record.contact.name+','});
           for(const line of suggestion.body.split(/\n+/).filter(Boolean))el('p',editor,{textContent:line});
-        }));
+        },report));
       }).catch(()=>{});
     }
     const templateName=field(templateArea,T('Template name','Nom du modèle'),{maxLength:120});
     button(templateArea,T('Save as template','Enregistrer comme modèle'),event=>act(event.currentTarget,async()=>{
       const item=await api('/templates/'+crypto.randomUUID(),'PUT',{title:templateName.value,subject:subject.value,html:editor.innerHTML});
       templates.push(item);el('option',template,{value:item.id,textContent:item.title});templateName.value='';
-      feedback(T('Template saved.','Modèle enregistré.'));
-    }));
+      report(T('Template saved.','Modèle enregistré.'));
+    },report));
     const files=el('fieldset',form);
-    el('legend',files,{textContent:T('Opportunity attachments','Pièces jointes de l’opportunité')});
+    el('legend',files,{textContent:direct?T('Contact attachments','Pièces jointes du contact'):
+      T('Opportunity attachments','Pièces jointes de l’opportunité')});
     const selected=new Map();
     function draw(list,checked=[]) {
       files.querySelectorAll('label').forEach(label=>label.remove());
@@ -354,7 +358,7 @@
       const latest=await api((direct?'/contacts/':'/opportunities/')+linkedId+'/mail');
       const added=latest.attachments.filter(item=>!selected.has(item.id)).map(item=>item.id);
       draw(latest.attachments,[...before,...added]);pick.value='';
-    }));
+    },report));
     async function save() {
       const next=await api('/drafts/'+draftId,'PUT',{revision,...(direct?{contactId:linkedId}:{opportunityId:linkedId}),mode,anchor:reply?.message?.id||info.anchor,
         to:split(to.value),cc:split(cc.value),bcc:split(bcc.value),subject:subject.value,html:editor.innerHTML,
@@ -364,18 +368,34 @@
     }
     const actions=el('div',form,{className:'crm-workspace-actions'});
     const saveButton=el('button',actions,{type:'submit',className:'btn btn-ghost btn-sm',textContent:T('Save draft','Enregistrer le brouillon')});
-    form.onsubmit=event=>{event.preventDefault();act(saveButton,async()=>{await save();feedback(T('Draft saved.','Brouillon enregistré.'));});};
+    form.onsubmit=event=>{event.preventDefault();act(saveButton,async()=>{await save();report(T('Draft saved.','Brouillon enregistré.'));},report);};
     const schedule=field(actions,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
-    const sendable=state.account.status==='connected'&&state.account.sendEnabled&&state.account.features.includes('send')&&!record.contact.doNotContact;
+    const sendable=account.status==='connected'&&account.sendEnabled&&account.features.includes('send')&&!record.contact.doNotContact;
     for(const [later,title] of [[false,T('Send now','Envoyer maintenant')],[true,T('Schedule send','Planifier l’envoi')]]){
       button(actions,title,event=>act(event.currentTarget,async()=>{
         if(later&&!schedule.value)throw new Error(T('Choose a date and time.','Choisissez une date et une heure.'));
         if(!confirm(later?T('Schedule this email?','Planifier ce courriel?'):T('Send this email from your connected account?','Envoyer ce courriel depuis votre compte connecté?')))return;
         await save();
         await api('/drafts/'+draftId+'/send','POST',{revision,...(later?{sendAt:new Date(schedule.value).toISOString()}:{})});
-        await refreshRecord();
-      }),!later).disabled=!sendable;
+        if(options.onSent)await options.onSent();
+        else await refreshRecord();
+      },report),!later).disabled=!sendable;
     }
+  }
+
+  async function composeInline(host,options){
+    const ref={id:options.id,direct:options.direct};
+    const path=(ref.direct?'/contacts/':'/opportunities/')+ref.id+'/mail';
+    const [account,record,existing]=await Promise.all([api('/status'),api(path),options.draftId?api('/drafts/'+options.draftId):null]);
+    if(!host.isConnected)return;
+    const content=el('div',host,{className:'crm-workspace crm-sales inline-composer'});
+    const status=el('p',host,{className:'crm-sales-notice',role:'status'});
+    const report=(text,error=false)=>{
+      status.textContent=text;
+      status.setAttribute('role',error?'alert':'status');
+    };
+    const reply=options.message?{mode:'reply',message:options.message}:null;
+    await composer(content,record,existing,reply,{ref,account,report,onSent:options.onSent});
   }
 
   function calendarPanel(host,items) {
@@ -468,7 +488,7 @@
       status().then(refreshRecord).catch(error=>feedback(error.message,true));
     }
   });
-  window.ARTYWorkspace={ mount,open:async (id,options={})=>{
+  window.ARTYWorkspace={ mount,composeInline,open:async (id,options={})=>{
     if(window.ARTYCRM.record)return window.ARTYCRM.record('mail',id,{tab:options.compose?'compose':options.schedule?'schedule':options.tab,thread:options.threadId});
     await window.ARTYCRM.section('workspace');
     state.tab=options.tab||'mail';

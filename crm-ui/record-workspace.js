@@ -64,7 +64,7 @@
     const status=problem(body);
     api(salesPath+'/team').then(team=>{
       if(!body.isConnected)return;
-      window.ARTYSales.edit(body,null,{kind,team,company:defaults.company,contact:defaults.contact,saved:async saved=>{
+      window.ARTYSales.edit(body,null,{kind,team,quick:true,defaults,company:defaults.company,contact:defaults.contact,saved:async saved=>{
         let stageError;
         if(kind==='opportunity'&&defaults.pipeline){
           try{
@@ -77,6 +77,7 @@
           }catch(error){stageError=error;}
         }
         dialog.close();
+        if(typeof defaults.onSaved==='function')return defaults.onSaved(saved);
         if(defaults.after)await useOpportunity(saved.id,defaults.after,defaults.day);
         else await openRecordRoute(defaults.pipeline?'pipeline':kind,saved.id);
         await refreshWorkspace();
@@ -163,6 +164,10 @@
     }
     button(actions,T('Send email','Envoyer un courriel'),()=>record.kind==='contact'?
       openRecordRoute('contactMail',record.id,{tab:'compose',replace:true}):act('compose'),{icon:'inbox',class:'button primary'});
+    if((['contact','lead'].includes(record.kind)&&record.details.phone)||(record.kind==='opportunity'&&record.contactId)){
+      for(const [mode,caption] of [['sms',T('Text','Texter')],['call',T('Call','Appeler')]])button(actions,caption,
+        ()=>window.ARTYPhone.open(record,mode).catch(error=>text(problem(host),error.message)),{icon:mode==='call'?'phone':'sms'});
+    }
     button(actions,T('Log call','Consigner un appel'),()=>log(record,'call',context),{icon:'contact'});
     button(actions,T('Add task','Ajouter une tâche'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
     button(actions,T('Schedule meeting','Planifier une rencontre'),()=>act('schedule'),{icon:'calendar'});
@@ -206,6 +211,9 @@
         if(next.recordKind==='opportunity'&&record.contactId)return useOpportunity(next.recordId,'compose');
         return log({...record,id:next.recordId,kind:next.recordKind},'call',{});
       }
+      if(target.kind==='phone')return navigate('sms',true,null,{params:{conversation:target.id,medium:'phone'}});
+      if(target.thread)return navigate('inbox',true,null,{params:{conversation:target.thread,medium:'mail',emailRecord:target.id,
+        contactOnly:target.kind==='contactMail'?'1':''}});
       return openRecordRoute(target.kind,target.id,{replace:true,tab:target.action==='calendar'?'calendar':target.thread?'mail':undefined,thread:target.thread});
     },{class:'button'});
   }
@@ -459,6 +467,7 @@
       [T('Status','Statut'),record.archived?T('Archived','Archivé'):record.stageLabel?T(record.stageLabel.en,record.stageLabel.fr):
         window.ARTYSales.word(record.pipelineStage||record.details.stage||record.details.status||'')],
       [T('Email','Courriel'),record.details.email],[T('Phone','Téléphone'),record.details.phone],
+      [T('Interest or service','Intérêt ou service'),record.details.interest],
       [T('Company','Entreprise'),record.parents.find(row=>row.kind==='company')?.name],
       [T('Role','Poste'),record.details.title],[T('Website','Site Web'),record.details.website],
       [T('Sales value','Valeur des ventes'),record.details.amountCents!=null?money(record.details.amountCents/100):

@@ -27,7 +27,7 @@ async function applyProgress(client, ctx, rows, db) {
   const [stages, outreach, quotes, agreements, replies, meetings] = await Promise.all([
     client.query('SELECT * FROM arty_crm.sales_stage'),
     client.query(`SELECT record_id AS id,max(happened_at) AS at FROM arty_crm.sales_history
-      WHERE record_id=ANY($1::uuid[]) AND action IN ('call','email','meeting') GROUP BY record_id
+      WHERE record_id=ANY($1::uuid[]) AND action IN ('call','email','meeting','phoneSmsSent','phoneCallCompleted','phoneSmsReply') GROUP BY record_id
       UNION ALL SELECT d.opportunity_id,max(d.updated_at) FROM arty_crm.workspace_draft d
       JOIN arty_crm.sales_record r ON r.id=d.opportunity_id AND r.contact_id=d.contact_id
       WHERE d.opportunity_id=ANY($1::uuid[]) AND d.status='sent' AND (d.content->'to') ? d.contact_email

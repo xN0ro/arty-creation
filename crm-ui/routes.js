@@ -23,10 +23,14 @@ const workspaces = {
   ]],
   inbox: ['inbox','Inbox','Boîte de réception',[
     ['conversations','inbox','Conversations','Conversations','leads'],
+    ['email','inboxEmail','Email','Courriel','leads'],
+    ['sms','sms','SMS','SMS','leads'],
+    ['calls','calls','Calls','Appels','leads'],
     ['unread','unread','Unread','Non lus','leads'],
     ['drafts','drafts','Drafts','Brouillons','leads'],
     ['sent','sent','Sent','Envoyés','leads'],
     ['scheduled','scheduled','Scheduled','Planifiés','leads'],
+    ['archived','inboxArchived','Archived','Archivées','leads'],
     ['templates','templates','Templates','Modèles','leads'],
   ]],
   calendar: ['calendar','Calendar','Calendrier',[
@@ -47,6 +51,7 @@ const workspaces = {
     ['preferences','settings','Preferences','Préférences'],
     ['team','team','Team & access','Équipe et accès','owner'],
     ['google','workspace','Google Workspace','Google Workspace','leads'],
+    ['integrations','integrations','Integrations','Intégrations','leads'],
     ['automation','automation','Automation','Automatisation','leads'],
     ['templates','settingsTemplates','Email templates','Modèles de courriel','leads'],
     ['pipelines','pipelineSettings','Pipelines','Filières','owner'],

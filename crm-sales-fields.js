@@ -15,8 +15,8 @@ const choices = {
 const fields = {
   company: ['industry','category','website','address','phone','email','social','language','source','tags','relationship','potential','notes'],
   contact: ['firstName','lastName','title','decisionRole','email','phone','method','language','consent','consentOn','consentSource','doNotContact','source','notes'],
-  lead: ['email','phone','priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'],
-  opportunity: ['priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'],
+  lead: ['email','phone','interest','priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'],
+  opportunity: ['interest','priority','stage','qualification','amountCents','closeOn','probability','nextAction','followUpOn','source','reason','notes','tags'],
 };
 
 class SalesError extends Error {
