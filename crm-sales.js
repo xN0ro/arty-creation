@@ -162,6 +162,7 @@ function createService(pool, authorize, readDb) {
     ensureScope(latest, authorize(actor));
     return {
       ...present(display, latest),
+      sourceLeadId:row.converted_from_id||'',
       stageLabel:stage?.rows[0]||null,
       companyId: parents.find(link => link.id === row.company_id)?.id || '',
       contactId: parents.find(link => link.id === row.contact_id)?.id || '',
@@ -261,15 +262,39 @@ function createService(pool, authorize, readDb) {
       const { rows: [existing] } = await client.query(`SELECT * FROM ${records} WHERE converted_from_id=$1`, [id]);
       if (existing) {
         if (!allowed(ctx, existing)) f.missing();
+        if(input.prepareLead===true){
+          activeRecord(existing);
+          let contactId=existing.contact_id,pipeline=existing.pipeline_id,stage=existing.stage_id;
+          if(input.attachContact===true)contactId=await requestContact(client,ctx,{name:source.name,email:source.details.email,phone:source.details.phone},existing.owner_user_id||ctx.actorId,contactId);
+          if(!pipeline){
+            const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id='product' AND outcome='open' ORDER BY position LIMIT 1");
+            if(initial){pipeline='product';stage=initial.id;}
+          }
+          if(contactId!==existing.contact_id||pipeline!==existing.pipeline_id){
+            const {rows:[updated]}=await client.query("UPDATE "+records+" SET contact_id=$2,pipeline_id=$3,stage_id=$4,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",[existing.id,contactId||null,pipeline||null,stage||null]);
+            await writeHistory(client,ctx,existing.id,'requestPrepared');
+            return present(updated,ctx);
+          }
+        }
         return present(existing, ctx);
       }
       activeRecord(source);
       f.revision(input, source);
-      if (source.details.stage !== 'qualified') f.conflict('Qualify the lead before converting it.', 'Qualifiez le prospect avant de le convertir.');
+      if(input.prepareLead===true&&['won','lost'].includes(source.details.stage))f.conflict('Reopen this lead before preparing a quote.','Rouvrez ce prospect avant de préparer un devis.');
+      if (input.prepareLead!==true&&source.details.stage !== 'qualified') f.conflict('Qualify the lead before converting it.', 'Qualifiez le prospect avant de le convertir.');
+      let contactId=source.contact_id;
+      if(input.prepareLead===true&&input.attachContact===true)
+        contactId=await requestContact(client,ctx,{name:source.name,email:source.details.email,phone:source.details.phone},source.owner_user_id||ctx.actorId,contactId);
       const converted = await normalized(client, ctx, 'opportunity', {
-        name: source.name, details: source.details, companyId: source.company_id, contactId: source.contact_id,
+        name: source.name, details: source.details, companyId: source.company_id, contactId,
       }, { owner_user_id: source.owner_user_id });
-      const saved = await insert(client, ctx, { ...converted, converted_from_id: id }, 'convertedFromLead');
+      let saved = await insert(client, ctx, { ...converted, converted_from_id: id }, 'convertedFromLead');
+      if(input.prepareLead===true){
+        const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id='product' AND outcome='open' ORDER BY position LIMIT 1");
+        if(!initial)f.conflict('The product quote pipeline is unavailable.','La filière de devis produits est indisponible.');
+        const {rows:[updated]}=await client.query("UPDATE "+records+" SET pipeline_id='product',stage_id=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",[saved.id,initial.id]);
+        saved=updated;
+      }
       await client.query(`UPDATE ${records} SET archived_at=now(),revision=revision+1,updated_at=now() WHERE id=$1`, [id]);
       await writeHistory(client, ctx, id, 'convertedToOpportunity');
       return present(saved, ctx);
@@ -316,7 +341,7 @@ function createService(pool, authorize, readDb) {
       if (!source) f.missing();
       let { rows: [existing] } = await client.query(`SELECT * FROM ${records} WHERE legacy_kind=$1 AND legacy_id=$2`, [source.kind, source.id]);
       if(existing&&!allowed(ctx,existing))f.missing();
-      const prepare=input.prepareRequest===true&&source.display.kind==='event';
+      const prepare=input.prepareRequest===true&&['event','manual'].includes(source.display.kind);
       if(prepare&&(source.display.archived||existing?.archived_at))f.missing();
       if(!existing){
         const row=await normalized(client,ctx,'opportunity',{
@@ -329,8 +354,9 @@ function createService(pool, authorize, readDb) {
       if(input.attachContact===true)contactId=await requestContact(client,ctx,source.customer,existing.owner_user_id||ctx.actorId,contactId);
       let pipeline=existing.pipeline_id,stage=existing.stage_id;
       if(!pipeline){
-        const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id='event' AND outcome='open' ORDER BY position LIMIT 1");
-        if(initial){pipeline='event';stage=initial.id;}
+        const type=source.display.kind==='event'?'event':'product';
+        const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id=$1 AND outcome='open' ORDER BY position LIMIT 1",[type]);
+        if(initial){pipeline=type;stage=initial.id;}
       }
       if(contactId!==existing.contact_id||pipeline!==existing.pipeline_id){
         const {rows:[updated]}=await client.query("UPDATE "+records+" SET contact_id=$2,pipeline_id=$3,stage_id=$4,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",

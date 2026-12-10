@@ -78,7 +78,7 @@ function overview(db, actor, scope) {
   const leads = access.has(actor, 'leads') ? crm.buildLeads(db).filter(row => scope.owns(row)) : [];
   const tasks = leads.flatMap(row => (row.tasks || []).filter(task => task.status === 'open' && task.dueAt)
     .map(task => ({ id: row.id, kind: row.kind, name: row.name || row.title, date: task.dueAt, title: task.note || task.type })));
-  const events = (db.eventRequests || []).filter(row => eventAccess(db, actor, row)).map(row => ({
+  const events = (db.eventRequests || []).filter(row => !row.crmProspectOnly && eventAccess(db, actor, row)).map(row => ({
     id: row.id, kind: 'event', name: row.name, title: row.eventType, date: row.preferredDate,
     status: row.status, quoteStatus: row.quoteStage || '', reference: row.reference,
   }));
@@ -280,7 +280,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       }
       const start = String(req.query.start||'');
       const end = String(req.query.end||'');
-      rows = (db.eventRequests || []).filter(row => eventAccess(db, actor, row) &&
+      rows = (db.eventRequests || []).filter(row => !row.crmProspectOnly && eventAccess(db, actor, row) &&
         (!start || String(row.preferredDate||'')>=start) && (!end || String(row.preferredDate||'')<=end) &&
         (!quotes || row.quoteRevision || row.quoteAmount || row.quoteSubtotal || row.quoteDescription)).map(row => ({
         id: row.id, name: row.name, title: row.eventType, date: row.preferredDate, status: row.status,eventTime:row.eventTime,
@@ -357,6 +357,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       if(changed.length){
         if(!row.crmOriginalRequestDetails)row.crmOriginalRequestDetails=Object.fromEntries(Object.keys(details).map(k=>[k,row[k]??'']));
         Object.assign(row,details,{updatedAt:new Date().toISOString()});
+        if(row.crmProspectOnly&&details.eventType)row.crmProspectOnly=false;
         audit.record(db,actor,'event.details.updated','event:'+row.id,{fields:changed});
         writeDb(db);
       }
@@ -391,7 +392,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt, crmCompletedAt } = row;
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
-        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),
+        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),prospectOnly:Boolean(row.crmProspectOnly),
         relatedRequests:(db.eventRequests||[]).filter(other=>String(other.id)!==String(row.id)&&row.email&&access.emailKey(other.email)===access.emailKey(row.email)&&eventAccess(db,actor,other)&&!crm.hiddenCrmLeadKeys(db).has('event:'+other.id))
           .sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,20).map(other=>({id:String(other.id),title:other.eventType||other.reference,reference:other.reference,status:requests.stage(other),date:other.createdAt||other.preferredDate})),
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
@@ -432,7 +433,8 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     }
     if (kind === 'leads' && access.has(actor, 'leads')) {
       const row = crm.buildLeads(db).find(item => item.key === id && scope.owns(item));
-      if (row) return res.json({ id: row.id, kind: row.kind, name: row.name, title: row.title, status: row.status, tasks: row.tasks, activities: row.activities });
+      if (row&&!crm.hiddenCrmLeadKeys(db).has(row.key)) return res.json({ id: row.id, kind: row.kind, name: row.name, title: row.title, status: row.status,
+        email:row.email,phone:row.phone,message:row.message,owner:row.owner,createdAt:row.createdAt,preferredDate:row.preferredDate,tasks:row.tasks,activities:row.activities });
     }
     return res.sendStatus(404);
   });

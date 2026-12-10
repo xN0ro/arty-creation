@@ -98,12 +98,12 @@ function createPipelines(pool, authorize, change, readDb) {
       LEFT JOIN LATERAL (SELECT q.id,q.status,v.snapshot->>'expiresOn' AS expires_on FROM arty_crm.sales_quote q
         JOIN arty_crm.sales_quote_version v ON v.quote_id=q.id AND v.revision=q.revision WHERE q.opportunity_id=r.id
         ORDER BY q.created_at DESC,q.id LIMIT 1) q ON true
-      WHERE r.pipeline_id=$1 AND r.archived_at IS NULL AND ($2 OR r.owner_user_id=ANY($3::text[]))
+      WHERE (r.pipeline_id=$1 OR ($8::boolean AND r.kind IN ('lead','opportunity'))) AND r.archived_at IS NULL AND ($2 OR r.owner_user_id=ANY($3::text[]))
         AND ($4='' OR strpos(lower(concat_ws(' ',r.name,r.details->>'nameKey')),$4)>0)
         AND (NOT $5 OR (a.status='signed' AND a.renew_on <= $6::date+30))
         AND ($7='' OR r.owner_user_id=$7)
       ORDER BY ${sorts[sort]},r.id LIMIT 2001`,
-    [id,ctx.scope.all,ctx.ids,mainRequests?'':term,query.renewals==='1',today,mainRequests?'':ownerId]);
+    [id,ctx.scope.all,ctx.ids,mainRequests?'':term,query.renewals==='1',today,mainRequests?'':ownerId,mainRequests]);
     if(result.rows.length>2000)throw new f.SalesError(422,'Narrow the board by searching or choosing an owner.','Filtrez le tableau par nom ou par responsable.');
     const db=readDb();
     const display=await applyProgress(pool,ctx,result.rows,db);
@@ -120,17 +120,17 @@ function createPipelines(pool, authorize, change, readDb) {
       const source=row.legacy_id&&ctx.legacy(row.legacy_kind,row.legacy_id);
       const event=source?.display.kind==='event'&&eventById.get(String(source.display.id));
       const order=orderByQuote.get(row.quote_id);
-      return { ...present(row,ctx),...(mainRequests&&{eventId:event?String(event.id):'',ownerId:row.owner_user_id||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
+      if(mainRequests&&row.legacy_id&&!source)return null;
+      return { ...present(row,ctx),...(mainRequests&&{eventId:event?String(event.id):'',manualId:source?.display.kind==='manual'?String(source.display.id):'',sourceLeadId:row.converted_from_id||'',ownerId:row.owner_user_id||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
         quoteStatus:event?.quoteStage||(row.quote_status==='issued'&&row.expires_on<today?'expired':row.quote_status)||'',
         paymentStatus:event?.quotePaymentStatus||order?.paymentStatus||'' };
-    });
+    }).filter(Boolean);
     if(mainRequests){
-      const {rows:[configuration]}=await settings(pool,'event');
       if(authorize(req).accessKey!==ctx.accessKey)f.missing();
-      const merged=requestBoard.combine(db,output,configuration.stages,{term,ownerId,sort,
+      const merged=requestBoard.unified(db,output,{term,ownerId,sort,
         canRead:event=>ctx.scope.owns(event.crm||{}),
         ownerOf:meta=>ctx.people.get(String(meta.ownerUserId||''))||[...ctx.people.values()].find(p=>p.email===meta.owner)||null});
-      return {records:merged.records.slice(size*(page-1),size*page),stageTotals:merged.stageTotals,more:merged.records.length>size*page,today};
+      return {records:merged.records.slice(size*(page-1),size*page),stageTotals:merged.stageTotals,stages:merged.stages,more:merged.records.length>size*page,today};
     }
     return {records:output,stageTotals:totals,more:display.length>size*page,today};
   }

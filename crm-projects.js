@@ -93,6 +93,7 @@ function lineName(x,lang){
 }
 function quoteInput(row,input){
   const p=row.crmProjectDraft;
+  if(row.crmProspectOnly)f.conflict('Add the requested product or service title before issuing a quote.','Ajoutez le titre du produit ou du service demandé avant d’émettre un devis.');
   if(locked(row)||!p||input.projectVersion!==p.version||p.baseUpdatedAt!==(row.updatedAt||'')||input.expectedUpdatedAt!==(row.updatedAt||''))
     f.conflict('Project locked or changed. Save a new draft and preview it.','Projet verrouillé ou modifié. Enregistrez un nouveau brouillon et vérifiez le devis.');
   if(!p.lines.length||p.lines.some(x=>x.unitCents==null))throw new f.SalesError(400,'Add items and confirm every price.','Ajoutez des articles et confirmez tous les prix.');

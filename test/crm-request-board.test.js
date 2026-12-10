@@ -40,3 +40,25 @@ test('single advanced event board combines website and linked records without du
  assert.equal(result.stageTotals.quoted.count,1);
  assert.equal(p.combine(db,[],config,{canRead:()=>true,term:'jules'}).records.length,1);
 });
+
+test('manual prospect can be created without a request and retain the canonical ID',()=>{
+ const actor={userId:4,email:'rep@example.test'};
+ const lead=p.create({}, {name:'Future customer',email:'future@example.test',title:'',prospect:true},actor,'en',()=>new Date(1000));
+ assert.equal(lead.crmProspectOnly,true);
+ assert.equal(lead.eventType,'');
+ assert.equal(p.leadStage({},lead),'prospect');
+ const request={...lead,eventType:'Painting kits',crmProspectOnly:false};
+ assert.equal(request.id,lead.id);assert.equal(p.leadStage({},request),'new');
+});
+test('unified pipeline includes old leads, website requests and opportunities without duplicate cards',()=>{
+ const db={eventRequests:[{id:1,name:'Website',eventType:'Workshop'},{id:2,name:'Linked',eventType:'Kits',quoteRevision:1,quoteStage:'sent'},{id:3,name:'Future',crmProspectOnly:true},{id:4,name:'Restricted'}],
+ crmLeads:[{id:'manual',name:'Old lead',title:'Old lead'},{id:'converted',convertedEventRequestId:1}]};
+ const records=[{id:'lead',kind:'lead',name:'Cold lead',details:{}},{id:'opportunity',kind:'opportunity',pipeline:'product',pipelineStage:'payment',name:'Wholesale',details:{}},{id:'linked',eventId:'2',kind:'opportunity',details:{}}];
+ const result=p.unified(db,records,{canRead:row=>row.id!==4});
+ assert.equal(result.records.length,6);
+ assert.equal(result.stageTotals.prospect.count,3);
+ assert.equal(result.stageTotals.quoted.count,1);
+ assert.equal(result.stageTotals.payment.count,1);
+ assert.equal(result.records.filter(row=>row.eventId==='2').length,1);
+ assert.equal(p.unified(db,records,{canRead:()=>true,term:'linked'}).records.length,1);
+});

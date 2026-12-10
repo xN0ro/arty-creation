@@ -34,7 +34,8 @@ function board(db,canRead,query={},ownerName=()=> ''){
 function create(db,input,actor,locale,clock=()=>new Date()){
   f.object(input);
   const name=f.text(input.name,140),email=f.text(input.email,240).toLowerCase(),title=f.text(input.title,180);
-  if(!name||!title||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))f.invalid();
+  const prospect=input.prospect===true&&!title;
+  if(!name||(!title&&!prospect)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))f.invalid();
   const phone=f.text(input.phone||'',80),company=f.text(input.company||'',180),message=f.text(input.message||'',3000);
   const preferredDate=f.date(input.preferredDate||''),guests=f.number(input.guests??1,1000);
   if(!guests)f.invalid();
@@ -43,10 +44,10 @@ function create(db,input,actor,locale,clock=()=>new Date()){
   const now=clock(),at=now.toISOString();
   let id=now.getTime();while((db.eventRequests||[]).some(row=>String(row.id)===String(id)))id++;
   const row={id,reference:'EVT-'+id.toString(36).toUpperCase(),userId:null,locale:locale==='fr'?'fr':'en',name,email,phone,eventType:title,
-    preferredDate,eventTime:'',guests,address,location:[address.line1,address.city,address.province,address.postal].filter(Boolean).join(', '),
+    preferredDate:prospect?'':preferredDate,eventTime:'',guests,address,location:[address.line1,address.city,address.province,address.postal].filter(Boolean).join(', '),
     servicePath:'expert',inventoryItems:[],customKit:null,expertBrief:message,message,contactPreference:'email',status:'nouvelle',
     adminNote:'',quoteAmount:0,quoteDescription:'',quotePaymentStatus:'not_created',quoteDetails:{company},createdAt:at,updatedAt:at,
-    crmManualRequest:true,source:'manual',crm:{status:'new',owner:actor.email,ownerUserId:String(actor.userId),createdBy:actor.email,updatedBy:actor.email,updatedAt:at,
+    crmManualRequest:true,crmProspectOnly:prospect,source:'manual',crm:{status:'new',owner:actor.email,ownerUserId:String(actor.userId),createdBy:actor.email,updatedBy:actor.email,updatedAt:at,
       statusHistory:[{status:'new',at,by:actor.email}],tasks:[],activities:[]}};
   return row;
 }
@@ -106,4 +107,84 @@ function combine(db,records,configured,options={}){
   for(const row of output){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
   return {records:output,stageTotals};
 }
-module.exports={stage,board,create,stages,eventStage,combine};
+// Unified UI stages; underlying financial records and pipeline contracts stay intact.
+const leadStages=[
+ {id:'prospect',en:'New lead',fr:'Nouveau prospect',outcome:'open'},
+ {id:'new',en:'Request received',fr:'Demande reçue',outcome:'open'},
+ {id:'discussion',en:'In discussion',fr:'En discussion',outcome:'open'},
+ {id:'quoted',en:'Quote sent',fr:'Devis envoyé',outcome:'open'},
+ {id:'payment',en:'Awaiting payment',fr:'En attente de paiement',outcome:'open'},
+ {id:'won',en:'Confirmed / won',fr:'Confirmé / gagné',outcome:'won'},
+ {id:'lost',en:'Closed / lost',fr:'Fermé / perdu',outcome:'lost'},
+];
+function leadStage(row,event){
+ const details=row?.details||{},real=row?.actualPipelineStage||row?.pipelineStage||'';
+ const payment=row?.paymentStatus||'',quote=row?.quoteStatus||'';
+ if(event){
+   const actual=stage(event);
+   if(actual==='closed')return 'lost';
+   if(actual==='paid')return 'won';
+   if(actual==='payment')return 'payment';
+   if(actual==='quote')return 'quoted';
+   if(details.stage==='lost'||real==='lost')return 'lost';
+   if(event.crmProspectOnly)return 'prospect';
+   if(['contacted','qualified','negotiation','interested','meeting'].includes(real)||actual==='working')return 'discussion';
+   return 'new';
+ }
+ if(payment==='refunded'||real==='lost'||details.stage==='lost'||details.stage==='refunded')return 'lost';
+ if(payment==='paid'||['won','booked','signed'].includes(real)||details.stage==='won')return 'won';
+ if(payment==='pending'||payment==='processing'||quote==='accepted'||real==='payment'||real==='confirmed')return 'payment';
+ if(['issued','sent','viewed','modification_requested'].includes(quote)||['quoted','proposed'].includes(real))return 'quoted';
+ if(['contacted','qualified','negotiation','interested','meeting'].includes(real)||['contacted','qualified','negotiation'].includes(details.stage))return 'discussion';
+ if(row?.kind==='lead'||(row?.sourceLeadId&&!details.interest&&!quote&&(!real||real==='new'))||(row?.manualId&&!details.interest&&!quote&&(!real||real==='new')))return details.interest?'new':'prospect';
+ return details.interest||row?.kind==='opportunity'?'new':'prospect';
+}
+function unified(db,records,options={}){
+ const {canRead=()=>false,ownerOf=()=>null,term='',ownerId='',sort='recent'}=options;
+ const hidden=crm.hiddenCrmLeadKeys(db),linked=new Map(),manuals=new Map(),rows=[];
+ const matches=(...values)=>!term||values.some(v=>String(v||'').toLowerCase().includes(term));
+ const ownerMatches=id=>!ownerId||String(id||'')===ownerId;
+ function add(row,event){
+   if(!matches(row.name,row.customerName,row.reference,row.details?.email,row.details?.phone,row.details?.interest)||!ownerMatches(row.ownerId))return;
+   rows.push({...row,actualPipelineStage:row.pipelineStage||'',pipelineStage:leadStage(row,event)});
+ }
+ for(const row of records){
+   if(row.eventId){linked.set(String(row.eventId),row);continue;}
+   if(row.manualId){manuals.set(String(row.manualId),row);continue;}
+   add(row);
+ }
+ for(const event of db.eventRequests||[]){
+   if(!canRead(event)||hidden.has('event:'+event.id))continue;
+   const record=linked.get(String(event.id)),owner=ownerOf(event.crm||{});
+   if(!matches(event.name,event.email,event.reference,event.eventType,record?.name))continue;
+   const amount=event.quoteRevision||event.quoteAmount?Math.round(Number(event.quoteAmount||0)*100):record?.details?.amountCents;
+   add({...record,id:record?.id||String(event.id),kind:'opportunity',pipeline:record?.pipeline||'event',requestOnly:!record,eventId:String(event.id),
+     name:event.eventType||event.name||event.reference,customerName:event.name||'',reference:event.reference||'',prospectOnly:Boolean(event.crmProspectOnly),
+     owner:record?.owner||(owner?{name:owner.name,email:owner.email}:null),ownerId:record?.ownerId||owner?.id,
+     details:{...(record?.details||{}),email:event.email||'',phone:event.phone||'',amountCents:amount??null},
+     quoteStatus:event.quoteStage||record?.quoteStatus||'',paymentStatus:event.quotePaymentStatus||record?.paymentStatus||'',
+     updatedAt:event.updatedAt||record?.updatedAt||event.createdAt||'',createdAt:event.createdAt||record?.createdAt||''},event);
+ }
+ for(const manual of db.crmLeads||[]){
+   if(manual.convertedEventRequestId||!canRead(manual)||hidden.has('manual:'+manual.id))continue;
+   const record=manuals.get(String(manual.id)),owner=ownerOf(manual.crm||{});
+   const status=manual.crm?.status||'new';
+   const legacyStage={contacted:'contacted',qualified:'qualified',quote_sent:'quoted',follow_up:'quoted',won:'won',lost:'lost',refunded:'lost'}[status]||'';
+   add({...record,id:record?.id||String(manual.id),kind:record?'opportunity':'lead',manualId:String(manual.id),requestOnly:!record,
+     name:manual.title||manual.name,customerName:manual.name||'',reference:manual.reference||'',
+     owner:record?.owner||(owner?{name:owner.name,email:owner.email}:null),ownerId:record?.ownerId||owner?.id,
+     pipelineStage:record?.pipelineStage||legacyStage,details:{...(record?.details||{}),email:manual.email,phone:manual.phone,interest:manual.eventType||record?.details?.interest,stage:status,amountCents:record?.details?.amountCents??null},
+     createdAt:manual.createdAt,updatedAt:record?.updatedAt||manual.updatedAt||manual.createdAt});
+ }
+ const value=row=>Number(row.details?.amountCents||0);
+ rows.sort((a,b)=>{
+   if(sort==='value')return value(b)-value(a)||String(a.id).localeCompare(String(b.id));
+   if(sort==='name')return String(a.name).localeCompare(String(b.name))||String(a.id).localeCompare(String(b.id));
+   if(sort==='action')return String(a.details?.followUpOn||'9999').localeCompare(String(b.details?.followUpOn||'9999'))||String(a.id).localeCompare(String(b.id));
+   return String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.id).localeCompare(String(b.id));
+ });
+ const stageTotals={};
+ for(const row of rows){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
+ return {records:rows,stageTotals,stages:leadStages};
+}
+module.exports={stage,board,create,stages,eventStage,combine,leadStage,unified,leadStages};
