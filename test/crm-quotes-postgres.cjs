@@ -202,6 +202,29 @@ test('quote updates preserve revisions and protect customer terms and PDFs',asyn
   await request(api+'/decision',{token:expiredToken,...post({name:'Sample customer',decision:'accepted'},404)});
 });
 
+test('the combined quote directory filters before pagination and distinguishes viewing from payment',async()=>{
+  const project=await opp('product',{name:'Directory sample '+prefix});
+  const original=await draft(project,doc({title:'Earlier proposal '+prefix}));
+  const token=await issue(original);
+  await request(api,{token});
+  const later=Array.from({length:42},()=>randomUUID());
+  await pool.query(`INSERT INTO arty_crm.sales_quote (id,opportunity_id,pipeline_id,status)
+    SELECT id,$2,'product','draft' FROM unnest($1::uuid[]) AS source(id)`,[later,project.id]);
+  await pool.query(`INSERT INTO arty_crm.sales_quote_version (quote_id,revision,snapshot,actor_user_id)
+    SELECT id,1,jsonb_build_object('title',$2::text,'recipient','Directory fixture','totalCents',1000),'102' FROM unnest($1::uuid[]) AS source(id)`,
+  [later,'Latest drafts '+prefix]);
+  const first=await call('/quote-directory?includeEvents=1&q='+prefix);
+  assert.equal(first.records.length,40);
+  assert.equal(first.more,true);
+  assert(!first.records.some(row=>row.id===original.id));
+  const filtered=await call('/quote-directory?includeEvents=1&status=issued&q='+prefix);
+  assert.equal(filtered.records.find(row=>row.id===original.id).state,'viewed');
+  const second=await call('/quote-directory?includeEvents=1&page=2&q='+prefix);
+  assert(second.records.some(row=>row.id===original.id));
+  assert.equal((await call('/quote-directory?includeEvents=1&status=paid&q='+prefix)).records.length,0);
+  assert.equal((await call('/quote-directory?includeEvents=1&q='+prefix,{actor:'other'})).records.length,0);
+});
+
 test('pipeline uses recorded contact and retains manual control',async()=>{
   const contact=await call('/records',post({kind:'contact',details:{firstName:'Contact '+prefix}},201));
   const other=await call('/records',post({kind:'contact',details:{firstName:'Unrelated '+prefix}},201));

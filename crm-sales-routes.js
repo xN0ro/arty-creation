@@ -174,7 +174,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   route('get','/overview',async(req,res)=>{
     const ctx=authorize(req);
     const scope=[ctx.scope.all,ctx.ids];
-    const [tasks, quotes, agenda]=await Promise.all([
+    const [tasks, quotes, agenda,waiting]=await Promise.all([
       pool.query(`SELECT id,kind,name,details->>'followUpOn' AS date,details->>'nextAction' AS title FROM arty_crm.sales_record
         WHERE ($1 OR owner_user_id=ANY($2::text[])) AND archived_at IS NULL AND kind IN ('lead','opportunity')
         AND details->>'stage' NOT IN ('won','lost') AND NULLIF(details->>'followUpOn','') IS NOT NULL
@@ -186,17 +186,35 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
         AND v.snapshot->>'expiresOn'>=$3 ORDER BY v.snapshot->>'expiresOn',q.id LIMIT 25`,
       [...scope,require('./crm-workflow').clock().slice(0,10)]),
       pool.query(`SELECT m.id,m.title,m.starts_at AS date,m.opportunity_id AS "opportunityId",o.name FROM arty_crm.workspace_meeting m
-        JOIN arty_crm.sales_record o ON o.id=m.opportunity_id WHERE ($1 OR o.owner_user_id=ANY($2::text[]))
+        LEFT JOIN arty_crm.sales_record o ON o.id=m.opportunity_id WHERE (o.id IS NULL OR $1 OR o.owner_user_id=ANY($2::text[]))
         AND m.user_id=$3 AND m.status='active' AND o.archived_at IS NULL AND m.ends_at>=now()
         ORDER BY m.starts_at,m.id LIMIT 25`,[...scope,ctx.actorId]),
+      pool.query(`SELECT o.id,o.kind,o.name,a.contacted_at AS date FROM arty_crm.sales_record o
+        JOIN LATERAL (SELECT max(happened_at) AS contacted_at FROM arty_crm.sales_history
+          WHERE record_id=o.id AND action IN ('call','email','workspaceMailSent')) a ON a.contacted_at IS NOT NULL
+        WHERE o.owner_user_id=$1 AND o.kind='opportunity' AND o.archived_at IS NULL
+          AND coalesce(o.details->>'stage','new') NOT IN ('won','lost')
+          AND NOT EXISTS (SELECT 1 FROM arty_crm.sales_quote q WHERE q.opportunity_id=o.id AND q.status IN ('issued','accepted'))
+          AND NOT EXISTS (SELECT 1 FROM arty_crm.workspace_watch w JOIN arty_crm.workspace_thread t ON t.user_id=w.user_id AND t.opportunity_id=w.opportunity_id
+            JOIN arty_crm.workspace_message m ON m.user_id=t.user_id AND m.thread_id=t.provider_id
+            WHERE w.user_id=$1 AND w.opportunity_id=o.id AND w.active AND m.direction='incoming'
+            AND (m.headers->'from') ? w.contact_email AND m.provider_date>=a.contacted_at)
+          ORDER BY a.contacted_at,o.id LIMIT 12`,[ctx.actorId]),
     ]);
     if(authorize(req).accessKey!==ctx.accessKey)f.missing();
-    return res.json({tasks:tasks.rows,quotes:quotes.rows,agenda:agenda.rows});
+    return res.json({tasks:tasks.rows,quotes:quotes.rows,agenda:agenda.rows,waiting:waiting.rows});
   });
   route('get', '/records', async (req, res) => res.json(await sales.list(req, req.query)));
   route('get','/tasks',async(req,res)=>res.json(await tasks.list(req,{
     recordId:req.query.record, mine:req.query.team!=='1', completed:req.query.completed==='1',
+    allStates:req.query.completed==='all'&&Boolean(req.query.q),search:req.query.q,
   })));
+  route('get','/alerts',async(req,res)=>{
+    const ctx=authorize(req);
+    const items=await require('./crm-desk-alerts').salesAlerts(pool,ctx,readDb());
+    if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+    res.json({items});
+  });
   route('put','/tasks/:id',async(req,res)=>res.json(await tasks.save(req,f.uuid(req.params.id),f.object(req.body))));
   route('get','/automation',async(req,res)=>res.json(await automation.list(req)));
   route('put','/automation/:trigger',async(req,res)=>res.json(await automation.save(req,req.params.trigger,f.object(req.body))));
@@ -210,7 +228,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   });
   route('get','/reports',async(req,res)=>res.json(await reports.overview(req)));
   route('put','/reports/targets/:id',async(req,res)=>res.json(await reports.saveTarget(req,f.text(req.params.id,160),f.object(req.body))));
-  route('get','/records/:id/workspace',async(req,res)=>res.json(await recordWorkspace(pool,authorize,req,f.uuid(req.params.id))));
+  route('get','/records/:id/workspace',async(req,res)=>res.json(await recordWorkspace(pool,authorize,req,f.uuid(req.params.id),readDb)));
   route('post', '/records', async (req, res) => res.status(201).json(await sales.create(req, f.object(req.body))));
   route('post', '/legacy', async (req, res) => res.json(await sales.legacyConvert(req, f.object(req.body))));
   route('get', '/records/:id', async (req, res) => res.json(await sales.detail(req, f.uuid(req.params.id), req.query)));
@@ -245,15 +263,17 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   route('get','/agreement-directory',async(req,res)=>res.json(await quotes.directory(req,req.query,true)));
   route('get','/calendar-range',async(req,res)=>{
     const ctx=authorize(req);
-    const start=f.date(f.text(req.query.start,10)),end=f.date(f.text(req.query.end,10));
-    if(!start||!end||end<start||new Date(end)-new Date(start)>45*86400000)f.invalid();
-    const timeZone=require('./crm-workflow').zone();
-    const args=[ctx.scope.all,ctx.ids,ctx.actorId,start,end,timeZone];
+    const {start,end,tz}=require('./crm-google-calendar-hub').rangeDates(req.query);
+    const owner=f.text(req.query.owner||'',240);
+    const selected=owner?[...ctx.people.values()].find(row=>row.email===owner)?.id:ctx.actorId;
+    if(!selected)f.missing();
+    const args=[ctx.scope.all,ctx.ids,selected,start,end,tz,ctx.actorId];
     const [meetings,tasks]=await Promise.all([
       pool.query(`SELECT m.id,m.kind,m.title,m.starts_at AS date,m.ends_at AS "endsAt",o.id AS "opportunityId",o.name,
-        to_char(m.starts_at AT TIME ZONE $6,'YYYY-MM-DD') AS day,m.sync_state AS "syncState"
-        FROM arty_crm.workspace_meeting m JOIN arty_crm.sales_record o ON o.id=m.opportunity_id
-        WHERE ($1 OR o.owner_user_id=ANY($2::text[])) AND m.user_id=$3 AND m.status='active' AND o.archived_at IS NULL
+        to_char(m.starts_at AT TIME ZONE $6,'YYYY-MM-DD') AS day,m.sync_state AS "syncState",m.user_id=$7 AS "canEdit",m.sync_enabled AS synced,
+        CASE WHEN m.user_id=$7 THEN m.calendar_id ELSE NULL END AS "calendarId"
+        FROM arty_crm.workspace_meeting m LEFT JOIN arty_crm.sales_record o ON o.id=m.opportunity_id
+        WHERE (o.id IS NULL OR ($1 OR o.owner_user_id=ANY($2::text[]))) AND m.user_id=$3 AND m.status='active' AND o.archived_at IS NULL
         AND m.starts_at<((($5::date+1)::timestamp) AT TIME ZONE $6) AND m.ends_at>=($4::date::timestamp AT TIME ZONE $6)
         ORDER BY m.starts_at,m.id LIMIT 300`,args),
       pool.query(`SELECT t.id,t.title,'task' AS kind,t.due_on::text AS day,r.id AS "recordId",r.kind AS "recordKind"
@@ -275,7 +295,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
     const id=f.uuid(req.params.id),version=await quotes.version(req,id,f.number(Number(req.query.version||0),2147483647));
     await sendPdf(res,version.snapshot,version.revision,id,req.query.preview==='1');
   });
-  customer('get','',async(req,res,token)=>res.json(await quotes.customer(token)));
+  customer('get','',async(req,res,token)=>res.json(await quotes.customer(token,true)));
   customer('post','/decision',async(req,res,token)=>res.json(await quotes.decide(token,f.object(req.body))));
   customer('post','/payment',async(req,res,token)=>res.json(await quotes.pay(token)));
   customer('get','/pdf',async(req,res,token)=>{

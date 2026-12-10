@@ -64,7 +64,7 @@ function createQuotes(pool, authorize, change, readDb, payments) {
 
   async function directory(req, query, agreementList=false) {
     const ctx=authorize(req), term=f.text(query.q||'',100).toLowerCase();
-    const page=f.number(Number(query.page||1),10000);
+    const page=f.number(Number(query.page||1),10000), status=f.text(query.status||'',24);
     if(!page||!Number.isInteger(page))f.invalid();
     const offset=(page-1)*40;
     if (agreementList) {
@@ -72,28 +72,45 @@ function createQuotes(pool, authorize, change, readDb, payments) {
         a.created_at AS date,o.name AS customer FROM arty_crm.sales_agreement a
         JOIN arty_crm.sales_record o ON o.id=a.opportunity_id AND o.archived_at IS NULL
         WHERE ($1 OR o.owner_user_id=ANY($2::text[])) AND ($3='' OR strpos(lower(a.title||' '||o.name),$3)>0)
+        AND ($5='' OR a.status=$5)
         AND a.revision=(SELECT max(revision) FROM arty_crm.sales_agreement WHERE opportunity_id=a.opportunity_id)
-        ORDER BY a.created_at DESC,a.opportunity_id LIMIT 41 OFFSET $4`,[ctx.scope.all,ctx.ids,term,offset]);
+        ORDER BY a.created_at DESC,a.opportunity_id LIMIT 41 OFFSET $4`,[ctx.scope.all,ctx.ids,term,offset,status]);
       if(authorize(req).accessKey!==ctx.accessKey)f.missing();
       return {records:rows.slice(0,40),more:rows.length>40};
     }
-    const {rows}=await pool.query(`SELECT q.*,v.snapshot,v.change_request,o.name AS opportunity_name FROM ${q} q
-      JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
+    const db=readDb(), pipeline=f.text(query.pipeline||'',32);
+    const {eventQuotes,verifiedQuotePayments}=require('./crm-quote-directory');
+    const events=query.includeEvents==='1'&&(!pipeline||pipeline==='event')?eventQuotes(db,ctx.actor,term):[];
+    const {rows}=await pool.query(`WITH payments AS (
+      SELECT * FROM jsonb_to_recordset($6::jsonb) AS p(id text,payment text)
+    ), proposals AS (
+      SELECT q.id::text AS id,q.opportunity_id AS "opportunityId",q.pipeline_id AS pipeline,
+        v.snapshot->>'title' AS title,coalesce(nullif(v.snapshot->>'recipient',''),o.name) AS customer,
+        q.status,coalesce(p.payment,'') AS payment,coalesce(v.snapshot->>'expiresOn','') AS "expiresOn",
+        false AS confirmed,(v.snapshot->>'totalCents')::numeric AS "totalCents",coalesce(q.issue_time,q.created_at) AS date,
+        CASE WHEN p.payment IS NOT NULL THEN p.payment
+          WHEN q.status IN ('declined','cancelled','draft','expired') THEN q.status
+          WHEN v.change_request IS NOT NULL AND v.change_request<>'' THEN 'changes'
+          WHEN q.status='accepted' AND q.pipeline_id='product' THEN 'pending'
+          WHEN q.status='issued' AND v.snapshot->>'expiresOn'<$8 THEN 'expired'
+          WHEN q.status='issued' AND v.viewed_at IS NOT NULL THEN 'viewed'
+          ELSE q.status END AS state
+      FROM ${q} q JOIN ${v} v ON v.quote_id=q.id AND v.revision=q.revision
       JOIN arty_crm.sales_record o ON o.id=q.opportunity_id AND o.archived_at IS NULL
-      WHERE q.pipeline_id<>'event' AND ($1 OR o.owner_user_id=ANY($2::text[]))
-      AND ($3='' OR strpos(lower(concat_ws(' ',v.snapshot->>'title',v.snapshot->>'recipient',v.snapshot->>'company',o.name,q.id)),$3)>0)
-      AND ($4='' OR q.pipeline_id=$4)
-      ORDER BY coalesce(q.issue_time,q.created_at) DESC,q.id LIMIT 41 OFFSET $5`,[ctx.scope.all,ctx.ids,term,
-      f.text(query.pipeline||'',32),offset]);
+      LEFT JOIN payments p ON p.id=q.id::text
+      WHERE q.pipeline_id<>'event' AND ($1 OR o.owner_user_id=ANY($2::text[])) AND ($4='' OR q.pipeline_id=$4)
+      AND ($3='' OR strpos(lower(concat_ws(' ',v.snapshot->>'title',v.snapshot->>'recipient',v.snapshot->>'company',
+        v.snapshot->>'email',o.name,q.id)),$3)>0)
+      UNION ALL SELECT e.id,NULL::uuid,e.pipeline,e.title,e.customer,e.status,e.payment,e."expiresOn",e.confirmed,e."totalCents",e.date,e.state
+      FROM jsonb_to_recordset($7::jsonb) AS e(id text,pipeline text,title text,customer text,status text,payment text,
+        "expiresOn" text,confirmed boolean,"totalCents" numeric,date timestamptz,state text)
+    ) SELECT * FROM proposals WHERE $9='' OR state=$9
+      OR ($9='issued' AND state IN ('sent','viewed','issued'))
+      OR ($9='sent' AND state IN ('sent','viewed','issued','changes','accepted','pending','paid'))
+      ORDER BY date DESC,pipeline,id LIMIT 41 OFFSET $5`,[ctx.scope.all,ctx.ids,term,pipeline,offset,JSON.stringify(verifiedQuotePayments(db)),
+      JSON.stringify(events),clock().slice(0,10),status]);
     if(authorize(req).accessKey!==ctx.accessKey)f.missing();
-    const db=readDb();
-    const records=rows.slice(0,40).map(row=>({
-      id:row.id,opportunityId:row.opportunity_id,pipeline:row.pipeline_id,title:row.snapshot.title,
-      customer:row.snapshot.recipient||row.opportunity_name,status:view(row).status,
-      payment:payments.status(publicContext(row),db).state,expiresOn:row.snapshot.expiresOn,
-      changed:Boolean(row.change_request),totalCents:row.snapshot.totalCents,date:row.issue_time||row.created_at,
-    }));
-    return {records,more:rows.length>40};
+    return {records:rows.slice(0,40).map(row=>({...row,totalCents:Number(row.totalCents)})),more:rows.length>40};
   }
 
   async function detail(req,id) {
@@ -174,8 +191,14 @@ function createQuotes(pool, authorize, change, readDb, payments) {
     return row;
   }
 
-  async function customer(token) {
+  async function trackView(row){
+    if(row.status!=='issued'||row.opportunity_archived||expired(row.snapshot))return;
+    await pool.query(`UPDATE ${v} SET viewed_at=now() WHERE quote_id=$1 AND revision=$2 AND viewed_at IS NULL`,[row.id,row.revision]);
+  }
+
+  async function customer(token,track=false) {
     const row=await publicRow(pool,token);
+    if(track)await trackView(row);
     return customerView(row);
   }
 
@@ -264,6 +287,7 @@ function createQuotes(pool, authorize, change, readDb, payments) {
 
   async function accountQuote(userId,id,includeAgreement=false) {
     const row=await accountRow(pool,userId,id);
+    if(!includeAgreement)await trackView(row);
     return { ...customerView(row),order:payments.customerOrder(publicContext(row)), ...(includeAgreement && { agreement:row.agreement }) };
   }
 

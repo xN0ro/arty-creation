@@ -6,8 +6,10 @@ const { SalesError,invalid }=require('./crm-sales-fields');
 const scopes={
   send:'https://www.googleapis.com/auth/gmail.send',
   sync:'https://www.googleapis.com/auth/gmail.readonly',
-  calendar:'https://www.googleapis.com/auth/calendar.events.owned',
+  calendar:'https://www.googleapis.com/auth/calendar.events',
 };
+const calendarListScope='https://www.googleapis.com/auth/calendar.calendarlist.readonly';
+const featureScopes=features=>[...features.map(key=>scopes[key]),...(features.includes('calendar')?[calendarListScope]:[])];
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
 const random=()=>crypto.randomBytes(32).toString('base64url');
 
@@ -61,7 +63,7 @@ function choose(cfg,features) {
 
 function authorization(cfg,features,email,consent) {
   const q=new URLSearchParams({
-    client_id:cfg.clientId,redirect_uri:cfg.redirect,response_type:'code',scope:['openid','email',...features.map(key=>scopes[key])].join(' '),
+    client_id:cfg.clientId,redirect_uri:cfg.redirect,response_type:'code',scope:['openid','email',...featureScopes(features)].join(' '),
     access_type:'offline',prompt:'consent',hd:cfg.domain,login_hint:email,state:consent.state,nonce:consent.nonce,
     code_challenge:Buffer.from(hash(consent.verifier),'hex').toString('base64url'),code_challenge_method:'S256',
   });
@@ -130,10 +132,11 @@ async function exchange(cfg,state,code,email) {
   const result=await form('/token',{client_id:cfg.clientId,client_secret:cfg.secret,redirect_uri:cfg.redirect,
     grant_type:'authorization_code',code,code_verifier:unseal(cfg,state.user_id,'pkce',state.verifier)});
   const verified=await identity(cfg,result.id_token,state.nonce_hash,email);
-  const allowed=['email','openid','https://www.googleapis.com/auth/userinfo.email',...state.features.map(key=>scopes[key])];
+  const requested=featureScopes(state.features);
+  const allowed=['email','openid','https://www.googleapis.com/auth/userinfo.email',...requested];
   const issued=String(result.scope||'').split(/\s+/).filter(Boolean);
   if (typeof result.refresh_token!=='string'||!result.refresh_token||result.refresh_token.length>8000||
-      state.features.some(key=>!issued.includes(scopes[key]))||issued.some(scope=>!allowed.includes(scope))) {
+      requested.some(scope=>!issued.includes(scope))||issued.some(scope=>!allowed.includes(scope))) {
     throw new SalesError(403,'Google did not grant the requested Workspace permissions. Reconnect and approve them.', 'Google n’a pas accordé les autorisations Workspace demandées. Reconnectez-vous et approuvez-les.');
   }
   return { sub:verified, credential:seal(cfg,state.user_id,'refresh:'+verified,result.refresh_token) };
@@ -148,9 +151,10 @@ function revoke(cfg,connection) {
   return form('/revoke',{token:unseal(cfg,connection.user_id,'refresh:'+connection.google_sub,connection.credential)});
 }
 
-function api(service,path,token,method='GET',payload) {
+function api(service,path,token,method='GET',payload,options={}) {
   const url=(service==='gmail'?'https://gmail.googleapis.com/gmail/v1/users/me':'https://www.googleapis.com/calendar/v3')+path;
-  return data(url,{method,headers:{Authorization:'Bearer '+token,...(payload===undefined?{}:{'Content-Type':'application/json'})},
+  return data(url,{method,headers:{Authorization:'Bearer '+token,...(payload===undefined?{}:{'Content-Type':'application/json'}),
+    ...(options.etag&&{'If-Match':options.etag})},
     ...(payload===undefined?{}:{body:JSON.stringify(payload)})});
 }
 

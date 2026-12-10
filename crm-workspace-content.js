@@ -76,6 +76,14 @@ async function salesContact(client,person,opportunityId) {
   return {opportunity,contact,email:contact.details.email};
 }
 
+async function directContact(client,person,id){
+  const contact=await record(client,{scope:person.scope},id,true);
+  if(contact.kind!=='contact'||!exact.test(contact.details.email||'')){
+    f.conflict('This contact needs a valid email.','Ce contact doit avoir un courriel valide.');
+  }
+  return {opportunity:null,contact,email:contact.details.email};
+}
+
 async function files(client,opportunityId,ids,download=false) {
   if(!ids.length)return [];
   const columns=download?'id,name,content_type,contents,octet_length(contents) AS size':'id,name,content_type,octet_length(contents) AS size';
@@ -129,4 +137,4 @@ function preview(item) {
   return {snippet:texts['text/plain'] ? texts['text/plain'].replace(/\u0000/g,'').slice(0,18000) : plain(texts['text/html']||item.snippet), attachments:names};
 }
 
-module.exports={ mailbox,readAddresses,header,messageId,providerId,escape,rich,plain,mailing,safeDraft,salesContact,files,mime,metadata,preview };
+module.exports={ mailbox,readAddresses,header,messageId,providerId,escape,rich,plain,mailing,safeDraft,salesContact,directContact,files,mime,metadata,preview };

@@ -4,6 +4,8 @@
   const route=salesPath;
   const ruleNames=()=>({
     followup_due:T('Scheduled follow-up','Suivi prévu'),
+    new_inquiry:T('New lead to contact','Nouveau prospect à contacter'),
+    customer_reply:T('Customer reply to review','Réponse client à examiner'),
     quote_expiring:T('Quote nearing expiry','Devis bientôt expiré'),
     agreement_renewal:T('Partnership renewal','Renouvellement de partenariat'),
   });

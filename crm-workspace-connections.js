@@ -189,7 +189,7 @@ function connections(pool,readDb,resolveSession) {
         if (current.row.generation!==link.row.generation) throw denied();
       } catch(error) { error.beforeDispatch=true; throw error; }
       try {
-        return await google.api(service,path,token,options.method,options.payload);
+          return await google.api(service,path,token,options.method,options.payload,{etag:options.etag});
       } catch(error) {
         if(error.statusCode!==401)throw error;
         cache.delete(id);

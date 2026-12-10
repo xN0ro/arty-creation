@@ -174,6 +174,20 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
   });
 
+  app.get('/api/crm/alerts', context, member, (req,res)=>{
+    const db=readDb(), actor=req.crmActor;
+    res.json({items:require('./crm-desk-alerts').websiteAlerts(db,actor),read:db.crmAlertReads?.[String(actor.userId)]||[]});
+  });
+  app.put('/api/crm/alerts/read', context, member, (req,res)=>{
+    const keys=req.body?.keys, {keyRule}=require('./crm-desk-alerts');
+    if(!Array.isArray(keys)||keys.length>50||keys.some(key=>typeof key!=='string'||!keyRule.test(key)))return res.sendStatus(400);
+    const db=readDb(), id=String(req.crmActor.userId);
+    db.crmAlertReads||={};
+    db.crmAlertReads[id]=[...new Set([...(db.crmAlertReads[id]||[]),...keys])].slice(-300);
+    writeDb(db);
+    return res.sendStatus(204);
+  });
+
   app.get('/api/crm/readiness', context, member, async (req, res) => {
     if(req.crmActor.role!=='admin')return res.sendStatus(403);
     let database=false;
@@ -238,12 +252,20 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     let rows;
     if (kind === 'events' && (access.has(actor, 'events') || access.has(actor, 'leads'))) {
       const quotes = req.query.quotes==='1';
+      if(quotes&&req.query.page!==undefined){
+        const page=Number(req.query.page), term=String(req.query.q||'').trim().toLowerCase().slice(0,100);
+        if(!Number.isSafeInteger(page)||page<1||page>10000)return res.sendStatus(400);
+        const {eventQuotes,matchingState}=require('./crm-quote-directory');
+        const result=eventQuotes(db,actor,term).filter(row=>matchingState(row.state,req.query.status))
+          .sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+        return res.json({records:result.slice((page-1)*40,page*40),more:result.length>page*40});
+      }
       const start = String(req.query.start||'');
       const end = String(req.query.end||'');
       rows = (db.eventRequests || []).filter(row => eventAccess(db, actor, row) &&
         (!start || String(row.preferredDate||'')>=start) && (!end || String(row.preferredDate||'')<=end) &&
         (!quotes || row.quoteRevision || row.quoteAmount || row.quoteSubtotal || row.quoteDescription)).map(row => ({
-        id: row.id, name: row.name, title: row.eventType, date: row.preferredDate, status: row.status,
+        id: row.id, name: row.name, title: row.eventType, date: row.preferredDate, status: row.status,eventTime:row.eventTime,
         ...(quotes&&{customer:row.name,pipeline:'event',status:row.quoteStage||'draft',payment:row.quotePaymentStatus||'',
           confirmed:Boolean(row.quoteConfirmedAt),totalCents:Math.round(Number(row.quoteAmount||0)*100),
           expiresOn:row.paymentLinkExpiresAt, date:row.paymentLinkCreatedAt||row.updatedAt||row.createdAt,reference:row.reference}),
@@ -269,6 +291,20 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     return res.json({records:result.slice((page-1)*40,page*40),more:result.length>page*40});
   });
 
+  app.post('/api/crm/website/events/:id/complete',context,member,(req,res)=>{
+    const db=readDb(),actor=req.crmActor;
+    if(!access.has(actor,'events'))return res.sendStatus(403);
+    const event=(db.eventRequests||[]).find(row=>String(row.id)===req.params.id);
+    if(!event)return res.sendStatus(404);
+    if(event.crmCompletedAt)return res.json({completedAt:event.crmCompletedAt});
+    if(!event.quoteConfirmedAt||!/^\d{4}-\d{2}-\d{2}$/.test(event.preferredDate||'')||event.preferredDate>workflow.clock().slice(0,10))
+      return res.status(409).json({error:req.locale==='fr'?'Terminez un événement confirmé à la date prévue ou après.':'Complete a confirmed event on or after its scheduled date.'});
+    event.crmCompletedAt=new Date().toISOString();
+    audit.record(db,actor,'event.completed','event:'+event.id);
+    writeDb(db);
+    return res.json({completedAt:event.crmCompletedAt});
+  });
+
   app.get('/api/crm/website/:kind/:id', context, member, (req, res) => {
     const db = readDb();
     const actor = req.crmActor;
@@ -280,10 +316,10 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       if (!row || !eventAccess(db, actor, row)) return res.sendStatus(404);
       const { name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription, quoteSubtotal,
         quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus,
-        paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt } = row;
+        paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt, crmCompletedAt } = row;
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
-        updatedAt, quoteConfirmedAt, hasAgreement:Boolean(row.quoteAgreement),
+        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {

@@ -125,6 +125,27 @@ test('customer account access survives event quote token expiry',async()=>{
   assert.equal((await request('/api/event-requests/2/agreement.pdf',{token})).status,404);
 });
 
+test('completed events are audited once and notification receipts stay with the signed-in employee',async()=>{
+  const db=readDB();
+  db.eventRequests.push({id:99,name:'Completed review event',eventType:'Workshop review',preferredDate:'2026-01-01',
+    quoteConfirmedAt:'2026-01-01T10:00:00Z',crm:{ownerUserId:'3',status:'won'}});
+  writeDB(db);
+  const owner=await login('owner'), manager=await login('manager');
+  const route='/api/crm/website/events/99/complete';
+  assert.equal((await request(route,{cookie:manager,body:{}})).status,403);
+  const first=await request(route,{cookie:owner,body:{}});
+  assert.equal(first.status,200);
+  const {completedAt}=await first.json();
+  assert.equal((await (await request(route,{cookie:owner,body:{}})).json()).completedAt,completedAt);
+  assert.equal(readDB().crmAuditEvents.filter(row=>row.action==='event.completed'&&row.target==='event:99').length,1);
+  const inbox=await (await request('/api/crm/alerts',{cookie:owner})).json();
+  const notification=inbox.items.find(row=>row.type==='eventComplete'&&row.id==='99');
+  assert(notification);
+  assert.equal((await request('/api/crm/alerts/read',{cookie:owner,method:'PUT',body:{keys:[notification.key]}})).status,204);
+  assert((await (await request('/api/crm/alerts',{cookie:owner})).json()).read.includes(notification.key));
+  assert(!(await (await request('/api/crm/alerts',{cookie:manager})).json()).read.includes(notification.key));
+});
+
 test('CRM operations use canonical website records with optimistic conflict checks and staff boundaries',async()=>{
   const db=readDB();
   db.supportRequests=[{id:'fixture-ticket',subject:'Synthetic support',message:'Question about delivery',status:'nouvelle',

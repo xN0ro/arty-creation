@@ -8,6 +8,28 @@ const { clock } = require('./crm-workflow');
 const rules='arty_crm.sales_task_rule';
 const runs='arty_crm.sales_task_rule_run';
 const candidates={
+  new_inquiry:{
+    en:'Contact the new lead',fr:'Contacter le nouveau prospect',
+    sql:"SELECT r.id AS record_id,greatest(to_char(r.created_at AT TIME ZONE 'America/Toronto','YYYY-MM-DD'),$2) AS due_on,r.id::text AS source_id " +
+      "FROM arty_crm.sales_record r WHERE r.owner_user_id=$1 AND r.archived_at IS NULL AND r.kind='lead' " +
+      "AND r.created_at>=now()-interval '7 days' AND coalesce(r.details->>'stage','new')='new' " +
+      "AND NOT EXISTS (SELECT 1 FROM arty_crm.sales_history h WHERE h.record_id=r.id AND h.action IN ('email','call','meeting'))",
+    once:true,
+  },
+  customer_reply:{
+    en:'Reply to the customer',fr:'Répondre au client',
+    sql:"SELECT DISTINCT ON (t.opportunity_id) t.opportunity_id AS record_id,$2 AS due_on,m.provider_id AS source_id " +
+      "FROM arty_crm.workspace_thread t JOIN arty_crm.workspace_message m ON m.user_id=t.user_id AND m.thread_id=t.provider_id " +
+      "JOIN arty_crm.workspace_watch w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id AND w.active " +
+      "JOIN arty_crm.workspace_connection a ON a.user_id=t.user_id AND a.status='connected' AND 'sync'=ANY(a.features) " +
+      "JOIN arty_crm.sales_record r ON r.id=t.opportunity_id AND r.contact_id=w.contact_id AND r.archived_at IS NULL " +
+      "JOIN arty_crm.sales_record c ON c.id=w.contact_id AND c.archived_at IS NULL AND c.details->>'email'=w.contact_email " +
+      "WHERE t.user_id=$1 AND t.unread AND r.owner_user_id=$1 AND c.owner_user_id=$1 AND m.direction='incoming' " +
+      "AND (m.headers->'from') ? w.contact_email AND m.provider_date>=now()-interval '7 days' " +
+      "AND NOT EXISTS (SELECT 1 FROM arty_crm.workspace_message sent WHERE sent.user_id=t.user_id AND sent.thread_id=t.provider_id " +
+      "AND sent.direction='outgoing' AND sent.provider_date>m.provider_date) ORDER BY t.opportunity_id,m.provider_date DESC,m.provider_id",
+    once:true,
+  },
   followup_due:{
     en:'Follow up with the customer',fr:'Faire un suivi avec le client',
     sql:"SELECT r.id AS record_id,r.details->>'followUpOn' AS due_on,r.id::text AS source_id " +
@@ -72,11 +94,12 @@ function automation(pool, authorize, change, readDb) {
     const {rows:[rule]}=await client.query("SELECT *,last_run_on::text AS run_date FROM "+rules+" WHERE user_id=$1 AND trigger=$2 FOR UPDATE",[userId,trigger]);
     if(!rule?.enabled)return {trigger,tasksCreated:0,enabled:false};
     if(mode==='scheduled'&&rule.run_date===today)return {trigger,tasksCreated:0,enabled:true};
+    const source="$1||':'||$4||':'||"+(recipe.once?'source_id':"source_id||':'||due_on");
     const {rowCount}=await client.query(
       "WITH due AS ("+recipe.sql+") INSERT INTO arty_crm.sales_task (id,record_id,assignee_user_id,created_by,title,due_on,source_key) " +
-      "SELECT gen_random_uuid(),record_id,$1,$1,$5,due_on::date,$1||':'||$4||':'||source_id||':'||due_on " +
+      "SELECT gen_random_uuid(),record_id,$1,$1,$5,due_on::date,"+source+" " +
       "FROM due WHERE due_on BETWEEN $2 AND (($2::date+$3::int)::text) AND NOT EXISTS (SELECT 1 FROM arty_crm.sales_task t " +
-      "WHERE t.source_key=$1||':'||$4||':'||due.source_id||':'||due.due_on) " +
+      "WHERE t.source_key="+source+") " +
       "ORDER BY due_on,record_id LIMIT 100 ON CONFLICT (source_key) DO NOTHING",
       [userId,today,rule.lead_days,trigger,recipe[language==='fr'?'fr':'en']]
     );

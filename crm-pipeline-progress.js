@@ -24,7 +24,7 @@ async function applyProgress(client, ctx, rows, db) {
   const active = rows.filter(row => row.pipeline_id && row.pipeline_auto && !row.archived_at && !row.merged_into_id);
   if (!active.length) return rows;
   const ids = active.map(row => row.id);
-  const [stages, outreach, quotes, agreements] = await Promise.all([
+  const [stages, outreach, quotes, agreements, replies, meetings] = await Promise.all([
     client.query('SELECT * FROM arty_crm.sales_stage'),
     client.query(`SELECT record_id AS id,max(happened_at) AS at FROM arty_crm.sales_history
       WHERE record_id=ANY($1::uuid[]) AND action IN ('call','email','meeting') GROUP BY record_id
@@ -45,11 +45,23 @@ async function applyProgress(client, ctx, rows, db) {
       WHERE q.opportunity_id=ANY($1::uuid[]) GROUP BY q.id`, [ids]),
     client.query(`SELECT opportunity_id,max(signed_on)::text AS at FROM arty_crm.sales_agreement
       WHERE opportunity_id=ANY($1::uuid[]) AND status='signed' GROUP BY opportunity_id`, [ids]),
+    client.query(`SELECT w.opportunity_id,max(m.provider_date) AS at FROM arty_crm.workspace_watch w
+      JOIN arty_crm.workspace_thread t ON t.user_id=w.user_id AND t.opportunity_id=w.opportunity_id
+      JOIN arty_crm.workspace_message m ON m.user_id=t.user_id AND m.thread_id=t.provider_id
+      JOIN arty_crm.sales_record o ON o.id=w.opportunity_id AND o.contact_id=w.contact_id
+      JOIN arty_crm.sales_record c ON c.id=w.contact_id AND c.archived_at IS NULL AND c.details->>'email'=w.contact_email
+      WHERE w.opportunity_id=ANY($1::uuid[]) AND w.active AND m.direction='incoming' AND (m.headers->'from') ? w.contact_email
+      GROUP BY w.opportunity_id`,[ids]),
+    client.query(`SELECT opportunity_id,max(updated_at) AS at FROM arty_crm.workspace_meeting
+      WHERE opportunity_id=ANY($1::uuid[]) AND kind='meeting' AND status='active' AND ends_at>=now()
+      AND (NOT sync_enabled OR sync_state='synced') GROUP BY opportunity_id`,[ids]),
   ]);
   const stageByPipeline = group(stages.rows, 'pipeline_id');
   const activityById = group(outreach.rows, 'id');
   const quotesById = group(quotes.rows, 'opportunity_id');
   const agreementById = group(agreements.rows, 'opportunity_id');
+  const replyById = group(replies.rows,'opportunity_id');
+  const meetingById = group(meetings.rows,'opportunity_id');
   const orderById = new Map((db.orders || []).filter(row => row.crmQuoteId && row.id === 'ARTY-Q-' + row.crmQuoteId).map(row => [row.crmQuoteId,row]));
   const events = new Map((db.eventRequests || []).map(row => [String(row.id),row]));
   const includeTest = process.env.ARTY_CRM_SYNTHETIC_REVIEW === '1';
@@ -62,6 +74,8 @@ async function applyProgress(client, ctx, rows, db) {
     if (!current || current.outcome !== 'open' || ['won','lost'].includes(row.details.stage)) continue;
     const facts = [];
     for (const contact of activityById.get(row.id) || []) add(facts,'contacted','contact',contact.at);
+    for (const reply of replyById.get(row.id)||[]) add(facts,'contacted','reply',reply.at);
+    if(pipeline==='partnership')for(const meeting of meetingById.get(row.id)||[])add(facts,'meeting','meeting',meeting.at);
     if (pipeline === 'event') {
       const source = row.legacy_id && ctx.legacy(row.legacy_kind,row.legacy_id);
       const event = source?.display.kind === 'event' && events.get(String(source.display.id));
@@ -73,7 +87,8 @@ async function applyProgress(client, ctx, rows, db) {
         add(facts,'quoted','quote',event.paymentLinkCreatedAt || event.quoteViewedAt || event.quoteSnapshot?.issuedAt);
         add(facts,'payment','acceptance',event.quoteAgreement?.acceptedAt);
         if (paymentRecorded({ ...event, paymentCapturedAt:event.quotePaidAt, paymentStatus:event.quotePaymentStatus },includeTest) && event.quotePaidAt) {
-          add(facts,'booked','payment',event.quoteConfirmedAt || event.quotePaidAt);
+          add(facts,'payment','payment',event.quotePaidAt);
+          add(facts,'booked',event.crmCompletedAt?'completion':'confirmation',event.crmCompletedAt||event.quoteConfirmedAt);
         }
       }
     } else {

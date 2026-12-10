@@ -54,7 +54,7 @@
     }
     return response.status===204?null:response.json();
   }
-  function opportunityPath() { return '/opportunities/'+state.ref.id; }
+  function opportunityPath() { return (state.ref.direct?'/contacts/':'/opportunities/')+state.ref.id; }
   function controls(name,values,parent,choice) {
     const list=field(parent,name,{},'select');
     for(const [value,textContent] of values)el('option',list,{value,textContent});
@@ -123,16 +123,16 @@
     el('h3',top,{textContent:state.ref.name});
     button(top,T('Refresh activity','Actualiser l’activité'),event=>act(event.currentTarget,async()=>{await status();await refreshRecord();}));
     const tabs=el('div',host,{className:'crm-workspace-actions'});
-    for(const [key,title] of [['mail',T('Email','Courriel')],['calendar','Calendar']]){
+    for(const [key,title] of (state.ref.direct?[]:[['mail',T('Email','Courriel')],['calendar','Calendar']])){
       button(tabs,key==='calendar'?T('Calendar','Calendrier'):title,()=>{state.tab=key;refreshRecord();},state.tab===key)
         .setAttribute('aria-pressed',String(state.tab===key));
     }
     return el('section',host,{className:'crm-workspace-record'});
   }
 
-  async function open(id) {
+  async function open(id,direct=false) {
     const record=await api('/records/'+id,'GET',undefined,sales);
-    state.ref={id:record.id,name:record.name};
+    state.ref={id:record.id,name:record.name,direct};
     if(state.select){
       if(![...state.select.options].some(option=>option.value===id))el('option',state.select,{value:id,textContent:record.name});
       state.select.value=id;
@@ -212,6 +212,7 @@
     button(head,T('New email','Nouveau courriel'),event=>act(event.currentTarget,()=>composer(editor,data)),true);
     if(data.contact.doNotContact)el('p',host,{role:'status',textContent:T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.')});
     const body=el('div',host,{className:'crm-workspace-columns'});
+    if(!data.direct){
     const inbox=el('section',body);
     el('h4',inbox,{textContent:T('Tracked conversations','Conversations suivies')});
     el('p',inbox,{textContent:[label(data.watch.state),human(data.watch.lastSyncedAt)].filter(Boolean).join(' · ')});
@@ -227,6 +228,7 @@
     for(const item of data.threads){
       button(inbox,(item.unread?'● ':'')+(item.subject||T('Conversation','Conversation')),event=>act(event.currentTarget,()=>thread(editor,data,item)))
         .classList.add('crm-workspace-thread');
+    }
     }
     const queued=el('section',body);
     el('h4',queued,{textContent:T('Drafts and sends','Brouillons et envois')});
@@ -266,7 +268,7 @@
     const info=existing?.content||{};
     const mode=reply?.mode||info.mode||'new';
     const anchored=reply?.message?.headers;
-    const draftId=existing?.id||crypto.randomUUID(), opportunityId=state.ref.id;
+    const draftId=existing?.id||crypto.randomUUID(), linkedId=state.ref.id, direct=state.ref.direct;
     let revision=existing?.revision||0;
     el('h4',host,{textContent:mode==='forward'?T('Forward email','Transférer le courriel'):
       mode.startsWith('reply')?T('Reply to conversation','Répondre à la conversation'):T('Email composer','Rédiger un courriel')});
@@ -348,13 +350,13 @@
       const file=pick.files[0];
       if(!file||file.size>2097152)throw new Error(T('Choose a file up to 2 MiB.','Choisissez un fichier de 2 Mio maximum.'));
       const before=[...selected].filter(([,control])=>control.checked).map(([id])=>id);
-      await api('/records/'+opportunityId+'/attachments','POST',{name:file.name,base64:await base64(file)},sales);
-      const latest=await api('/opportunities/'+opportunityId+'/mail');
+      await api('/records/'+linkedId+'/attachments','POST',{name:file.name,base64:await base64(file)},sales);
+      const latest=await api((direct?'/contacts/':'/opportunities/')+linkedId+'/mail');
       const added=latest.attachments.filter(item=>!selected.has(item.id)).map(item=>item.id);
       draw(latest.attachments,[...before,...added]);pick.value='';
     }));
     async function save() {
-      const next=await api('/drafts/'+draftId,'PUT',{revision,opportunityId,mode,anchor:reply?.message?.id||info.anchor,
+      const next=await api('/drafts/'+draftId,'PUT',{revision,...(direct?{contactId:linkedId}:{opportunityId:linkedId}),mode,anchor:reply?.message?.id||info.anchor,
         to:split(to.value),cc:split(cc.value),bcc:split(bcc.value),subject:subject.value,html:editor.innerHTML,
         attachments:[...selected].filter(([,control])=>control.checked).map(([id])=>id)});
       revision=next.revision;
@@ -420,7 +422,7 @@
     const reminder=field(grid,T('Reminder minutes','Minutes avant le rappel'),{type:'number',min:'0',max:'10080',value:item?.reminderMinutes??15});
     const details=field(form,T('Activity details','Détails de l’activité'),{rows:2,maxLength:3000,value:item?.details||''},'textarea');
     const canSync=state.account.status==='connected'&&state.account.features.includes('calendar');
-    const sync=!item&&canSync?field(form,T('Sync to my Google Calendar','Synchroniser dans mon agenda Google'),{type:'checkbox'}):null;
+    const sync=!item&&canSync?field(form,T('Sync to my Google Calendar','Synchroniser dans mon agenda Google'),{type:'checkbox',checked:true}):null;
     const save=el('button',form,{type:'submit',className:'btn btn-orange btn-sm',textContent:T('Save activity','Enregistrer l’activité')});
     form.onsubmit=event=>{event.preventDefault();act(save,async()=>{
       await api('/calendar/'+(item?.id||crypto.randomUUID()),'PUT',{opportunityId:state.ref.id,title:title.value,kind:kind.value,details:details.value,
@@ -445,7 +447,7 @@
         if(options.id){
           state.tab=options.tab||'mail';
           state.intent=options;
-          await open(options.id);
+          await open(options.id,options.direct);
         }
       }catch(error){feedback(error.message,true);}
       return;

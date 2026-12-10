@@ -77,6 +77,8 @@
       contact:T('Contact recorded','Contact consigné'),quote:T('Quote published','Devis publié'),
       changes:T('Changes requested','Modifications demandées'),acceptance:T('Quote accepted','Devis accepté'),
       payment:T('Payment recorded','Paiement consigné'),agreement:T('Agreement signed','Entente signée'),
+      reply:T('Customer replied','Réponse du client'),meeting:T('Meeting scheduled','Rencontre planifiée'),
+      confirmation:T('Event confirmed','Événement confirmé'),completion:T('Event completed','Événement terminé'),
     })[fact?.reason] || '';
   }
 

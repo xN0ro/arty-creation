@@ -13,7 +13,8 @@ function install(app,{pool,readDb,resolveSession,route}) {
   const accounts=connections(pool,readDb,resolveSession);
   const drafts=mail(pool,accounts);
   const inbox=sync(pool,accounts);
-  const events=meetings(pool,accounts);
+  const googleCalendar=require('./crm-google-calendar-hub').hub(pool,accounts);
+  const events=meetings(pool,accounts,googleCalendar);
   let installed, running=false, timer;
 
   async function ready() {
@@ -73,16 +74,18 @@ function install(app,{pool,readDb,resolveSession,route}) {
       .type('html').send(`<!doctype html><html lang="${lang}"><meta charset="utf-8"><title>Arty Workspace</title><main><p>${message}</p></main>${script}</html>`);
   });
 
-  add('get','/opportunities/:id/mail',async(req,res,person)=>{
-    const context=await c.salesContact(pool,person,id(req));
+  async function mailbox(req,res,person,direct=false){
+    const context=direct?await c.directContact(pool,person,id(req)):await c.salesContact(pool,person,id(req));
     const [items,tracks,attachments]=await Promise.all([
-      drafts.list(person,context),inbox.detail(person,context),
-      pool.query('SELECT id,name,content_type AS type FROM arty_crm.sales_attachment WHERE record_id=$1 ORDER BY created_at,id',[context.opportunity.id]),
+      drafts.list(person,context),direct?{}:inbox.detail(person,context),
+      pool.query('SELECT id,name,content_type AS type FROM arty_crm.sales_attachment WHERE record_id=$1 ORDER BY created_at,id',[context.opportunity?.id||context.contact.id]),
     ]);
     res.json({contact:{id:context.contact.id,email:context.email,name:context.contact.name,
       doNotContact:Boolean(context.contact.details.doNotContact||context.contact.details.consent==='opted_out')},
-      drafts:items,attachments:attachments.rows,...tracks});
-  });
+      drafts:items,attachments:attachments.rows,direct,...tracks});
+  }
+  add('get','/opportunities/:id/mail',(req,res,person)=>mailbox(req,res,person));
+  add('get','/contacts/:id/mail',(req,res,person)=>mailbox(req,res,person,true));
   add('get','/inbox',async(req,res,person)=>{
     const status=await accounts.status(person.id);
     if(status.status!=='connected'||!status.syncAllowed||!status.features.includes('sync'))return res.json({enabled:false,threads:[]});
@@ -112,10 +115,10 @@ function install(app,{pool,readDb,resolveSession,route}) {
     if(!page||!Object.hasOwn(groups,mode))f.invalid();
     const people=[person.id,...person.scope.people.map(user=>user.id)].sort();
     const {rows}=await pool.query(`SELECT d.id,d.status,d.send_at AS "sendAt",d.updated_at AS date,
-      d.content->>'subject' AS title,o.id AS "opportunityId",o.name AS "opportunityName",c.name AS "contactName"
-      FROM arty_crm.workspace_draft d JOIN arty_crm.sales_record o ON o.id=d.opportunity_id
-      JOIN arty_crm.sales_record c ON c.id=d.contact_id AND o.contact_id=c.id
-      WHERE d.user_id=$1 AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))
+      d.content->>'subject' AS title,o.id AS "opportunityId",o.name AS "opportunityName",c.name AS "contactName",c.id AS "contactId"
+      FROM arty_crm.workspace_draft d LEFT JOIN arty_crm.sales_record o ON o.id=d.opportunity_id
+      JOIN arty_crm.sales_record c ON c.id=d.contact_id AND (o.contact_id=c.id OR o.id IS NULL)
+      WHERE d.user_id=$1 AND ($2 OR ((o.id IS NULL OR o.owner_user_id=ANY($3::text[])) AND c.owner_user_id=ANY($3::text[])))
       AND o.archived_at IS NULL AND c.archived_at IS NULL AND d.contact_email=c.details->>'email'
       AND d.status=ANY($4::text[]) ORDER BY d.updated_at DESC,d.id LIMIT 41 OFFSET $5`,
     [person.id,person.scope.all,people,groups[mode],(page-1)*40]);
@@ -135,6 +138,11 @@ function install(app,{pool,readDb,resolveSession,route}) {
   add('get','/opportunities/:id/threads/:thread',async(req,res,person)=>res.json(await inbox.conversation(person,id(req),req.params.thread)));
   add('post','/opportunities/:id/threads/:thread/read',async(req,res,person)=>res.json(await inbox.conversation(person,id(req),req.params.thread,true)));
   add('get','/opportunities/:id/calendar',async(req,res,person)=>res.json(await events.list(person,id(req))));
+  add('get','/google-calendar/calendars',async(req,res,person)=>res.json(await googleCalendar.list(person)));
+  add('get','/google-calendar/range',async(req,res,person)=>res.json(await googleCalendar.range(person,req.query)));
+  add('patch','/google-calendar/event',async(req,res,person)=>res.json(await googleCalendar.mutate(person,body(req))));
+  add('delete','/google-calendar/event',async(req,res,person)=>res.json(await googleCalendar.mutate(person,body(req),true)));
+  add('get','/calendar/:id',async(req,res,person)=>res.json(await events.get(person,id(req))));
   add('put','/calendar/:id',async(req,res,person)=>res.json(await events.save(person,id(req),body(req))));
   add('post','/calendar/:id/cancel',async(req,res,person)=>res.json(await events.change(person,id(req),body(req))));
   add('post','/calendar/:id/retry',async(req,res,person)=>res.json(await events.change(person,id(req),body(req),true)));

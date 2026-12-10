@@ -7,8 +7,9 @@ const preferences = {
 };
 let language = preferences.read('language', navigator.language.startsWith('fr') ? 'fr' : 'en');
 let theme = preferences.read('theme', 'light');
-let collapsed = preferences.read('sidebar', 'open') === 'closed';
+let pinned = preferences.read('sidebar-pin', 'off') === 'on';
 let mobileOpen = false;
+let toolbar;
 let section = 'overview';
 let pageVersion = 0;
 let view;
@@ -55,6 +56,7 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   exit: '<path d="M11 5H5v14h6m3-4 3-3-3-3m-4 3h9"/>',
   dark: '<path d="M19.5 15A8 8 0 0 1 9 4.5 8 8 0 1 0 19.5 15Z"/>',
+  pin: '<path d="m14 4 6 6-4 1-3 3v4l-2 2-6-6 2-2h4l3-3zM8 16l-4 4"/>',
 };
 const navItems = routes;
 const salesKinds = { leads:'lead', contacts:'contact', companies:'company', opportunities:'opportunity', closedDeals:'opportunity' };
@@ -104,8 +106,8 @@ function date(value, full = false) {
   return new Intl.DateTimeFormat(T('en-CA','fr-CA'), full ? { dateStyle:'full' } : { day:'numeric', month:'short' }).format(parsed);
 }
 
-async function api(path, method = 'GET', body) {
-  const response = await artyFetch(path, { method, ...(body !== undefined && { headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) }) });
+async function api(path, method = 'GET', body, options = {}) {
+  const response = await artyFetch(path, { ...options,method, ...(body !== undefined && { headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) }) });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const message = data?.error || (response.status === 401 ? T('Sign-in required or credentials invalid.','Connexion requise ou identifiants invalides.') :
@@ -170,13 +172,15 @@ async function signOut() {
 }
 
 function toggleSidebar() {
-  if (matchMedia('(max-width: 650px)').matches) {
+  if (matchMedia('(max-width: 650px), (hover: none), (pointer: coarse)').matches) {
     mobileOpen = !mobileOpen;
     layout.classList.toggle('mobile-open',mobileOpen);
+    layout.querySelector('.sidebar-toggle').setAttribute('aria-expanded',String(mobileOpen));
   } else {
-    collapsed = !collapsed;
-    layout.classList.toggle('collapsed',collapsed);
-    preferences.write('sidebar',collapsed?'closed':'open');
+    pinned = !pinned;
+    layout.classList.toggle('pinned',pinned);
+    for(const control of layout.querySelectorAll('.sidebar-pin,.sidebar-toggle'))control.setAttribute('aria-pressed',String(pinned));
+    preferences.write('sidebar-pin',pinned?'on':'off');
   }
 }
 
@@ -185,11 +189,13 @@ function render() {
   document.documentElement.lang = language;
   document.documentElement.dataset.theme = theme;
   text(document.getElementById('skip'),T('Skip to content','Aller au contenu'));
+  toolbar?.destroy();
   root.replaceChildren();
   root.setAttribute('aria-busy','false');
   if (!currentUser) return login();
-  layout = element('div',root,{class:'layout' + (collapsed ? ' collapsed' : '')});
-  const side = element('aside',layout,{class:'sidebar'});
+  layout = element('div',root,{class:'layout desk-layout' + (pinned ? ' pinned' : '')});
+  const side = element('aside',layout,{class:'sidebar',id:'app-sidebar'});
+  side.addEventListener('pointerleave',()=>side.classList.remove('navigation-changed'));
   brand(element('div',side,{class:'side-brand'}));
   const list = element('nav',side,{class:'navigation','aria-label':T('Primary navigation','Navigation principale')});
   navButtons = new Map();
@@ -197,19 +203,26 @@ function render() {
   for (const [key,[glyph,title,translated]] of Object.entries(workspaces)) {
     if (!baseTabs(key).length) continue;
     const parent=['reports','settings'].includes(key)?secondary:list;
-    const link=button(parent,T(title,translated),()=>navigate(viewState.get(key)?.key||baseTabs(key)[0][1],true),
+    const link=button(parent,T(title,translated),()=>{
+      side.classList.add('navigation-changed');
+      void navigate(viewState.get(key)?.key||baseTabs(key)[0][1],true);
+    },
       {class:'nav-link',icon:glyph,labelClass:'nav-text'});
     navButtons.set(key,link);
   }
+  const pin=button(secondary,T('Pin sidebar','Épingler la barre latérale'),toggleSidebar,{class:'nav-link sidebar-pin',icon:'pin',labelClass:'nav-text'});
+  pin.setAttribute('aria-pressed',String(pinned));
+  const overlay=button(layout,T('Close sidebar','Fermer la barre latérale'),toggleSidebar,{class:'navigation-scrim',iconOnly:true});
+  overlay.tabIndex=-1;
   const right = element('div',layout);
   const bar = element('header',right,{class:'topbar'});
   const start = element('div',bar,{class:'top-start'});
-  button(start,T('Toggle sidebar','Afficher ou masquer le menu'),toggleSidebar,{class:'icon-btn',icon:'menu',iconOnly:true});
-  const search = button(start,T('Search workspace','Rechercher'),searchDialog,{class:'search-trigger',icon:'search',labelClass:'label'});
-  element('kbd',search,{class:'shortcut',text:'Ctrl K'});
+  const toggle=button(start,T('Toggle sidebar','Afficher ou masquer le menu'),toggleSidebar,{class:'icon-btn sidebar-toggle',icon:'menu',iconOnly:true});
+  toggle.setAttribute('aria-controls',side.id);
+  toggle.setAttribute('aria-pressed',String(pinned));
   const actions = element('div',bar,{class:'top-actions'});
   settingsButtons(actions);
-  button(actions,T('Notifications','Notifications'),notificationDialog,{class:'icon-btn',icon:'bell',iconOnly:true});
+  toolbar=window.ARTYDesk.mount(start,actions);
   if (allowed('leads')) button(actions,T('Create','Créer'),createDialog,{class:'button primary',icon:'add',labelClass:'label'});
   const initials=(currentUser.name||currentUser.email).split(/[\s@]+/).slice(0,2).map(part=>part[0]).join('').toUpperCase();
   button(actions,T('Account menu','Menu du compte'),profileDialog,{class:'avatar',iconOnly:true}).textContent=initials;
@@ -330,6 +343,7 @@ async function showDrawer(detail) {
 
 async function showRoute(key,params,focus=false,refresh=false) {
   if(!currentUser||!view?.isConnected)return;
+  toolbar?.close();
   if(!canOpen(key)){key='overview';params=new URLSearchParams();}
   const {group}=routes.get(key);
   const base=key+'?'+baseParams(params).toString();
@@ -365,12 +379,13 @@ async function showRoute(key,params,focus=false,refresh=false) {
     });
     else if(group==='quotes')await window.ARTYViews.quotes(content,key,routeParams);
     else if(group==='inbox')await window.ARTYViews.inbox(content,key,routeParams);
-    else if(group==='calendar')await window.ARTYViews.calendar(content,key,routeParams);
+    else if(group==='calendar')await window.ARTYCalendar.mount(content,key,routeParams);
     else if(key==='workspace')await window.ARTYWorkspace.mount(content,{integration:true});
     else if(key==='settingsTemplates')await window.ARTYViews.inbox(content,'templates',routeParams);
     else if(key==='automation')await window.ARTYManagement.automation(content);
     else if(key==='reports'&&allowed('leads'))await window.ARTYManagement.reports(content);
     else if(key==='tasks')await window.ARTYOperations.tasks(content);
+    else if(key==='overview')await window.ARTYDesk.home(content);
     else if(commerceSections.includes(key))await websiteList(content,key);
     else if(key==='team')team(content);
     else if(key==='system')await window.ARTYManagement.readiness(content);
@@ -392,12 +407,6 @@ function profileDialog() {
   element('p',body,{text:currentUser.email});
   button(body,T('Preferences','Préférences'),()=>{dialog.close();navigate('settings',true);},{icon:'settings'});
   button(body,T('Sign out','Déconnexion'),signOut,{icon:'exit'});
-}
-
-async function notificationDialog() {
-  const body=openDialog(T('Notifications','Notifications'));
-  try { await dashboard(body,'notifications'); }
-  catch(error){element('p',body,{class:'notice',role:'alert',text:error.message});}
 }
 
 function panelFor(parent, title, glyph, count) {
@@ -627,7 +636,19 @@ async function showDetail(content,{kind,id}) {
         ()=>window.ARTYSales.fromLegacy(kind==='events'?'event':record.kind,record.id).catch(error=>text(notice,error.message)),
         {icon:'opportunity'});
     }
-    if (kind==='events') eventEditor(stack,record);
+    if (kind==='events') {
+      if(record.crmCompletedAt)describe(details,[[T('Completed','Terminé'),date(record.crmCompletedAt)]]);
+      const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Toronto'}).format(new Date());
+      if(allowed('events')&&record.quoteConfirmedAt&&!record.crmCompletedAt&&record.preferredDate&&record.preferredDate<=day){
+        const status=element('p',details,{class:'notice',role:'alert'});
+        button(details,T('Mark event completed','Marquer l’événement comme terminé'),async event=>{
+          const control=event.currentTarget;control.disabled=true;
+          try{await api('/api/crm/website/events/'+encodeURIComponent(id)+'/complete','POST',{});await refreshWorkspace();}
+          catch(error){text(status,error.message);control.disabled=false;}
+        },{icon:'tasks'});
+      }
+      eventEditor(stack,record);
+    }
     if (record.tasks?.length) {
       const body=element('div',panelFor(stack,T('Follow-ups','Suivis'),'tasks'),{class:'detail-body'});
       for (const row of record.tasks) describe(body,[[date(row.dueAt),row.note || row.type]]);
@@ -753,49 +774,6 @@ function createDialog() {
   }
 }
 
-function searchDialog() {
-  const body=openDialog(T('Search workspace','Rechercher dans le CRM'));
-  const form=element('form',body,{class:'actions'});
-  const input=field(form,T('Search names, records or sections','Rechercher par nom, dossier ou section'),{attrs:{type:'search',maxlength:'120',autofocus:''}});
-  element('button',form,{class:'button primary',type:'submit',text:T('Search','Rechercher')});
-  const matches=element('div',body,{class:'rows','aria-live':'polite'});
-  let version=0;
-  form.onsubmit=async event=>{
-    event.preventDefault();
-    const request=++version;
-    const query=input.value.trim();
-    matches.replaceChildren();
-    const lower=query.toLowerCase();
-    for(const [key,meta] of navItems){
-      const label=T(meta.en,meta.fr);
-      if(canOpen(key)&&label.toLowerCase().includes(lower))
-        item(matches,{title:label},()=>{dialog.close();navigate(key,true);},meta.glyph);
-    }
-    if(query.length<2) return;
-    const encoded=encodeURIComponent(query);
-    const searches=commerceSections.filter(canOpen).map(kind=>api('/api/crm/website/'+kind+'?q='+encoded)
-      .then(rows=>rows.slice(0,5).map(row=>({kind,row}))));
-    if(allowed('leads')) for(const kind of ['company','contact','lead','opportunity']) {
-      searches.push(api(salesPath+'/records?kind='+kind+'&q='+encoded)
-        .then(data=>(data.records||[]).slice(0,5).map(row=>({kind,row,sales:true}))));
-    }
-    if(canOpen('quotes'))searches.push(window.ARTYViews.quoteData(query).then(rows=>rows.slice(0,7).map(row=>({kind:'quotes',row}))));
-    const result=await Promise.allSettled(searches);
-    if(request!==version||!dialog.open) return;
-    for(const group of result) {
-      if(group.status!=='fulfilled') continue;
-      for(const {kind,row,sales} of group.value) item(matches,{...row,title:row.title||row.name},()=>{
-        dialog.close();
-        if(sales) openRecordRoute(kind,row.id,{key:{company:'companies',contact:'contacts',lead:'leads',opportunity:'opportunities'}[kind]});
-        else if(kind==='quotes')openRecordRoute(row.pipeline==='event'?'events':'quote',row.id,{key:'quotes'});
-        else openWebsite(kind,row.id,row.title||row.name);
-      },sales?kind:navItems.get(kind).glyph);
-    }
-    if(!matches.children.length) element('p',matches,{class:'empty',text:T('No matches.','Aucun résultat.')});
-  };
-  input.focus();
-}
-
 window.ARTYCRM={
   section:key=>navigate(key),
   record:openRecordRoute,
@@ -812,7 +790,7 @@ window.ARTYCRM={
 window.addEventListener('keydown',event=>{
   if(currentUser&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
     event.preventDefault();
-    searchDialog();
+    toolbar?.search();
   }
   if(event.key==='Escape'&&mobileOpen) toggleSidebar();
 });

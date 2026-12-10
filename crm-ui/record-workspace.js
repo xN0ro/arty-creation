@@ -161,13 +161,53 @@
       if(opportunities.length===1)return useOpportunity(opportunities[0].id,action);
       pickOpportunity(action,null,{opportunities,defaults});
     }
-    button(actions,T('Send email','Envoyer un courriel'),()=>act('compose'),{icon:'inbox',class:'button primary'});
+    button(actions,T('Send email','Envoyer un courriel'),()=>record.kind==='contact'?
+      openRecordRoute('contactMail',record.id,{tab:'compose',replace:true}):act('compose'),{icon:'inbox',class:'button primary'});
     button(actions,T('Log call','Consigner un appel'),()=>log(record,'call',context),{icon:'contact'});
     button(actions,T('Add task','Ajouter une tâche'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
     button(actions,T('Schedule meeting','Planifier une rencontre'),()=>act('schedule'),{icon:'calendar'});
     button(actions,T('Create opportunity','Créer une opportunité'),()=>create('opportunity',defaults),{icon:'opportunity'});
     button(actions,T('Prepare quote','Préparer un devis'),()=>act('newQuote'),{icon:'quotes'});
     button(actions,T('Add note','Ajouter une note'),()=>log(record,'note',context));
+  }
+
+  function recommendation(host,next,record){
+    if(!next)return;
+    const copy={
+      contact:[T('Contact the customer','Contacter le client'),T('No outreach is recorded yet.','Aucune démarche n’est encore consignée.')],
+      waiting:[T('Set a follow-up','Prévoir un suivi'),T('Outreach is recorded. A customer reply has not been recorded.','Une démarche est consignée. Aucune réponse client n’est consignée.')],
+      overdue:[T('Follow up today','Effectuer le suivi aujourd’hui'),T('The opportunity’s follow-up date has passed.','La date de suivi de l’opportunité est dépassée.')],
+      reply:[T('Reply to the customer','Répondre au client'),T('A customer reply arrived after the last recorded outreach.','Une réponse client est arrivée après la dernière démarche consignée.')],
+      completeDraft:[T('Complete the quote draft','Terminer le brouillon du devis'),T('A proposal draft is ready to review.','Un brouillon de proposition est à réviser.')],
+      proposal:[T('Prepare a proposal','Préparer une proposition'),T('The current stage is ready for a proposal.','L’étape actuelle permet de préparer une proposition.')],
+      quoteSent:[T('Review the sent quote','Vérifier le devis envoyé'),T('The customer’s decision is still outstanding.','La décision du client est toujours attendue.')],
+      quoteViewed:[T('Follow up on the viewed quote','Faire un suivi sur le devis consulté'),T('The proposal was opened. The customer has not accepted it.','La proposition a été ouverte. Le client ne l’a pas acceptée.')],
+      revise:[T('Review requested changes','Examiner les modifications demandées'),T('The customer asked for changes to the quote.','Le client a demandé des modifications au devis.')],
+      payment:[T('Review payment status','Vérifier le statut du paiement'),T('The quote was accepted. Verified payment is still pending.','Le devis est accepté. Le paiement vérifié est toujours attendu.')],
+      renewQuote:[T('Review the expired quote','Vérifier le devis expiré'),T('The current proposal has expired.','La proposition actuelle est expirée.')],
+      meeting:[T('Review the scheduled meeting','Vérifier la rencontre planifiée'),T('A meeting is on your calendar.','Une rencontre figure dans votre calendrier.')],
+      confirmEvent:[T('Confirm event details','Confirmer les détails de l’événement'),T('Payment has been verified. The event still needs confirmation.','Le paiement est vérifié. L’événement doit être confirmé.')],
+      prepareEvent:[T('Prepare the event','Préparer l’événement'),T('Payment is verified and the event is confirmed.','Le paiement est vérifié et l’événement est confirmé.')],
+      eventComplete:[T('Create a post-event follow-up','Créer un suivi après l’événement'),T('An employee recorded that the event was completed.','Un membre de l’équipe a consigné la fin de l’événement.')],
+    }[next.code];
+    if(!copy)return;
+    const target=next.target;
+    const panel=element('section',host,{class:'next-action sheet'});
+    icon('next',panel);
+    const body=element('div',panel);
+    element('h2',body,{text:T('Next action','Prochaine action')});
+    element('p',body,{text:copy[1]});
+    if(next.at)element('small',body,{class:'dim',text:[next.recordId!==record.id&&next.recordName,date(next.at)].filter(Boolean).join(' · ')});
+    button(panel,copy[0],()=>{
+      if(target.action==='task')return window.ARTYOperations.taskEditor({linked:{id:next.recordId,kind:next.recordKind,name:next.recordName},refresh:refreshRecord});
+      if(target.action==='quote')return next.recordKind==='opportunity'?useOpportunity(next.recordId,'newQuote'):pickOpportunity('newQuote');
+      if(target.action==='contact'){
+        if(next.recordKind==='contact')return openRecordRoute('contactMail',next.recordId,{tab:'compose',replace:true});
+        if(next.recordKind==='opportunity'&&record.contactId)return useOpportunity(next.recordId,'compose');
+        return log({...record,id:next.recordId,kind:next.recordKind},'call',{});
+      }
+      return openRecordRoute(target.kind,target.id,{replace:true,tab:target.action==='calendar'?'calendar':target.thread?'mail':undefined,thread:target.thread});
+    },{class:'button'});
   }
 
   function timeline(host,record,context,websiteData){
@@ -335,6 +375,8 @@
     if(active==='files')return group(host,T('Contacts with sales files','Contacts et fichiers de vente'),'contact',related,
       row=>linkedSales({...row,kind:'contact'},{tab:'files'}),{map:row=>({...row,title:row.name})});
     const panel=sheet(host,T('Customer information','Informations client'),'contact');
+    const contextsForNext=await Promise.all(related.slice(0,10).map(row=>loadContext({...row,kind:'contact'})));
+    recommendation(host,contextsForNext.map(value=>value.next).filter(Boolean).sort((a,b)=>a.priority-b.priority)[0],{id:detail.id});
     const paid=customer.orders.filter(row=>['paid','refunded','partial_refund'].includes(row.paymentStatus));
     describe(panel,[[T('Email','Courriel'),customer.email],[T('Phone','Téléphone'),customer.phone],
       [T('Owner','Responsable'),customer.owner],[T('Purchase history','Historique d’achat'),money(paid.reduce((sum,row)=>sum+Number(row.total||0)-Number(row.refundedTotal||0),0))]]);
@@ -367,11 +409,12 @@
         ['mail','agreement','pipeline'].includes(detail.kind)&&record.kind!=='opportunity')
       throw new Error(T('Record unavailable.','Dossier indisponible.'));
     text(title,record.name);
-    if(detail.kind==='mail'){
+    if(detail.kind==='contactMail'&&record.kind!=='contact')throw new Error(T('Contact unavailable.','Contact indisponible.'));
+    if(['mail','contactMail'].includes(detail.kind)){
       const tab=detail.tab;
       const quoteUrl=pendingQuote?.id===record.id?pendingQuote.url:undefined;
       pendingQuote=undefined;
-      return window.ARTYWorkspace.mount(host,{id:record.id,tab:['schedule','calendar'].includes(tab)?'calendar':'mail',
+      return window.ARTYWorkspace.mount(host,{id:record.id,direct:detail.kind==='contactMail',tab:['schedule','calendar'].includes(tab)?'calendar':'mail',
         compose:tab==='compose',schedule:tab==='schedule',day:tab==='schedule'?detail.thread:undefined,quoteUrl,
         threadId:tab==='mail'?detail.thread:undefined,draftId:['drafts','scheduled','sent'].includes(tab)?detail.thread:undefined});
     }
@@ -393,6 +436,7 @@
     quickActions(host,record,context);
     recordTabs(host,detail,active);
     const body=element('div',host,{class:'record-body stack'});
+    if(active==='overview')recommendation(body,context.next,record);
     if(active==='files')return files(body,record);
     if(active==='orders')return commerce(body,await linkedWebsite(record));
     if(active==='activity'){
@@ -412,7 +456,8 @@
     }
     const info=sheet(body,T('Record information','Informations du dossier'),record.kind);
     describe(info,[[T('Owner','Responsable'),record.owner?.name],
-      [T('Status','Statut'),record.archived?T('Archived','Archivé'):window.ARTYSales.word(record.pipelineStage||record.details.stage||record.details.status||'')],
+      [T('Status','Statut'),record.archived?T('Archived','Archivé'):record.stageLabel?T(record.stageLabel.en,record.stageLabel.fr):
+        window.ARTYSales.word(record.pipelineStage||record.details.stage||record.details.status||'')],
       [T('Email','Courriel'),record.details.email],[T('Phone','Téléphone'),record.details.phone],
       [T('Company','Entreprise'),record.parents.find(row=>row.kind==='company')?.name],
       [T('Role','Poste'),record.details.title],[T('Website','Site Web'),record.details.website],

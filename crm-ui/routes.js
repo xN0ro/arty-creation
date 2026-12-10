@@ -81,7 +81,7 @@ function routeURL(key,params) {
 function detailFromRoute(params) {
   const kind=params.get('kind'),id=params.get('record');
   if (!id || id.length>240) return null;
-  if (['company','contact','opportunity','lead','pipeline','quote','agreement','mail'].includes(kind)) {
+  if (['company','contact','opportunity','lead','pipeline','quote','agreement','mail','contactMail'].includes(kind)) {
     if (!quoteIdRule.test(id) || !allowed('leads')) return null;
     return {kind,id,tab:params.get('detail')||'',thread:params.get('thread')||''};
   }

@@ -121,17 +121,29 @@ before(async()=>{
       }
     }
     if(url.hostname==='www.googleapis.com'){
-      const base='/calendar/v3/calendars/primary/events';
-      assert(url.pathname.startsWith(base));
-      const id=url.pathname.slice(base.length+1);
+      if(url.pathname==='/calendar/v3/users/me/calendarList')return reply({items:[
+        {id:'primary',summary:'Work calendar',primary:true,accessRole:'owner'},
+        {id:'studio-calendar',summary:'Studio meetings',accessRole:'writer',timeZone:'America/Toronto'},
+        {id:'read-only-calendar',summary:'Read only',accessRole:'reader'},
+      ]});
+      const match=url.pathname.match(/^\/calendar\/v3\/calendars\/([^/]+)\/events(?:\/(.+))?$/);
+      assert(match);
+      const [,calendar,id]=match;
+      const entryKey=(id)=>calendar+':'+id;
       if(['POST','PATCH','DELETE'].includes(options.method))assert.equal(url.searchParams.get('sendUpdates'),'none');
-      if(options.method==='GET'){assert(id,'Calendar collection reads are disallowed');return events.has(id)?reply(events.get(id)):reply({},404);}
-      if(options.method==='DELETE'){events.delete(id);return new Response(null,{status:204});}
+      if(options.method==='GET'){
+        if(id)return events.has(entryKey(id))?reply(events.get(entryKey(id))):reply({},404);
+        assert.equal(url.searchParams.get('singleEvents'),'true');
+        return reply({items:[...events].filter(([key])=>key.startsWith(calendar+':')).map(([,row])=>row)});
+      }
+      const existing=events.get(entryKey(id));
+      if(options.headers['If-Match']&&options.headers['If-Match']!==existing?.etag)return reply({},412);
+      if(options.method==='DELETE'){events.delete(entryKey(id));return new Response(null,{status:204});}
       const value=JSON.parse(options.body);
       assert(!Object.hasOwn(value,'attendees'));
       const eventId=id||value.id;
-      const saved={...value,id:eventId,htmlLink:'https://calendar.google.com/calendar/event?eid='+eventId};
-      events.set(eventId,saved);
+      const saved={...existing,...value,id:eventId,etag:'"'+crypto.randomUUID()+'"',htmlLink:'https://calendar.google.com/calendar/event?eid='+eventId};
+      events.set(entryKey(eventId),saved);
       return reply(saved);
     }
     assert.fail('Unexpected end point '+url.origin+url.pathname);
@@ -302,6 +314,56 @@ test('individual Calendar events are idempotent, scoped and leave the shared con
   await tick();
   assert.equal(events.size,0);
   assert.equal(app.readDB().crmIntegrations.googleCalendar.fixtureEvent,'calendar-legacy-id');
+});
+
+test('Calendar lists authorized calendars, reconciles Google changes and uses ETags for mutations',async()=>{
+  const hub=workspace+'/google-calendar';
+  const calendars=await call(hub+'/calendars');
+  assert.equal(calendars.calendars.find(row=>row.id==='studio-calendar').role,'writer');
+  const day=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+  const range=hub+'/range?calendarId=studio-calendar&start='+day(-1)+'&end='+day(4)+'&tz=America%2FToronto';
+  const startsAt=new Date(Date.now()+86400000).toISOString(),endsAt=new Date(Date.now()+88200000).toISOString();
+  const id=crypto.randomUUID();
+  const values={opportunityId:null,title:'CRM staff appointment',kind:'meeting',startsAt,endsAt,revision:0,reminderMinutes:15,sync:true};
+  await call(workspace+'/calendar/'+id,put({...values,calendarId:'read-only-calendar'},404));
+  await call(workspace+'/calendar/'+id,put({...values,calendarId:'studio-calendar'}));
+  await tick();
+  const [key,created]=[...events].find(([,row])=>row.extendedProperties?.private?.artyWorkspaceId===id);
+  const external={id:'recurring-instance-1',summary:'Google meeting instance',recurringEventId:'weekly',iCalUID:'fixture-weekly',
+    originalStartTime:{dateTime:startsAt},etag:'"remote-v1"',start:{dateTime:startsAt},end:{dateTime:endsAt},organizer:{self:true}};
+  events.set('studio-calendar:'+external.id,external);
+  const shown=await call(range);
+  assert.equal(shown.events.filter(row=>row.linkedId===id).length,1);
+  assert.equal(shown.events.find(row=>row.id===external.id).recurring,true);
+  const externalEdit={id:external.id,etag:external.etag,calendarId:'studio-calendar',title:'Edited from CRM',startsAt,endsAt};
+  assert.equal((await call(hub+'/event',{method:'PATCH',body:externalEdit})).title,'Edited from CRM');
+  await call(hub+'/event',{method:'PATCH',body:externalEdit,code:409});
+  const updatedAt=new Date(Date.now()+2*86400000).toISOString();
+  events.set(key,{...created,summary:'Edited in Google',etag:'"remote-v2"',start:{dateTime:updatedAt},
+    end:{dateTime:new Date(Date.parse(updatedAt)+1800000).toISOString()}});
+  await call(range);
+  const pulled=await call(workspace+'/calendar/'+id);
+  assert.equal(pulled.title,'Edited in Google');
+  assert.equal(pulled.startsAt,updatedAt);
+  events.delete(key);
+  await call(range);
+  assert.equal((await call(workspace+'/calendar/'+id)).status,'cancelled');
+  events.delete('studio-calendar:'+external.id);
+  await call(workspace+'/calendar/'+id,{actor:'other',code:404});
+});
+
+test('a standalone contact can draft and send with the same account and ownership checks',async()=>{
+  const id=crypto.randomUUID();
+  const data={revision:0,contactId:contact.id,subject:'Message for the contact',html:'<p>Review this message.</p>',to:[contactEmail]};
+  await call(pathFor(id),{actor:'other',...put(data,404)});
+  const draft=await call(pathFor(id),put(data));
+  const mailbox=await call(workspace+'/contacts/'+contact.id+'/mail');
+  assert(mailbox.drafts.some(row=>row.id===id));
+  assert.equal((await call(pathFor(id))).opportunityId,null);
+  await call(pathFor(draft.id)+'/send',post({revision:draft.revision},202));
+  await tick();
+  assert.equal((await call(pathFor(id))).status,'sent');
+  assert((await call(workspace+'/outbox?view=sent')).messages.some(row=>row.id===id&&row.contactId===contact.id));
 });
 
 test('expired Google consent pauses delivery until the same staff member reconnects',async()=>{

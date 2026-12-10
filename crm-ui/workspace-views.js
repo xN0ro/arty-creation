@@ -39,33 +39,13 @@
     return row.pipeline==='event' ? openRecordRoute('events',row.id) : openRecordRoute('quote',row.id);
   }
 
-  async function quotePage(query,agreements=false,pipeline='',page=1) {
-    const params=new URLSearchParams({q:query||'',page});
-    const sources=[];
-    if(allowed('leads')&&(pipeline!=='event'||agreements))sources.push(api(salesPath+(agreements?'/agreement-directory':'/quote-directory')+
-      '?'+params+'&pipeline='+encodeURIComponent(pipeline)));
-    if(!agreements&&(!pipeline||pipeline==='event')&&canOpen('events'))sources.push(api('/api/crm/website/events?quotes=1&'+params));
-    const results=await Promise.all(sources);
-    return {records:results.flatMap(result=>result.records).sort(byDate),more:results.some(result=>result.more)};
+  function quotePage(query,agreements=false,pipeline='',page=1,status='',signal) {
+    const params=new URLSearchParams({q:query||'',page,pipeline,status,includeEvents:'1'});
+    const base=allowed('leads')?salesPath+(agreements?'/agreement-directory':'/quote-directory')+'?':'/api/crm/website/events?quotes=1&';
+    return api(base+params,'GET',undefined,{signal});
   }
-  function byDate(a,b){
-    return (Date.parse(b.date)||0)-(Date.parse(a.date)||0)||String(a.id||a.opportunityId).localeCompare(String(b.id||b.opportunityId));
-  }
-  async function quoteData(query) {
-    return (await quotePage(query)).records;
-  }
-
-  function quoteState(row) {
-    if(['cancelled','declined','expired'].includes(row.status))return row.status;
-    if(row.payment==='paid'||row.status==='fully_paid')return 'paid';
-    if(row.payment==='refunded'||row.status==='refunded')return 'refunded';
-    if(row.status==='draft')return 'draft';
-    if(row.changed||row.status==='modification_requested')return 'changes';
-    if(row.expiresOn&&Date.parse(row.expiresOn+(row.expiresOn.length===10?'T23:59:59-05:00':''))<Date.now()&&
-      !['paid','refunded'].includes(row.payment))return 'expired';
-    if(row.status==='payment_pending'||row.status==='accepted'&&row.pipeline!=='partnership'||
-      ['pending','processing'].includes(row.payment))return 'pending';
-    return row.status==='issued'?'issued':row.status;
+  async function quoteData(query,signal) {
+    return (await quotePage(query,false,'',1,'',signal)).records;
   }
 
   async function quotes(host,key,params) {
@@ -87,54 +67,39 @@
     element('button',toolbar,{type:'submit',class:'button',text:T('Apply','Appliquer')});
     if(allowed('leads'))button(toolbar,T('Create quote','Créer un devis'),()=>window.ARTYRecord.pickOpportunity('newQuote'),{icon:'add',class:'button primary'});
     const results=element('div',host);
-    let list=[],page=Number(params.get('page'))||1,sourcePage=0,more=false,epoch=0;
-    function display() {
+    let page=Number(params.get('page'))||1,epoch=0;
+    function display({records,more}) {
       results.replaceChildren();
-      const rows=list.filter(row=>!pipeline.value||pipeline.value===row.pipeline).filter(row=>{
-        if(!status.value)return true;
-        const state=agreements?row.status:quoteState(row);
-        if(status.value==='sent')return ['sent','viewed','issued','changes','accepted','pending','paid'].includes(state);
-        if(status.value==='issued')return ['sent','viewed','issued'].includes(state);
-        return status.value===state;
-      });
-      if(!rows.length)empty(results,'No matching records in loaded results.','Aucun résultat parmi les dossiers chargés.');
+      if(!records.length)empty(results,'No matching records.','Aucun dossier trouvé.');
       else {
       const body=table(results,agreements?[T('Agreement','Entente'),T('Opportunity','Opportunité'),T('Status','Statut'),T('Renewal','Renouvellement')]:
         [T('Quote','Devis'),T('Customer','Client'),T('Type','Type'),T('Status','Statut'),T('Amount','Montant')]);
-      for(const row of rows.slice((page-1)*25,page*25)){
+      for(const row of records){
         const line=element('tr',body);
         button(element('td',line),row.title||row.reference||T('Proposal','Proposition'),
           ()=>agreements?openRecordRoute('agreement',row.opportunityId):openQuote(row),{class:'text-button'});
         element('td',line,{text:row.customer||'—'});
         if(!agreements)element('td',line,{text:business()[row.pipeline]||'—'});
-        element('span',element('td',line),{class:'pill',text:(stateLabels[agreements?row.status:quoteState(row)]||'—')+
+        element('span',element('td',line),{class:'pill',text:(stateLabels[row.state||row.status]||'—')+
           (row.confirmed?' · '+stateLabels.confirmed:'')});
         element('td',line,{text:agreements?date(row.renewOn)||'—':row.totalCents?money(row.totalCents/100):'—'});
       }
       }
-      pages(results,page,rows.length>page*25,value=>{page=value;updateViewParams({page:page===1?'':page});display();});
-      if(more)button(results,T('Load older records','Charger les dossiers antérieurs'),()=>void load(false),{class:'button'});
+      pages(results,page,more,value=>{page=value;updateViewParams({page:page===1?'':page});void load();});
     }
-    async function load(reset=true) {
+    async function load() {
       const request=++epoch;
-      if(reset){sourcePage=0;list=[];}
       results.replaceChildren();
       const pending=loading(results);
       try{
-        do {
-          const value=await quotePage(query.value.trim(),agreements,pipeline.value,sourcePage+1);
-          if(request!==epoch||!results.isConnected)return;
-          sourcePage++;more=value.more;
-          list=[...new Map([...list,...value.records].map(row=>[(row.pipeline||'agreement')+':'+(row.id||row.opportunityId),row])).values()].sort(byDate);
-        }while(reset&&more&&sourcePage<Math.ceil(page*25/40));
-        page=Math.min(page,Math.max(1,Math.ceil(list.length/25)));
-        display();
+        const value=await quotePage(query.value.trim(),agreements,pipeline.value,page,status.value);
+        if(request===epoch&&results.isConnected)display(value);
       }catch(error){if(request===epoch)element('p',results,{class:'notice',role:'alert',text:error.message});}
       finally{pending.remove();}
     }
     toolbar.onsubmit=event=>{event.preventDefault();page=1;updateViewParams({q:query.value.trim(),pipeline:pipeline.value,status:status.value,page:''});void load();};
     pipeline.onchange=()=>{page=1;updateViewParams({pipeline:pipeline.value,page:''});void load();};
-    status.onchange=()=>{page=1;updateViewParams({status:status.value,page:''});display();};
+    status.onchange=()=>{page=1;updateViewParams({status:status.value,page:''});void load();};
     await load();
   }
 
@@ -209,7 +174,8 @@
         }
         if(!conversations)element('p',preview,{class:'message-preview',text:new DOMParser().parseFromString(entry.content?.html||'','text/html').body.textContent});
         button(preview,conversations?T('Open conversation','Ouvrir la conversation'):T('Open message','Ouvrir le message'),
-          ()=>openRecordRoute('mail',row.opportunityId,{tab:conversations?'mail':key,thread:row.id}),{icon:'next'});
+          ()=>openRecordRoute(row.opportunityId?'mail':'contactMail',row.opportunityId||row.contactId,
+            {tab:conversations?'mail':key,thread:row.id}),{icon:'next'});
       }catch(error){if(selection===id)element('p',preview,{class:'notice',role:'alert',text:error.message});}
     }
     const prompt=element('div',preview,{class:'preview-empty'});
@@ -218,96 +184,5 @@
     await load();
   }
 
-  const keyOf=day=>day.toISOString().slice(0,10);
-  function calendarDay(raw) {
-    const value=/^\d{4}-\d{2}-\d{2}$/.test(raw||'')?new Date(raw+'T12:00:00Z'):null;
-    return value&&Number.isFinite(+value)?value:new Date((new Intl.DateTimeFormat('en-CA',{timeZone:'America/Toronto'}).format(new Date()))+'T12:00:00Z');
-  }
-  function offset(day,n) {
-    const value=new Date(day);value.setUTCDate(value.getUTCDate()+n);return value;
-  }
-  function startWeek(day){return offset(day,-((day.getUTCDay()+6)%7));}
-  function displayDate(day,options){return new Intl.DateTimeFormat(T('en-CA','fr-CA'),{...options,timeZone:'UTC'}).format(day);}
-  function openActivity(row) {
-    if(row.kind==='event')return openRecordRoute('events',row.id);
-    if(row.kind==='task')return row.recordId?openRecordRoute(row.recordKind,row.recordId,{tab:'activity'}):navigate('tasks');
-    return openRecordRoute('mail',row.opportunityId,{tab:'calendar'});
-  }
-
-  async function calendar(host,key,params) {
-    let selected=calendarDay(params.get('date'));
-    let mode=params.get('filter')||'';
-    let epoch=0;
-    const toolbar=element('div',host,{class:'workspace-toolbar calendar-toolbar'});
-    const caption=element('h2',toolbar);
-    const controls=element('div',toolbar,{class:'actions'});
-    const movement=n=>{selected=step(n);update();};
-    button(controls,T('Previous period','Période précédente'),()=>movement(-1),{class:'button calendar-previous',icon:'next',iconOnly:true});
-    button(controls,T('Today','Aujourd’hui'),()=>{selected=calendarDay();update();});
-    button(controls,T('Next period','Période suivante'),()=>movement(1),{class:'button',icon:'next',iconOnly:true});
-    const filter=field(toolbar,T('Type','Type'),{tag:'select'});
-    for(const [id,name] of [['',T('All activity','Toutes les activités')],['meeting',T('Meetings','Rencontres')],
-      ['followups',T('Follow-ups','Suivis')],['event',T('Events','Événements')]])option(filter,id,name);
-    filter.value=mode;
-    filter.onchange=()=>{mode=filter.value;update();};
-    if(allowed('leads'))button(toolbar,T('Schedule activity','Planifier une activité'),()=>window.ARTYRecord.pickOpportunity('schedule',keyOf(selected)),{class:'button primary',icon:'add'});
-    const area=element('div',host,{class:'calendar-area'});
-    function step(n) {
-      if(key==='calendarMonth'||key==='calendarAgenda')return new Date(Date.UTC(selected.getUTCFullYear(),selected.getUTCMonth()+n,1,12));
-      return offset(selected,n*(key==='calendarWeek'?7:1));
-    }
-    function update(){updateViewParams({date:keyOf(selected),filter:mode});void load();}
-    async function load() {
-      const request=++epoch;
-      const monthStart=new Date(Date.UTC(selected.getUTCFullYear(),selected.getUTCMonth(),1,12));
-      const monthEnd=new Date(Date.UTC(selected.getUTCFullYear(),selected.getUTCMonth()+1,0,12));
-      const month=key==='calendarMonth',week=key==='calendarWeek',day=key==='calendarDay';
-      const start=month?startWeek(monthStart):week?startWeek(selected):day?selected:monthStart;
-      const end=month?offset(start,41):week?offset(start,6):day?selected:monthEnd;
-      title(caption,month||key==='calendarAgenda'?displayDate(selected,{month:'long',year:'numeric'}):
-        displayDate(start,{month:'short',day:'numeric'})+(week?' – '+displayDate(end,{month:'short',day:'numeric'}):''));
-      area.replaceChildren();
-      const pending=loading(area);
-      try{
-        const period=new URLSearchParams({start:keyOf(start),end:keyOf(end)});
-        const [cal,events]=await Promise.all([allowed('leads')?api(salesPath+'/calendar-range?'+period):[],
-          canOpen('events')?api('/api/crm/website/events?'+period):[]]);
-        if(epoch!==request||!area.isConnected)return;
-        const entries=[...cal,...events.map(row=>({...row,kind:'event',day:row.date}))].filter(row=>!mode||
-          (mode==='followups'?['followup','reminder','task'].includes(row.kind):mode===row.kind));
-        const grouped=new Map();
-        for(const entry of entries){if(!grouped.has(entry.day))grouped.set(entry.day,[]);grouped.get(entry.day).push(entry);}
-        if(month||week){
-          const scroll=element('div',area,{class:'calendar-scroll sheet',role:'region','aria-label':T('Calendar grid','Grille du calendrier'),tabindex:'0'});
-          const grid=element('div',scroll,{class:'calendar-grid'+(week?' week':'')});
-          for(let i=0;i<7;i++)element('div',grid,{class:'calendar-weekday',text:displayDate(offset(start,i),{weekday:'short'})});
-          for(let i=0;i<(month?42:7);i++){
-            const date=offset(start,i),key=keyOf(date);
-            const cell=element('section',grid,{class:'calendar-cell'+(month&&date.getUTCMonth()!==selected.getUTCMonth()?' outside':'')});
-            const dateButton=button(cell,String(date.getUTCDate()),()=>navigate('calendarDay',true,null,{params:{date:key,filter:mode}}),{class:'date-cell-button'});
-            dateButton.setAttribute('aria-label',displayDate(date,{dateStyle:'full'}));
-            if(key===keyOf(calendarDay()))dateButton.setAttribute('aria-current','date');
-            for(const row of (grouped.get(key)||[]).slice(0,month?3:12)){
-              const event=button(cell,row.title,()=>openActivity(row),{class:'calendar-entry'});
-              event.dataset.kind=row.kind;
-            }
-            const remaining=(grouped.get(key)||[]).length-(month?3:12);
-            if(remaining>0)button(cell,T(remaining+' more',remaining+' de plus'),()=>navigate('calendarDay',true,null,{params:{date:key,filter:mode}}),{class:'text-button'});
-          }
-        }else{
-          const sheet=element('div',area,{class:'sheet'});
-          if(!entries.length)empty(sheet,'No activities in this period.','Aucune activité pour cette période.');
-          for(const [day,records] of [...grouped].sort(([a],[b])=>a.localeCompare(b))){
-            element('h3',sheet,{class:'agenda-day',text:displayDate(calendarDay(day),{dateStyle:'full'})});
-            for(const row of records)item(sheet,{title:row.title,subtitle:row.name||'',badge:row.syncState==='synced'?T('Synced','Synchronisé'):''},
-              ()=>openActivity(row),row.kind==='task'?'tasks':'calendar');
-          }
-        }
-      }catch(error){if(request===epoch)element('p',area,{class:'notice',role:'alert',text:error.message});}
-      finally{pending.remove();}
-    }
-    await load();
-  }
-
-  window.ARTYViews={quotes,inbox,calendar,quoteData,openQuote};
+  window.ARTYViews={quotes,inbox,quoteData,openQuote};
 })();

@@ -22,7 +22,8 @@ function mail(pool,connections) {
   }
 
   async function active(person,saved,client=pool) {
-    const context=await content.salesContact(client,person,saved.opportunity_id);
+    const context=saved.opportunity_id?await content.salesContact(client,person,saved.opportunity_id):
+      await content.directContact(client,person,saved.contact_id);
     if(context.contact.id!==saved.contact_id||context.email!==saved.contact_email) f.missing();
     return context;
   }
@@ -41,12 +42,14 @@ function mail(pool,connections) {
   }
 
   async function edit(person,id,input) {
-    const draft=content.safeDraft(input), opportunityId=f.uuid(input.opportunityId), cfg=google.config();
+    const draft=content.safeDraft(input), opportunityId=input.opportunityId?f.uuid(input.opportunityId):null, cfg=google.config();
+    const contactId=opportunityId?null:f.uuid(input.contactId);
+    if(!opportunityId&&draft.mode!=='new')f.invalid();
     if(!cfg)throw new f.SalesError(503,'Workspace is not configured.', 'Workspace n’est pas configuré.');
     return transaction(pool,async client=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 4422)',[person.id]);
       const current=connections.checkMember(person.id);
-      const context=await content.salesContact(client,current,opportunityId);
+      const context=opportunityId?await content.salesContact(client,current,opportunityId):await content.directContact(client,current,contactId);
       const {rows:[existing]}=await client.query(`SELECT * FROM ${table} WHERE user_id=$1 AND id=$2`,[person.id,id]);
       if(existing&&(input.revision!==existing.revision||existing.status!=='draft'||existing.opportunity_id!==opportunityId||
         existing.contact_id!==context.contact.id||existing.contact_email!==context.email))busy();
@@ -67,7 +70,7 @@ function mail(pool,connections) {
           if(draft.mode==='reply_all') draft.cc=[...new Set([...h.from,...h.to,...h.cc,...draft.cc])].filter(email=>email!==current.email&&email!==context.email).slice(0,11);
         }
       }
-      await content.files(client,opportunityId,draft.attachments);
+      await content.files(client,opportunityId||contactId,draft.attachments);
       const {rows:[saved]}=await client.query(`INSERT INTO ${table} (user_id,id,opportunity_id,contact_id,contact_email,content,rfc_message_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id,id) DO UPDATE SET content=excluded.content,revision=${table}.revision+1,updated_at=now()
         RETURNING *`,[person.id,id,opportunityId,context.contact.id,context.email,draft,'<arty-'+id+'@'+cfg.domain+'>']);
@@ -79,12 +82,12 @@ function mail(pool,connections) {
     const saved=await row(person.id,id);
     await active(person,saved);
     const {forward,...fields}=saved.content;
-    return {...summary(saved),opportunityId:saved.opportunity_id,content:fields};
+    return {...summary(saved),opportunityId:saved.opportunity_id,contactId:saved.contact_id,content:fields};
   }
 
   async function list(person,context) {
-    const {rows}=await pool.query(`SELECT * FROM ${table} WHERE user_id=$1 AND opportunity_id=$2 AND contact_id=$3 AND contact_email=$4
-      ORDER BY updated_at DESC,id LIMIT 50`,[person.id,context.opportunity.id,context.contact.id,context.email]);
+    const {rows}=await pool.query(`SELECT * FROM ${table} WHERE user_id=$1 AND opportunity_id IS NOT DISTINCT FROM $2::uuid AND contact_id=$3 AND contact_email=$4
+      ORDER BY updated_at DESC,id LIMIT 50`,[person.id,context.opportunity?.id||null,context.contact.id,context.email]);
     return rows.map(summary);
   }
 
@@ -108,7 +111,7 @@ function mail(pool,connections) {
       const recipients=new Set([...d.to,...d.cc,...d.bcc]);
       if(!d.to.length||!d.subject||!content.plain(d.html)||(d.mode!=='forward'&&!d.to.includes(context.email))||recipients.size>12)
         f.conflict('Enter a subject, message, and valid To address for the linked contact.', 'Saisissez un objet, un message et une adresse pour le contact associé.');
-      await content.files(client,saved.opportunity_id,d.attachments);
+      await content.files(client,saved.opportunity_id||saved.contact_id,d.attachments);
       const {rows:[next]}=await client.query(`UPDATE ${table} SET status='queued',send_at=$3,error_code=NULL,updated_at=now()
         WHERE user_id=$1 AND id=$2 RETURNING *`,[person.id,id,sendAt]);
       return summary(next);
@@ -130,7 +133,7 @@ function mail(pool,connections) {
       const {rowCount}=await client.query(`UPDATE ${table} SET status='sent',provider_id=$3,thread_id=$4,error_code=NULL,updated_at=now()
         WHERE user_id=$1 AND id=$2 AND status IN ('sending','uncertain')`,[saved.user_id,saved.id,result.id,result.threadId]);
       if(!rowCount)return;
-      await writeHistory(client,{actorId:saved.user_id},saved.opportunity_id,'workspaceMailSent');
+      await writeHistory(client,{actorId:saved.user_id},saved.opportunity_id||saved.contact_id,'workspaceMailSent');
       const d=saved.content;
       if(d.mode!=='forward'||d.to.includes(saved.contact_email))await client.query(`INSERT INTO ${threads} (user_id,provider_id,opportunity_id,subject)
         SELECT user_id,$3,opportunity_id,$4 FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2 AND contact_email=$5 AND active
@@ -152,7 +155,7 @@ function mail(pool,connections) {
     try{
       const link=await connections.linked(saved.user_id,'send');
       eligible(await active(link.person,saved));
-      const sources=await content.files(pool,saved.opportunity_id,saved.content.attachments,true);
+      const sources=await content.files(pool,saved.opportunity_id||saved.contact_id,saved.content.attachments,true);
       const draft=saved.content.forward?{...saved,content:{...saved.content,html:saved.content.html+saved.content.forward}}:saved;
       const raw=await content.mime(draft,link,sources);
       dispatched=true;

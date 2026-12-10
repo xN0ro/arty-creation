@@ -157,9 +157,12 @@ function createService(pool, authorize, readDb) {
       WHERE id=ANY($1::uuid[]) AND ($2 OR owner_user_id=ANY($3::text[]))`,
     [[row.company_id, row.contact_id].filter(Boolean), latest.scope.all, latest.ids]);
     const [display] = await applyProgress(pool,latest,[row],readDb());
+    const stage=display.pipeline_id&&display.stage_id?await pool.query(
+      'SELECT name_en AS en,name_fr AS fr FROM arty_crm.sales_stage WHERE pipeline_id=$1 AND id=$2',[display.pipeline_id,display.stage_id]):null;
     ensureScope(latest, authorize(actor));
     return {
       ...present(display, latest),
+      stageLabel:stage?.rows[0]||null,
       companyId: parents.find(link => link.id === row.company_id)?.id || '',
       contactId: parents.find(link => link.id === row.contact_id)?.id || '',
       parents: parents.map(link => scopedLink(link, latest)),

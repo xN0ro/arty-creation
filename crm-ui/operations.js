@@ -74,7 +74,8 @@
     try {team=await api(salesPath+'/team');}
     catch(error) {if(host.isConnected)element('p',host,{class:'status',role:'status',text:error.message});return;}
     if(!host.isConnected)return;
-    let completed=false;
+    let completed=!record&&routeParams.get('done')==='1';
+    if(!record&&routeParams.get('team')==='1')mine=false;
     const redraw=async()=>{
       const options=new URLSearchParams({team:mine?'0':'1',completed:completed?'1':'0'});
       if(record)options.set('record',record.id);
@@ -87,16 +88,18 @@
       const actions=element('div',panel,{class:'detail-body actions'});
       button(actions,T('Add task','Ajouter une tâche'),()=>taskEditor({linked:record,team,refresh:redraw}),{class:'button primary',icon:'add'});
       if(team.canAssign&&!record&&!todayOnly)button(actions,mine?T('Show team tasks','Voir les tâches de l’équipe'):T('Show my tasks','Voir mes tâches'),()=>{
-        mine=!mine;redraw().catch(error=>text(problem,error.message));
+        mine=!mine;updateViewParams({team:mine?'':'1',task:''});redraw().catch(error=>text(problem,error.message));
       });
       if(!todayOnly)button(actions,completed?T('Show open tasks','Voir les tâches ouvertes'):T('Show completed','Voir les tâches terminées'),()=>{
-        completed=!completed;redraw().catch(error=>text(problem,error.message));
+        completed=!completed;
+        if(!record)updateViewParams({done:completed?'1':'',task:''});
+        redraw().catch(error=>text(problem,error.message));
       });
       if(compact)button(actions,T('Open tasks','Ouvrir les tâches'),()=>navigate('tasks',true));
       const problem=element('p',panel,{class:'notice',role:'alert'});
       if(!rows.length)element('p',panel,{class:'empty',text:completed?T('No completed tasks.','Aucune tâche terminée.'):T('No open tasks.','Aucune tâche ouverte.')});
       for(const task of rows){
-        const row=element('div',panel,{class:'operation-row'});
+        const row=element('div',panel,{class:'operation-row',id:'task-'+task.id,tabindex:'-1'});
         const name=element('div',row,{class:'row-main'});
         element('strong',name,{text:task.title});
         element('small',name,{text:[task.record?.name,date(task.dueOn),task.assignee,task.automated&&T('Automation','Automatisation')].filter(Boolean).join(' · ')});
@@ -110,6 +113,11 @@
           });
           await redraw();
         }),{icon:'tasks'});
+        if(!record&&routeParams.get('task')===task.id){
+          row.classList.add('task-target');
+          row.focus({preventScroll:true});
+          row.scrollIntoView({block:'nearest'});
+        }
       }
     };
     try {await redraw();}
