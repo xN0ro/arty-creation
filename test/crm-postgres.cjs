@@ -3,6 +3,7 @@
 const { test, after, before } = require('node:test');
 const assert = require('node:assert/strict');
 const { createPool, migrate, transaction } = require('../db/postgres');
+const { prepareDatabase, verifySchema, checksums } = require('../scripts/crm-prepare-production.cjs');
 const { summarize, importSnapshot, verify } = require('../db/legacy-import');
 const fixture = require('./fixtures/crm-legacy.sample.json');
 
@@ -12,6 +13,11 @@ if (url.protocol !== 'postgresql:' || !['127.0.0.1','localhost'].includes(url.ho
 }
 const pool = createPool(url.href);
 before(async()=>{
+  const name=url.pathname.slice(1);
+  const result=await prepareDatabase(pool,name);
+  assert.equal(result.verified,checksums().length);
+  assert.deepEqual(await prepareDatabase(pool,name),{applied:0,verified:checksums().length});
+  await assert.rejects(prepareDatabase(pool,'unrelated_database'),/Unexpected or unrelated database/);
   await Promise.all([migrate(pool),migrate(pool)]);
 });
 after(()=>pool.end());
@@ -57,4 +63,23 @@ test('verification rejects changed source records and a failed transaction leave
     await verify(client,fixture);
   }),/did not reconcile/);
   assert.equal((await transaction(pool,client=>verify(client,fixture))).amounts['CAD/live'].order_total,'10550');
+});
+
+
+test('production schema verification catches a changed checksum and unexpected non-CRM tables',async()=>{
+ const name=url.pathname.slice(1);
+ assert.equal(await verifySchema(pool,name),checksums().length);
+ await pool.query('CREATE TABLE public.crm_preparation_unrelated_fixture(id integer)');
+ try{
+   await assert.rejects(prepareDatabase(pool,name),/Unexpected or unrelated database/);
+ }finally{
+   await pool.query('DROP TABLE public.crm_preparation_unrelated_fixture');
+ }
+ await transaction(pool,async client=>{
+   const expected=checksums()[0];
+   await client.query('UPDATE arty_crm.schema_migration SET checksum=$2 WHERE name=$1',[expected.name,'fixture-invalid-checksum']);
+   await assert.rejects(verifySchema(client,name),/migration history does not match/);
+   await client.query('UPDATE arty_crm.schema_migration SET checksum=$2 WHERE name=$1',[expected.name,expected.checksum]);
+ });
+ assert.equal(await verifySchema(pool,name),checksums().length);
 });

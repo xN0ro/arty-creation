@@ -16,6 +16,8 @@ function configuration(env=process.env){
  if(env.ARTY_CRM_PREPARE_DATABASE!=='1'||env.RENDER!=='true'||
     env.RENDER_GIT_BRANCH!=='main'||env.RENDER_SERVICE_ID!==expectedService)
    throw Error('Production preparation requires the approved main Render service.');
+ if(env.ARTY_CRM_BACKUP_CONFIRMED!=='1')
+   throw Error('Confirm a protected independent website backup before preparation.');
  if(env.ARTY_CRM_ENABLED!=='0'||env.ARTY_CRM_QUOTE_PAYMENTS!=='0'||
     env.ARTY_CRM_LIVE_PAYMENTS_APPROVED!=='0'||env.ARTY_CRM_AUTOMATION_ENABLED!=='0')
    throw Error('Keep CRM, live payments and automation disabled during preparation.');
