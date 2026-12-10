@@ -14,7 +14,7 @@
 
   function editor(host,record,existing,kit,show) {
     const { T,el,field,fill,select,button,run,submit,json }=kit;
-    const doc=existing?.document||{};
+    const doc=existing?.document||record.customerDefaults||{};
     const form=el('form',host,{className:'crm-pipeline-editor'});
     const grid=el('div',form,{className:'crm-pipeline-fields'});
     const title=field(grid,T('Quote title','Titre du devis'),{value:doc.title||record.name,required:true,maxLength:180});

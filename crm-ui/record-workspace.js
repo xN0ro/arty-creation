@@ -92,6 +92,7 @@
   }
 
   function pickOpportunity(action,day,options={}){
+    if(action==='newQuote')return pickLead(options);
     const body=openDialog(T('Choose an opportunity','Choisir une opportunité'));
     const form=element('form',body,{class:'workspace-toolbar'});
     const query=field(form,T('Search opportunities','Rechercher les opportunités'),{attrs:{type:'search',maxlength:120}});
@@ -118,6 +119,111 @@
     button(body,T('New opportunity','Nouvelle opportunité'),()=>create('opportunity',{...options.defaults,after:action,day}),{icon:'add'});
     query.focus();
     void load();
+  }
+
+  function pickLead(){
+    const host=openDialog(T('Select a lead for the quote','Sélectionner un prospect pour le devis'));
+    const form=element('form',host,{class:'workspace-toolbar'});
+    const search=field(form,T('Search customer, lead or request','Rechercher un client, prospect ou demande'),{attrs:{type:'search',maxlength:100}});
+    element('button',form,{type:'submit',class:'button',text:T('Search','Rechercher')});
+    const results=element('div',host,{class:'rows'}),status=problem(host);
+    let epoch=0,page=1,busy=false;
+    async function selectLead(row,control){
+      if(busy)return;busy=true;
+      try{await run(control,status,async()=>{
+        let detail;
+        if(row.eventId)detail={kind:'events',id:String(row.eventId),tab:'newQuote'};
+        else if(row.manualId){
+          const saved=await api(salesPath+'/legacy','POST',{kind:'manual',id:String(row.manualId),prepareRequest:true});
+          detail={kind:'opportunity',id:saved.id,tab:'newQuote'};
+        }else if(row.kind==='lead'){
+          await api(salesPath+'/records/'+encodeURIComponent(row.id)+'/convert','POST',{revision:row.revision,prepareLead:true});
+          detail={kind:'lead',id:row.id,tab:'newQuote'};
+        }else detail={kind:'opportunity',id:row.id,tab:'newQuote'};
+        dialog.close();await navigate('pipelines',false,detail,{params:{pipeline:'event'}});
+      });}finally{busy=false;}
+    }
+    async function load(){
+      const request=++epoch;results.replaceChildren();text(status,'');
+      const pending=loading(results);
+      try{
+        const data=await api(salesPath+'/pipelines/event/board?'+new URLSearchParams({requests:'1',q:search.value.trim(),page}));
+        if(request!==epoch||!host.isConnected)return;
+        const rows=(data.records||[]).filter(row=>!['won','lost'].includes(row.pipelineStage));
+        if(!rows.length)empty(results,T('No matching active leads. Create a lead first if needed.','Aucun prospect actif correspondant. Créez un prospect au besoin.'));
+        for(const row of rows){
+          const control=element('button',results,{class:'row-button',type:'button'});
+          icon('lead',control);const copy=element('span',control,{class:'row-main'});
+          element('strong',copy,{text:row.name});
+          element('small',copy,{text:[row.customerName,row.details?.email,row.reference].filter(Boolean).join(' · ')});
+          control.onclick=()=>void selectLead(row,control);
+        }
+        const paging=element('div',results,{class:'actions'});
+        if(page>1)button(paging,T('Previous','Précédent'),()=>{page--;void load();});
+        if(data.more)button(paging,T('Next','Suivant'),()=>{page++;void load();});
+      }catch(error){if(request===epoch)text(status,error.message);}finally{pending.remove();}
+    }
+    form.onsubmit=e=>{e.preventDefault();page=1;void load();};
+    button(host,T('Create a new lead first','Créer d’abord un prospect'),()=>window.ARTYEventWorkspace.createRequest({lead:true,quote:true}),{icon:'add'});
+    search.focus();void load();
+  }
+  async function mountLeadPage(host,detail,lead){
+    const info=lead.details||{},page=element('div',host,{class:'event-workspace opportunity-workspace stack'});
+    const hero=element('section',page,{class:'event-hero'});
+    element('h2',hero,{text:lead.name});
+    element('span',hero,{class:'pill event-status',text:lead.archived?T('Archived','Archivé'):info.interest?T('Request received','Demande reçue'):T('New lead','Nouveau prospect')});
+    const actions=element('div',hero,{class:'event-quick actions'}),notice=problem(hero);
+    const go=tab=>openRecordRoute('lead',lead.id,{tab,replace:true});
+    async function prepare(tab,attachContact=false){
+      await api(salesPath+'/records/'+encodeURIComponent(lead.id)+'/convert','POST',{revision:lead.revision,prepareLead:true,attachContact});
+      await go(tab);
+    }
+    if(!lead.archived){
+      button(actions,T('Edit lead','Modifier le prospect'),()=>go('edit'),{icon:'settings'});
+      button(actions,T('New quote','Nouveau devis'),event=>run(event.currentTarget,notice,()=>prepare('newQuote')),{icon:'quotes',class:'button primary'});
+      if(info.email)button(actions,T('Email','Courriel'),event=>run(event.currentTarget,notice,()=>prepare('compose',true)),{icon:'inbox'});
+      if(info.phone){
+        button(actions,T('Call','Appeler'),()=>go('call'),{icon:'phone'});
+        button(actions,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
+      }
+      button(actions,T('Add note','Ajouter une note'),()=>log(lead,'note',{}),{icon:'tasks'});
+      button(actions,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:lead,refresh:refreshWorkspace}),{icon:'calendar'});
+    }
+    const body=element('div',page,{class:'stack event-body'});
+    if(detail.tab==='edit'&&!lead.archived){
+      const panel=sheet(body,T('Edit lead details','Modifier les détails du prospect'),'lead'),team=await api(salesPath+'/team');
+      if(host.isConnected){panel.classList.add('crm-sales','compact-editor');window.ARTYSales.edit(panel,lead,{team,saved:()=>go('overview')});}
+      return;
+    }
+    if(['sms','call'].includes(detail.tab)&&!lead.archived){
+      button(body,T('Back to overview','Retour à la vue d’ensemble'),()=>go('overview'));
+      return window.ARTYPhone.mountRequest(body,lead,detail.tab);
+    }
+    const columns=element('div',body,{class:'event-columns'}),main=element('div',columns,{class:'stack event-main'}),side=element('aside',columns,{class:'stack event-side'});
+    const request=sheet(main,T('Request details','Détails de la demande'),'quotes');
+    element('p',request,{text:info.interest||T('No specific request yet.','Aucune demande précise pour le moment.')});
+    if(info.notes)element('p',request,{class:'event-message',text:info.notes});
+    describe(sheet(side,T('Customer','Client'),'contact'),[[T('Name','Nom'),lead.name],[T('Email','Courriel'),info.email||'—'],[T('Phone','Téléphone'),info.phone||'—'],[T('Owner','Responsable'),lead.owner?.name]]);
+    timeline(sheet(main,T('Activity history','Historique des activités'),'tasks'),lead,{});
+    if(!lead.archived)await window.ARTYOperations.tasks(main,{record:lead,mine:false,compact:false});
+  }
+  async function mountLegacyLeadPage(host,detail,lead){
+    const page=element('div',host,{class:'event-workspace opportunity-workspace stack'}),hero=element('section',page,{class:'event-hero'});
+    element('h2',hero,{text:lead.title||lead.name});
+    element('span',hero,{class:'pill event-status',text:T('Lead','Prospect')+' · '+window.ARTYSales.word(lead.status)});
+    const actions=element('div',hero,{class:'event-quick actions'}),notice=problem(hero);
+    async function prepare(tab,attachContact=false){
+      await api(salesPath+'/legacy','POST',{kind:'manual',id:String(lead.id),prepareRequest:true,attachContact});
+      await openRecordRoute('leads',detail.id,{tab,replace:true});
+    }
+    for(const [label,tab,glyph,contact] of [[T('Edit lead','Modifier le prospect'),'edit','settings',false],[T('New quote','Nouveau devis'),'newQuote','quotes',false],
+      [T('Email','Courriel'),'compose','inbox',true],[T('Call','Appeler'),'call','phone',true],[T('SMS','SMS'),'sms','sms',true]]){
+      if(tab==='compose'&&!lead.email||['call','sms'].includes(tab)&&!lead.phone)continue;
+      button(actions,label,event=>run(event.currentTarget,notice,()=>prepare(tab,contact)),{icon:glyph});
+    }
+    describe(sheet(page,T('Customer & request','Client et demande'),'contact'),[[T('Name','Nom'),lead.name],[T('Email','Courriel'),lead.email],[T('Phone','Téléphone'),lead.phone],[T('Owner','Responsable'),lead.owner],[T('Notes','Notes'),lead.message]]);
+    const history=sheet(page,T('Original activity','Activité originale'),'tasks');
+    for(const entry of lead.activities||[])describe(history,[[date(entry.at||entry.createdAt),entry.note||entry.outcome||entry.type]]);
   }
 
   function composeQuote(id,url){
@@ -490,7 +596,7 @@
 
   // Use the same full-page layout for products, wholesale and partnerships.
   // Quotes remain authoritative, and every saved revision uses the existing editor/API.
-  async function mountOpportunityPage(host,detail,record,selectedQuote){
+  async function mountOpportunityPage(host,detail,record,selectedQuote,sourceLead){
     const context=await loadContext(record);
     if(!host.isConnected)return;
     const info=record.details||{},parents=record.parents||[];
@@ -503,8 +609,11 @@
     const [contact,company]=await Promise.all([optionalRecord(contactRef),optionalRecord(companyRef)]);
     if(!host.isConnected)return;
     const page=element('div',host,{class:'event-workspace opportunity-workspace stack'});
-    const contactDetails=contact?.details||{},companyDetails=company?.details||{};
-    const go=(tab,thread)=>openRecordRoute('opportunity',record.id,{tab,thread,replace:true});
+    const original=sourceLead?.details||sourceLead||{};
+    const contactDetails=contact?.details||{email:original.email,phone:original.phone},companyDetails=company?.details||{};
+    const customerName=contact?.name||contactRef?.name||sourceLead?.name||'';
+    record.customerDefaults={recipient:customerName,email:contactDetails.email||'',company:company?.name||companyRef?.name||'',description:info.interest||original.interest||original.message||'',address:{country:'Canada',line1:companyDetails.address||''}};
+    const go=(tab,thread)=>openRecordRoute(sourceLead?.kind==='lead'&&sourceLead.id?.includes('-')?'lead':'opportunity',sourceLead?.kind==='lead'&&sourceLead.id?.includes('-')?sourceLead.id:record.id,{tab,thread,replace:true});
     const pipelineName={product:T('Products & wholesale','Produits et vente en gros'),partnership:T('Partnerships','Partenariats'),event:T('Private & corporate events','Événements privés et corporatifs')}[record.pipeline]||T('Sales request','Demande commerciale');
     const stage=record.archived?T('Archived','Archivé'):record.stageLabel?T(record.stageLabel.en,record.stageLabel.fr):window.ARTYSales.word(record.pipelineStage||info.stage||'new');
     const raw=detail.tab||'overview';
@@ -517,7 +626,7 @@
     const intro=element('div',headline);
     element('small',intro,{class:'dim',text:pipelineName});
     element('h2',intro,{text:record.name});
-    element('strong',intro,{class:'event-customer-name',text:[contact?.name||contactRef?.name,company?.name||companyRef?.name].filter(Boolean).join(' · ')||T('No customer linked','Aucun client associé')});
+    element('strong',intro,{class:'event-customer-name',text:[customerName,company?.name||companyRef?.name].filter(Boolean).join(' · ')||T('No customer linked','Aucun client associé')});
     const stageBox=element('div',headline,{class:'event-stage'});
     element('small',stageBox,{class:'dim',text:T('Request status','Statut de la demande')});
     element('span',stageBox,{class:'pill event-status',text:stage});
@@ -604,6 +713,7 @@
         email:(mail?.threads||[]).filter(x=>x.opportunityId===record.id).map(x=>({...x,date:x.updatedAt||x.date}))};
       const panel=sheet(body,T('Activity history','Historique des activités'),'tasks');
       timeline(panel,record,activity);
+      if(sourceLead?.history?.length)timeline(sheet(body,T('Earlier lead activity','Activité antérieure du prospect'),'tasks'),sourceLead,{});
       return;
     }
     // Overview: only request essentials, the current quote and the linked customer.
@@ -651,7 +761,7 @@
     button(recent,T('Full activity history','Historique complet'),()=>go('activity'),{icon:'tasks'});
     tools(main,record);
     const customer=sheet(side,T('Customer','Client'),'contact');
-    element('strong',customer,{class:'event-contact-name',text:contact?.name||contactRef?.name||doc.recipient||T('No contact linked','Aucun contact associé')});
+    element('strong',customer,{class:'event-contact-name',text:customerName||doc.recipient||T('No contact linked','Aucun contact associé')});
     describe(customer,[[T('Company','Entreprise'),company?.name||companyRef?.name||doc.company||'—'],
       [T('Email','Courriel'),contactDetails.email||doc.email||'—'],[T('Phone','Téléphone'),contactDetails.phone||'—'],
       [T('Address','Adresse'),[doc.address?.line1,doc.address?.city,doc.address?.province,doc.address?.postal,doc.address?.country].filter(Boolean).join(', ')||companyDetails.address||'—']]);
@@ -691,5 +801,5 @@
       await window.ARTYPipeline.recordPanel(manager,record,{tab:stage||'overview',refresh:refreshWorkspace});
     }
   }
-  window.ARTYRecord={mount,mountOpportunityPage,create,pickOpportunity,composeQuote,eventActivity,eventFiles:files,eventLog:(record,method)=>log(record,method,{})};
+  window.ARTYRecord={mount,mountOpportunityPage,mountLeadPage,mountLegacyLeadPage,create,pickLead,pickOpportunity,composeQuote,eventActivity,eventFiles:files,eventLog:(record,method)=>log(record,method,{})};
 })();

@@ -65,7 +65,7 @@
     }
     status.value=params.get('status')||'';
     element('button',toolbar,{type:'submit',class:'button',text:T('Apply','Appliquer')});
-    if(allowed('leads'))button(toolbar,T('Create quote','Créer un devis'),()=>window.ARTYRecord.pickOpportunity('newQuote'),{icon:'add',class:'button primary'});
+    if(allowed('leads'))button(toolbar,T('Create quote','Créer un devis'),()=>window.ARTYRecord.pickLead(),{icon:'add',class:'button primary'});
     const results=element('div',host);
     let page=Number(params.get('page'))||1,epoch=0;
     function display({records,more}) {
