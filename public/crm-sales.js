@@ -32,6 +32,7 @@
     convertedToOpportunity:['Converted to opportunity','Conversion en opportunité'], linkedLegacy:['Linked existing inquiry','Lien avec une demande existante'],
     merged:['Merged','Fusion'], mergeReceived:['Duplicate merged','Doublon fusionné'], mergedNote:['Note from merged record','Note du dossier fusionné'],
     attachmentAdded:['Attachment added','Pièce jointe ajoutée'],
+    taskCreated:['Task created','Tâche créée'],taskCompleted:['Task completed','Tâche terminée'],taskUpdated:['Task updated','Tâche modifiée'],
     pipelineStage:['Pipeline stage changed','Étape de la filière modifiée'], agreement:['Agreement revised','Entente révisée'],
     quoteCreated:['Quote drafted','Devis créé'],quoteRevised:['Quote revised','Devis révisé'],quoteIssued:['Quote shared','Devis partagé'],
     quoteAccepted:['Quote accepted','Devis accepté'],quoteDeclined:['Quote declined','Devis refusé'],
