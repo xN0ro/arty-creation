@@ -2982,7 +2982,7 @@ function switchProfileTab(tab){
   if(profileActiveTab==='settings')initProfileGoogleLink();
 }
 function switchPTab(tab){switchProfileTab(tab)}
-function profilePrivateEventPathLabel(path){return {inventory:I18n.t('Kits du catalogue'),custom:I18n.t('Création Studio personnalisée'),expert:I18n.t('Accompagnement expert')}[path]||I18n.t('Événement privé')}
+function profilePrivateEventPathLabel(path){return {proposal:I18n.language()==='en'?'Updated proposal':'Proposition mise à jour',inventory:I18n.t('Kits du catalogue'),custom:I18n.t('Création Studio personnalisée'),expert:I18n.t('Accompagnement expert')}[path]||I18n.t('Événement privé')}
 function profilePrivateQuoteMeta(request){
   if(request.quoteRefundStatus==='refunded'||request.quoteRefundStatus==='partial_refund'||request.quoteRefundStatus==='refund_pending'||request.paymentStatus==='refunded'||request.paymentStatus==='refund_pending')return privateEventPaymentMeta(request);
   const en=I18n.language()==='en';

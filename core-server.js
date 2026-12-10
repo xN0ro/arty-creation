@@ -29,6 +29,7 @@ const { installStorefrontPages, eventPlace, withProductTutorials } = require('./
 const productStorefront = require('./public/product-storefront');
 const productOptions = require('./product-options');
 const {resolveProductConfiguration}=require('./product-configuration');
+const projects=require('./crm-projects');
 const about = require('./about-page');
 const privacyConsent = require('./privacy-consent');
 const legal = require('./legal-register');
@@ -2463,9 +2464,9 @@ function eventRequestLocation(address, fallback = '') {
   return parts.join(', ') || String(fallback || '').trim();
 }
 function eventRequestEmailSummary(request) {
-  const path = eventRequestPathLabel(request.servicePath);
-  const selected = (request.inventoryItems || []).map(item => `${escapeEmailHTML(item.name)} × ${item.quantity}`).join('<br>');
-  const solution = request.servicePath === 'inventory'
+  const path = request.quoteProject?legal.t(I18n.language(),'Proposition','Proposal'):eventRequestPathLabel(request.servicePath);
+  const selected = (projects.issuedItems(request,I18n.language())||request.inventoryItems || []).map(item => `${escapeEmailHTML(item.name)} × ${item.quantity}`).join('<br>');
+  const solution = request.quoteProject?selected:request.servicePath === 'inventory'
     ? (selected || I18n.t('Sélection à confirmer'))
     : request.servicePath === 'custom'
       ? I18n.msg`${escapeEmailHTML(request.customKit?.productLabel || request.customKit?.sizeLabel || I18n.t('Format à confirmer'))} · ${Math.max(1, Number(request.customKit?.quantity) || request.guests || 1)} kit(s)`
@@ -2589,11 +2590,11 @@ function publicEventQuoteView(request) {
     eventTime:request.eventTime || '',
     guests:request.guests || 0,
     location:request.location || '',
-    servicePath:request.servicePath || 'expert',
-    servicePathLabel:eventRequestPathLabel(request.servicePath),
-    inventoryItems:(request.inventoryItems || []).map(item => ({ name:item.name, quantity:item.quantity, image:item.image || '' })),
-    customKit:request.servicePath === 'custom' ? { productLabel:customKit.productLabel || '', sizeLabel:customKit.sizeLabel || '', orientation:customKit.orientation || '', quantity:customKit.quantity || request.guests || 1, notes:customKit.notes || '' } : null,
-    expertBrief:request.servicePath === 'expert' ? request.expertBrief || '' : '',
+    servicePath:request.quoteProject?'proposal':request.servicePath || 'expert',
+    servicePathLabel:request.quoteProject?legal.t(I18n.language(),'Proposition','Proposal'):eventRequestPathLabel(request.servicePath),
+    inventoryItems:projects.issuedItems(request,I18n.language())||(request.inventoryItems || []).map(item => ({ name:item.name, quantity:item.quantity, image:item.image || '' })),
+    customKit:!request.quoteProject&&request.servicePath === 'custom' ? { productLabel:customKit.productLabel || '', sizeLabel:customKit.sizeLabel || '', orientation:customKit.orientation || '', quantity:customKit.quantity || request.guests || 1, notes:customKit.notes || '' } : null,
+    expertBrief:!request.quoteProject&&request.servicePath === 'expert' ? request.expertBrief || '' : '',
     quoteDescription:request.quoteDescription || '',
     quoteSubtotal:money(request.quoteSubtotal ?? request.quoteAmount ?? 0),
     quoteShipping:money(request.quoteShipping || 0),
@@ -2904,10 +2905,10 @@ app.get('/api/event-requests/mine',auth,async(req,res)=>{
     quoteExpiresAt:item.paymentLinkExpiresAt || '',
     quoteDiscount:money(item.quoteDiscount || 0),
     id:item.id,reference:item.reference||'',eventType:item.eventType||'',preferredDate:item.preferredDate||'',eventTime:item.eventTime||'',
-    guests:Number(item.guests||0),location:item.location||'',address:eventQuoteAddress(item),servicePath:item.servicePath||'expert',
-    servicePathLabel:eventRequestPathLabel(item.servicePath),inventoryItems:(item.inventoryItems||[]).map(x=>({name:x.name,quantity:x.quantity,image:x.image||''})),
-    customKit:item.customKit?{productLabel:item.customKit.productLabel||'',sizeLabel:item.customKit.sizeLabel||'',orientation:item.customKit.orientation||'',quantity:item.customKit.quantity||item.guests||1,notes:item.customKit.notes||'',paintedPreview:item.customKit.paintedPreview||''}:null,
-    expertBrief:item.expertBrief||'',message:item.message||'',quoteDescription:item.quoteDescription||'',
+    guests:Number(item.guests||0),location:item.location||'',address:eventQuoteAddress(item),servicePath:item.quoteProject?'proposal':item.servicePath||'expert',
+    servicePathLabel:item.quoteProject?legal.t(I18n.language(),'Proposition','Proposal'):eventRequestPathLabel(item.servicePath),inventoryItems:projects.issuedItems(item,I18n.language())||(item.inventoryItems||[]).map(x=>({name:x.name,quantity:x.quantity,image:x.image||''})),
+    customKit:!item.quoteProject&&item.customKit?{productLabel:item.customKit.productLabel||'',sizeLabel:item.customKit.sizeLabel||'',orientation:item.customKit.orientation||'',quantity:item.customKit.quantity||item.guests||1,notes:item.customKit.notes||'',paintedPreview:item.customKit.paintedPreview||''}:null,
+    expertBrief:item.quoteProject?'':item.expertBrief||'',message:item.message||'',quoteDescription:item.quoteDescription||'',
     quoteSubtotal:money(item.quoteSubtotal??item.quoteAmount??0),quoteShipping:money(item.quoteShipping||0),quoteTaxTotal:money(item.quoteTaxTotal||0),
     quoteTaxLines:Array.isArray(item.quoteTaxLines)?item.quoteTaxLines:[],quoteAmount:money(item.quoteAmount||0),
     quoteRefundedTotal:money(item.quoteRefundedTotal||0),quoteRefundPendingTotal:money(item.quoteRefundPendingTotal||0),quoteNetPaid:money(item.quoteNetPaid??Math.max(0,Number(item.paymentAmountReceived||item.quoteAmount||0)-Number(item.quoteRefundedTotal||0))),
@@ -2925,20 +2926,20 @@ function buildEventQuoteSnapshot(db,request) {
     customer:{name:request.name,email:request.email,phone:request.phone,company:details.company||''},
     address:eventQuoteAddress(request),issuedAt:request.paymentLinkCreatedAt,expiresAt:request.paymentLinkExpiresAt,
     event:{name:request.eventType,
-      experience:details.experience||withLocale('fr',()=>eventRequestPathLabel(request.servicePath)),
-      experienceEn:details.experienceEn||details.experience||withLocale('en',()=>eventRequestPathLabel(request.servicePath)),
+      experience:details.experience||(request.quoteProject?'Proposition personnalisée':withLocale('fr',()=>eventRequestPathLabel(request.servicePath))),
+      experienceEn:details.experienceEn||details.experience||(request.quoteProject?'Tailored proposal':withLocale('en',()=>eventRequestPathLabel(request.servicePath))),
       date:request.preferredDate,time:request.eventTime,duration:details.duration,venue:request.location,
       participants:request.guests,facilitation:details.facilitation,conditions:details.conditions,conditionsEn:details.conditionsEn,
       paymentTerms:details.paymentTerms,paymentTermsEn:details.paymentTermsEn,
       cancellations:details.cancellations,cancellationsEn:details.cancellationsEn,
       responsibilities:details.responsibilities,responsibilitiesEn:details.responsibilitiesEn,
-      included:[details.included,...(request.inventoryItems||[]).map(row=>row.name+' × '+row.quantity),
+      included:request.quoteProject?details.included:[details.included,...(request.inventoryItems||[]).map(row=>row.name+' × '+row.quantity),
         request.customKit?.sizeLabel].filter(Boolean).join(' · ')},
     items:request.quoteLines?.length?request.quoteLines:[{name:request.quoteDescription||request.eventType,
       en:request.quoteDescription||request.eventType,qty:1,unitPrice:request.quoteSubtotal,lineTotal:request.quoteSubtotal}],
     subtotal:request.quoteSubtotal,discount:request.quoteDiscount||0,shipping:request.quoteShipping,taxes:request.quoteTaxLines,
     total:request.quoteAmount,paymentMethod:'Stripe',
-    policies:legal.policySet(db,['sales','privateEvents',...(request.servicePath==='custom'?['studio']:[])],legacyPublicPolicy('sales'))
+    policies:legal.policySet(db,['sales','privateEvents',...((request.servicePath==='custom'||request.quoteProject?.lines.some(row=>row.kind==='custom'))?['studio']:[])],legacyPublicPolicy('sales'))
   };
 }
 function eventProposalView(request) {
@@ -3992,15 +3993,19 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.eventRequests||[]).find(item=>item.id===parseInt(req.params.id));
   if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
   if(!canManageEventQuote(db,req.session,request))return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
-  const pricing=eventQuotePricing(db,request,req.body||{});
+  const projectMode=req.session.audience==='crm'&&Object.hasOwn(req.body||{},'projectVersion');
+  let input=req.body||{};
+  if(projectMode){try{input=projects.quoteInput(request,input);}catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}}
+  const pricing=eventQuotePricing(db,request,input);
   if(pricing.error)return res.status(400).json({error:pricing.error});
   if(pricing.quoteSubtotal<0.5)return res.status(400).json({error:I18n.t('Entrez un montant de devis valide')});
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
   if(req.session.audience==='crm') {
     const draft = applyEventQuotePricing({...request},pricing);
+    if(projectMode)draft.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};else delete draft.quoteProject;
     draft.quoteRevision=(Number(request.quoteRevision)||0)+1;
-    draft.quoteDescription=legal.text(req.body.quoteDescription,3000);
-    draft.quoteDetails=eventQuoteDetails(req.body.quoteDetails);
+    draft.quoteDescription=legal.text(input.quoteDescription,3000);
+    draft.quoteDetails=eventQuoteDetails(input.quoteDetails);
     const snapshot=buildEventQuoteSnapshot(db,draft);
     res.set('Cache-Control','private, no-store');
     return res.json({success:true,...pricing,proposal:{fr:agreements.agreementBody(snapshot,'fr',request.reference),en:agreements.agreementBody(snapshot,'en',request.reference)}});
@@ -4136,7 +4141,10 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   if(req.session.audience==='crm' && (process.env.ARTY_CRM_QUOTE_PAYMENTS!=='1' || stripeEnvironment()!=='test'))return res.sendStatus(503);
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });
   if(['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||'')))return res.status(409).json({error:I18n.t('Ce devis est déjà payé ou en cours de remboursement')});
-  const pricing=eventQuotePricing(db,request,req.body||{});
+  const projectMode=req.session.audience==='crm'&&Object.hasOwn(req.body||{},'projectVersion');
+  let input=req.body||{};
+  if(projectMode){try{input=projects.quoteInput(request,input);}catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}}
+  const pricing=eventQuotePricing(db,request,input);
   if (pricing.error) return res.status(400).json({error:pricing.error});
   if (pricing.quoteSubtotal < 0.5 || pricing.quoteAmount < 0.5) return res.status(400).json({ error:I18n.t('Entrez un montant de devis valide') });
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
@@ -4156,19 +4164,21 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
       return res.sendStatus(403);
     }
     request = latestRequest;
+    if(projectMode){try{projects.quoteInput(request,req.body);}catch(error){return res.status(error.status||409).json({error:req.locale==='fr'?error.fr||error.message:error.message});}}
     if (retired.intentId) (request.quotePaymentAttempts ||= []).push({
       reference:retired.intentId, amount:request.quoteAmount, status:'canceled',
       revision:request.quoteRevision || 1, retiredAt:new Date().toISOString()
     });
     preserveEventQuoteRevision(request);
+    if(projectMode)request.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};else delete request.quoteProject;
     applyEventQuotePricing(request,pricing);
-    request.quoteDescription = String(req.body.quoteDescription ?? request.quoteDescription ?? '').trim().slice(0, 3000);
-    request.adminNote = String(req.body.adminNote ?? request.adminNote ?? '').trim().slice(0, 3000);
+    request.quoteDescription = String(input.quoteDescription ?? request.quoteDescription ?? '').trim().slice(0, 3000);
+    request.adminNote = String(input.adminNote ?? request.adminNote ?? '').trim().slice(0, 3000);
     const rawToken = crypto.randomBytes(30).toString('hex');
     request.paymentTokenHash = hashToken(rawToken);
     request.paymentLinkCreatedAt = new Date().toISOString();
     request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${I18n.language()}#/event-quote/${rawToken}`;
+    request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${request.locale==='en'?'en':'fr'}#/event-quote/${rawToken}`;
     request.quoteRevision = (Number(request.quoteRevision) || (request.quoteHistory?.length ? 1 : 0)) + 1;
     request.quoteStage = 'sent';
     delete request.quoteConfirmedAt;
@@ -4184,7 +4194,7 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     request.quotePaymentStatus = 'ready';
     request.status = 'paiement prêt';
     request.updatedAt = new Date().toISOString();
-    request.quoteDetails = eventQuoteDetails(req.body?.quoteDetails);
+    request.quoteDetails = eventQuoteDetails(input.quoteDetails);
     request.crmTestQuote=latestSession.audience==='crm';
     request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
     writeDB(db);
