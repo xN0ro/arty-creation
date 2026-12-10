@@ -12,8 +12,8 @@ const workspaces = {
     ['opportunities','opportunities','Opportunities','Opportunités','leads'],
     ['closed','closedDeals','Closed deals','Affaires conclues','leads'],
   ]],
-  contacts: ['contact','Contacts','Contacts',[
-    ['people','contacts','People','Personnes','leads'],
+  contacts: ['contact','Customers','Clients',[
+    ['people','contacts','Customer profiles','Profils clients','leads'],
     ['companies','companies','Companies','Entreprises','leads'],
     ['customers','customers','Website customers','Clients Web','customers'],
   ]],

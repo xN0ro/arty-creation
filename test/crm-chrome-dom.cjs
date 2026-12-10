@@ -50,8 +50,7 @@ test('search is editable in place; create, alerts and account menus retain their
     q('.toolbar-create').click();
     assert.equal(q('#toolbar-create-menu').hidden,false);
     assert.ok(q('#toolbar-create-menu button[aria-label="New customer request"]'));
-    q('#toolbar-create-menu details summary').click();
-    q('#toolbar-create-menu button[aria-label=Lead]').click();
+    q('#toolbar-create-menu button[aria-label="New lead"]').click();
     assert.equal(created[0].kind,'lead');
     assert.equal(q('#toolbar-create-menu').hidden,true);
     q('.toolbar-account').click();

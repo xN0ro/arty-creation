@@ -27,3 +27,16 @@ test('staff request is canonical, assigned and does not issue a quote or contact
  assert.throws(()=>p.create(db,{...input,email:'invalid'},actor,'en'));
  assert.throws(()=>p.create(db,{...input,guests:0},actor,'en'));
 });
+
+test('single advanced event board combines website and linked records without duplicate cards',()=>{
+ const config=[{id:'new',outcome:'open'},{id:'contacted',outcome:'open'},{id:'qualified',outcome:'open'},{id:'quoted',outcome:'open'},{id:'payment',outcome:'open'},{id:'booked',outcome:'won'},{id:'lost',outcome:'lost'}];
+ const db={eventRequests:[{id:1,eventType:'Website request',name:'Sam',status:'nouvelle'},{id:2,eventType:'Linked request',name:'Jules',quoteRevision:1,quoteStage:'sent'},{id:3,eventType:'Restricted'},{id:4,eventType:'Hidden'}],crmHiddenLeads:[{key:'event:4'}]};
+ const result=p.combine(db,[{id:'opportunity-id',eventId:'2',pipelineStage:'contacted',details:{},ownerId:'u1'}],config,{canRead:row=>row.id!==3});
+ assert.equal(result.records.length,2);
+ assert.equal(result.records.find(x=>x.eventId==='1').requestOnly,true);
+ assert.equal(result.records.find(x=>x.eventId==='2').id,'opportunity-id');
+ assert.equal(result.records.find(x=>x.eventId==='2').pipelineStage,'quoted');
+ assert.equal(result.stageTotals.new.count,1);
+ assert.equal(result.stageTotals.quoted.count,1);
+ assert.equal(p.combine(db,[],config,{canRead:()=>true,term:'jules'}).records.length,1);
+});

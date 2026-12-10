@@ -28,6 +28,8 @@ function legacySource(db, scope, kind, id, people) {
     [...people.values()].find(person => person.email === access.emailKey(meta.owner));
   return {
     kind: canonicalKind, id: canonicalId, ownerId: owner?.id,
+    // Private service input only; never included in the public legacy display.
+    customer:{name:String(source.name||'').slice(0,140),email:access.emailKey(source.email),phone:String(source.phone||'').slice(0,80)},
     display: {
       kind: eventKind, id: String(source.id), status: meta.status,
       archived: crm.hiddenCrmLeadKeys(db).has(eventKind + ':' + source.id),

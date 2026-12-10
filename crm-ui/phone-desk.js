@@ -95,6 +95,86 @@
     if(mode==='call')try{await call(row);}catch(error){message(T('Unable to call','Appel indisponible'),error.message,
       [{label:T('Dismiss','Fermer'),run:close}]);}
   }
+  // Reuse the existing provider, scoped conversation and consent endpoints
+  // directly inside the request. Opening this panel never sends or calls.
+  async function mountRequest(host,record,mode){
+    const panel=element('section',host,{class:'stack request-phone-panel'});
+    const account=await status();
+    if(!panel.isConnected)return;
+    if(!account.enabled&&!account.mock){
+      element('p',panel,{class:'notice',text:T('Business phone is not connected. Configure it in Settings → Integrations.','Le téléphone professionnel n’est pas connecté. Configurez-le dans Paramètres → Intégrations.')});
+      return;
+    }
+    const row=await channel('/conversations','POST',{recordId:record.id});
+    if(!panel.isConnected)return;
+    const detail=await channel('/conversations/'+row.id);
+    if(!panel.isConnected)return;
+    element('strong',panel,{text:detail.recordName||detail.phone});
+    element('p',panel,{class:'dim',text:[detail.phone,detail.businessNumber,account.mock?T('Test mode','Mode test'):''].filter(Boolean).join(' · ')});
+    const history=element('div',panel,{class:'conversation-stream phone-stream request-phone-history'});
+    function draw(messages){
+      history.replaceChildren();
+      for(const message of (messages||[]).slice(-30)){
+        const item=element('article',history,{class:'conversation-message phone-message '+(message.direction==='outgoing'?'outgoing':'incoming')});
+        element('strong',item,{text:message.kind==='sms'?T('SMS','SMS'):T('Call','Appel')});
+        if(message.body)element('p',item,{text:message.body});
+        element('small',item,{class:'dim',text:[message.status,date(message.date)].filter(Boolean).join(' · ')});
+      }
+      if(!messages?.length)element('p',history,{class:'dim',text:T('No conversation yet.','Aucune conversation.')});
+    }
+    draw(detail.messages);
+    const notice=element('p',panel,{class:'notice',role:'alert'});
+    const actions=element('div',panel,{class:'actions'});
+    const callButton=button(actions,T('Call customer','Appeler le client'),()=>call(detail).catch(error=>text(notice,error.message)),{icon:'phone',class:'button primary'});
+    const form=element('form',panel,{class:'stack'});
+    const input=field(form,T('SMS message','Message SMS'),{tag:'textarea',attrs:{rows:3,maxlength:1300,required:''}});
+    const send=element('button',form,{type:'submit',class:'button primary',text:T('Send SMS','Envoyer le SMS')});
+    const hint=element('p',panel,{class:'dim'});
+    function refresh(){
+      callButton.disabled=!account.voice||!account.outbound||!detail.consent?.call?.allowed||detail.archived;
+      send.disabled=!account.sms||!detail.consent?.sms?.allowed||detail.archived;
+      text(hint,T('Calls and SMS require an enabled provider and recorded customer consent.','Les appels et SMS exigent un fournisseur actif et le consentement client consigné.'));
+    }
+    refresh();
+    let attemptId='',attemptText='';
+    form.onsubmit=async event=>{
+      event.preventDefault();if(send.disabled||!form.reportValidity())return;
+      if(attemptText!==input.value||!attemptId){attemptText=input.value;attemptId=crypto.randomUUID();}
+      send.disabled=true;text(notice,'');
+      try{
+        await channel('/conversations/'+row.id+'/sms','POST',{id:attemptId,body:input.value});
+        input.value='';attemptText='';attemptId='';
+        const next=await channel('/conversations/'+row.id);
+        draw(next.messages);text(notice,T('Message submitted to the phone provider.','Message transmis au fournisseur.'));
+      }catch(error){text(notice,error.message);}finally{refresh();}
+    };
+    if(!detail.archived&&detail.ownerId){
+      const consent=element('details',panel,{class:'panel detail-body'});
+      consent.open=mode==='call'?!detail.consent?.call?.allowed:!detail.consent?.sms?.allowed;
+      element('summary',consent,{text:T('Communication consent','Consentement aux communications')});
+      for(const kind of ['sms','call']){
+        const grant=element('form',consent,{class:'stack'});
+        const state=element('strong',grant);
+        const render=()=>text(state,(kind==='sms'?'SMS':T('Calls','Appels'))+' · '+(detail.consent?.[kind]?.allowed?T('Allowed','Autorisé'):T('No active consent','Aucun consentement actif')));
+        render();
+        const evidence=field(grant,T('Actual consent evidence','Preuve réelle du consentement'),{attrs:{required:'',maxlength:400}});
+        const controls=element('div',grant,{class:'actions'});
+        const yes=element('button',controls,{type:'submit',class:'button',text:T('Record consent','Consigner le consentement')});
+        const no=button(controls,T('Withdraw consent','Retirer le consentement'),()=>void save(false));
+        async function save(allowed){
+          if(!evidence.reportValidity())return;
+          yes.disabled=no.disabled=true;text(notice,'');
+          try{
+            detail.consent||={};
+            detail.consent[kind]=await channel('/conversations/'+row.id+'/consent','PUT',{kind,allowed,evidence:evidence.value});
+            evidence.value='';render();refresh();
+          }catch(error){text(notice,error.message);}finally{yes.disabled=no.disabled=false;}
+        }
+        grant.onsubmit=event=>{event.preventDefault();void save(true);};
+      }
+    }
+    button(panel,T('Open full conversation','Ouvrir la conversation complète'),()=>navigate(mode==='call'?'calls':'sms',true,null,{params:{conversation:row.id,medium:'phone'}}),{icon:'inbox'});
+  }
   async function settings(host){
     const current=await status();
     const card=panelFor(host,T('Business phone and SMS','Téléphone professionnel et SMS'),'phone');
@@ -112,5 +192,5 @@
     element('p',copy,{class:'dim',text:T('An administrator configures numbers and credentials on the server.','Un administrateur configure les numéros et les identifiants sur le serveur.')});
     button(copy,T('Google Workspace','Google Workspace'),()=>navigate('workspace',true),{icon:'calendar'});
   }
-  window.ARTYPhone={status,channel,call,receive,open,settings,disconnect};
+  window.ARTYPhone={status,channel,call,receive,open,mountRequest,settings,disconnect};
 })();

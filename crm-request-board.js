@@ -50,4 +50,60 @@ function create(db,input,actor,locale,clock=()=>new Date()){
       statusHistory:[{status:'new',at,by:actor.email}],tasks:[],activities:[]}};
   return row;
 }
-module.exports={stage,board,create,stages};
+// Map a canonical inquiry to the configured event pipeline. Never write a
+// payment or pipeline outcome as a side effect of displaying the board.
+function eventStage(row,configured,current){
+  const state=stage(row);
+  const target={new:'new',working:row.crmProjectDraft?.version||row.status==='devis préparé'||row.crm?.status==='qualified'?'qualified':'contacted',
+    quote:'quoted',payment:'payment',paid:row.quoteConfirmedAt?'booked':'payment',closed:'lost'}[state];
+  const outcome=target==='booked'?'won':target==='lost'?'lost':'open';
+  const targetStage=configured.find(s=>s.id===target&&s.outcome===outcome)||
+    configured.find(s=>s.outcome===outcome)||configured[0];
+  const currentIndex=configured.findIndex(s=>s.id===current);
+  const nextIndex=configured.findIndex(s=>s.id===targetStage?.id);
+  if(currentIndex>=0&&state!=='closed'&&state!=='paid'&&
+    (configured[currentIndex].outcome!=='open'||currentIndex>=nextIndex))return current;
+  return targetStage?.id||current||'';
+}
+function combine(db,records,configured,options={}){
+  const {canRead=()=>false,ownerOf=()=>null,term='',ownerId='',sort='recent'}=options;
+  const events=new Map((db.eventRequests||[]).map(row=>[String(row.id),row]));
+  const hidden=crm.hiddenCrmLeadKeys(db);
+  const linked=new Map(),output=[];
+  const matches=(...values)=>!term||values.some(v=>String(v||'').toLowerCase().includes(term));
+  const ownerMatches=owner=>!ownerId||String(owner?.id||'')===ownerId;
+  for(const record of records){
+    const event=record.eventId&&events.get(String(record.eventId));
+    if(event){
+      if(!canRead(event)||hidden.has('event:'+event.id))continue;
+      linked.set(String(event.id),record);
+    }else if(matches(record.name,record.details?.interest)&&ownerMatches({id:record.ownerId})){
+      output.push(record);
+    }
+  }
+  for(const event of events.values()){
+    if(!canRead(event)||hidden.has('event:'+event.id))continue;
+    const record=linked.get(String(event.id)),owner=ownerOf(event.crm||{});
+    if(!matches(event.name,event.email,event.reference,event.eventType,record?.name)||
+      !ownerMatches(record?{id:record.ownerId}:owner))continue;
+    const amount=event.quoteRevision||event.quoteAmount?Math.round(Number(event.quoteAmount||0)*100):record?.details?.amountCents;
+    output.push({...record,id:record?.id||String(event.id),kind:'opportunity',pipeline:'event',
+      pipelineStage:eventStage(event,configured,record?.pipelineStage),requestOnly:!record,eventId:String(event.id),
+      name:event.eventType||record?.name||event.name||event.reference,customerName:event.name||'',reference:event.reference||'',
+      owner:record?.owner||(owner?{name:owner.name,email:owner.email}:null),ownerId:record?.ownerId||owner?.id,
+      details:{...(record?.details||{}),amountCents:amount??null},
+      quoteStatus:event.quoteStage||record?.quoteStatus||'',paymentStatus:event.quotePaymentStatus||record?.paymentStatus||'',
+      updatedAt:record?.updatedAt||event.updatedAt||event.createdAt||'',createdAt:event.createdAt||record?.createdAt||''});
+  }
+  const value=r=>Number(r.details?.amountCents||0);
+  output.sort((a,b)=>{
+    if(sort==='value')return value(b)-value(a)||String(a.id).localeCompare(String(b.id));
+    if(sort==='name')return String(a.name).localeCompare(String(b.name))||String(a.id).localeCompare(String(b.id));
+    if(sort==='action')return String(a.details?.followUpOn||'9999').localeCompare(String(b.details?.followUpOn||'9999'))||String(a.id).localeCompare(String(b.id));
+    return String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.id).localeCompare(String(b.id));
+  });
+  const stageTotals={};
+  for(const row of output){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
+  return {records:output,stageTotals};
+}
+module.exports={stage,board,create,stages,eventStage,combine};

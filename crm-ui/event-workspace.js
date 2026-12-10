@@ -1,6 +1,6 @@
 'use strict';
 (()=>{
-  const labels=()=>[['overview',T('Overview','Vue d’ensemble')],['project',T('Items & quote','Articles et devis')],['communication',T('Email','Courriel')],['activity',T('Activity','Activité')],['files',T('Files','Fichiers')]];
+  const labels=()=>[['overview',T('Overview','Vue d’ensemble')],['project',T('Items & quote','Articles et devis')],['communication',T('Communication','Communication')],['activity',T('Activity','Activité')],['files',T('Files','Fichiers')]];
   const addressText=a=>[a?.line1,a?.city,a?.province,a?.postal,a?.country].filter(Boolean).join(', ');
   const route=(record,tab)=>openRecordRoute('events',String(record.id),{tab,replace:true});
   function sectionBox(host,title,iconName){
@@ -154,11 +154,13 @@
     const stageBadge=element('div',headline,{class:'event-stage'});
     element('small',stageBadge,{class:'dim',text:T('Request status','Statut de la demande')});
     element('span',stageBadge,{class:'pill event-status',text:requestStageLabel(record.requestStage)||(statusLabel(record.quoteStage||record.status)||T('New request','Nouvelle demande'))});
-    if(allowed('events'))button(stageBadge,T('Change status','Modifier le statut'),()=>route(record,'request-status'),{class:'text-button'});
-    else if(opportunity&&!opportunity.archived)button(stageBadge,T('Sales stage','Étape commerciale'),()=>route(record,'stage:'+(opportunity.pipelineStage||'new')),{class:'text-button'});
+    if(allowed('leads'))button(stageBadge,T('Change status','Modifier le statut'),()=>void action(async()=>{
+      const linked=await prepare(false);await route(record,'stage:'+(linked.pipelineStage||'new'));
+    }),{class:'text-button'});
+    else if(allowed('events'))button(stageBadge,T('Change status','Modifier le statut'),()=>route(record,'request-status'),{class:'text-button'});
     const nav=element('nav',root,{class:'event-tabs record-tabs workspace-tabs','aria-label':T('Project sections','Sections du projet')});
     const stage=detail.tab?.startsWith('stage:')?detail.tab:'';
-    const active=stage||detail.tab==='request-status'?'activity':['quote','newQuote','quotes','project'].includes(detail.tab)?'project':['communication','compose'].includes(detail.tab)?'communication':['activity','files'].includes(detail.tab)?detail.tab:'overview';
+    const active=stage||detail.tab==='request-status'?'activity':['quote','newQuote','quotes','project'].includes(detail.tab)?'project':['communication','compose','sms','call'].includes(detail.tab)?'communication':['activity','files'].includes(detail.tab)?detail.tab:'overview';
     for(const [key,label] of labels()){
       const tab=button(nav,label,()=>route(record,key),{class:'event-tab'});
       if(key===active)tab.setAttribute('aria-current','page');
@@ -166,15 +168,29 @@
     const body=element('div',root,{class:'stack event-body'});
     const actions=element('div',top,{class:'event-quick actions'});
     const error=element('p',top,{class:'notice',role:'alert',text:opportunityError});
-    async function action(fn){try{await fn();}catch(e){text(error,e.message);}}
+    let busy=false;
+    async function action(fn){
+      if(busy)return;busy=true;text(error,'');
+      try{await fn();}catch(e){text(error,e.message);}finally{busy=false;}
+    }
+    async function prepare(attachContact=false){
+      if(!allowed('leads'))throw new Error(T('Sales access is required.','L’accès commercial est requis.'));
+      const linked=await api(salesPath+'/legacy','POST',{kind:'event',id:String(record.id),prepareRequest:true,attachContact});
+      opportunity=await api(salesPath+'/records/'+encodeURIComponent(linked.id));
+      return opportunity;
+    }
+    const communicate=mode=>void action(async()=>{await prepare(true);await route(record,mode);});
     if(record.email){
-      if(opportunity)button(actions,T('Email customer','Écrire au client'),()=>route(record,'compose'),{icon:'inbox'});
+      if(allowed('leads'))button(actions,T('Email customer','Écrire au client'),()=>communicate('compose'),{icon:'inbox',class:'button primary'});
       else if(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(record.email))element('a',actions,{href:'mailto:'+record.email,class:'button',text:T('Email customer','Écrire au client')});
     }
-    if(record.phone)element('a',actions,{href:'tel:'+String(record.phone).replace(/[^0-9+]/g,''),class:'button',text:T('Call','Appeler')});
-    if(opportunity&&!opportunity.archived){
-      button(actions,T('Add note','Ajouter une note'),()=>window.ARTYRecord.eventLog(opportunity,'note'),{icon:'tasks'});
-      button(actions,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:opportunity,refresh:refreshWorkspace}),{icon:'calendar'});
+    if(record.phone&&allowed('leads')){
+      button(actions,T('Call','Appeler'),()=>communicate('call'),{icon:'phone'});
+      button(actions,T('SMS','SMS'),()=>communicate('sms'),{icon:'sms'});
+    }else if(record.phone)element('a',actions,{href:'tel:'+String(record.phone).replace(/[^0-9+]/g,''),class:'button',text:T('Call','Appeler')});
+    if(allowed('leads')&&!opportunity?.archived){
+      button(actions,T('Add note','Ajouter une note'),()=>void action(async()=>window.ARTYRecord.eventLog(await prepare(false),'note')),{icon:'tasks'});
+      button(actions,T('Follow-up','Suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace})),{icon:'calendar'});
     }
     if(active==='overview'){
       const columns=element('div',body,{class:'event-columns'});
@@ -193,8 +209,13 @@
       element('strong',customer,{class:'event-contact-name',text:record.name||record.email||'—'});
       const company=record.project?.quoteDetails?.company||opportunity?.parents?.find(x=>x.kind==='company')?.name;
       describe(customer,[[T('Company','Entreprise'),company||T('Not specified','Non précisée')],[T('Email','Courriel'),record.email||'—'],[T('Phone','Téléphone'),record.phone||'—'],
-        [T('Preferred contact','Contact préféré'),record.contactPreference==='phone'?T('Phone','Téléphone'):record.contactPreference==='email'?T('Email','Courriel'):'—']]);
-      if(opportunity?.contactId)button(customer,T('Open CRM contact','Ouvrir le contact CRM'),()=>openRecordRoute('contact',opportunity.contactId),{class:'button',icon:'contact'});
+        [T('Preferred contact','Contact préféré'),record.contactPreference==='phone'?T('Phone','Téléphone'):record.contactPreference==='email'?T('Email','Courriel'):'—'],
+        [T('Address','Adresse'),addressText(record.project?.address||record.address)||'—']]);
+      if(opportunity?.contactId)button(customer,T('Edit customer profile','Modifier le profil client'),()=>openRecordRoute('contact',opportunity.contactId),{class:'button',icon:'contact'});
+      if(record.relatedRequests?.length){
+        const related=sectionBox(side,T('Other requests from this customer','Autres demandes de ce client'),'quotes');
+        for(const item of record.relatedRequests)button(related,[item.title,requestStageLabel(item.status)].filter(Boolean).join(' · '),()=>openRecordRoute('events',String(item.id)),{class:'button'});
+      }
       const owner=sectionBox(side,T('Owner & follow-up','Responsable et suivi'),'calendar');
       describe(owner,[[T('Assigned to','Responsable'),opportunity?.owner?.name||T('Unassigned','Sans responsable')],[T('Next follow-up','Prochain suivi'),date(opportunity?.details?.followUpOn,true)||T('View scheduled tasks','Voir les tâches planifiées')]]);
       if(opportunity&&!opportunity.archived)button(owner,T('View follow-ups','Voir les suivis'),()=>route(record,'activity'),{class:'button',icon:'tasks'});
@@ -219,21 +240,24 @@
       }
       original(body,record);
     }else if(active==='communication'){
-      if(opportunity&&!opportunity.archived){
-        const panel=sectionBox(body,T('Customer communication','Communication client'),'inbox');
-        await window.ARTYWorkspace.mount(panel,{id:opportunity.id,tab:'mail',compose:detail.tab==='compose'});
-      }else{
-        const panel=sectionBox(body,T('Customer communication','Communication client'),'inbox');
-        element('p',panel,{text:T('Link this request to the sales pipeline to use integrated email and communication history.','Associez cette demande à la filière de ventes pour utiliser les courriels intégrés et leur historique.')});
-        if(!opportunity&&allowed('leads'))button(panel,T('Link to sales pipeline','Associer à la filière'),()=>void action(async()=>{await api(salesPath+'/legacy','POST',{kind:'event',id:String(record.id)});await refreshWorkspace();}),{icon:'opportunity'});
+      const panel=sectionBox(body,T('Customer communication','Communication client'),'inbox');
+      const channels=element('div',panel,{class:'actions'});
+      if(record.email&&allowed('leads'))button(channels,T('Email','Courriel'),()=>communicate('compose'),{icon:'inbox'});
+      if(record.phone&&allowed('leads')){
+        button(channels,T('SMS','SMS'),()=>communicate('sms'),{icon:'sms'});
+        button(channels,T('Call','Appeler'),()=>communicate('call'),{icon:'phone'});
       }
+      if(opportunity?.contactId&&!opportunity.archived){
+        if(['sms','call'].includes(detail.tab))await window.ARTYPhone.mountRequest(panel,opportunity,detail.tab);
+        else await window.ARTYWorkspace.mount(panel,{id:opportunity.id,tab:'mail',compose:detail.tab==='compose'});
+      }else element('p',panel,{class:'dim',text:T('Choose a channel above to start communicating with this customer.','Choisissez un canal ci-dessus pour communiquer avec ce client.')});
     }
     if(active==='activity'){
       if(opportunity)await window.ARTYRecord.eventActivity(body,opportunity,stage);
       else{
         const panel=sectionBox(body,T('Project activity','Activité du projet'),'tasks');
-        element('p',panel,{text:T('Link this request to Sales to log calls, notes, meetings and tasks.','Associez la demande à Ventes pour consigner les appels, notes, rencontres et tâches.')});
-        if(allowed('leads'))button(panel,T('Link to sales pipeline','Associer à la filière'),()=>void action(async()=>{await api(salesPath+'/legacy','POST',{kind:'event',id:String(record.id)});await refreshWorkspace();}),{icon:'opportunity'});
+        element('p',panel,{text:T('No recorded activity yet.','Aucune activité consignée.')});
+        if(allowed('leads'))button(panel,T('Add follow-up','Ajouter un suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace})),{icon:'calendar'});
       }
       const operations=element('details',body,{class:'panel detail-body event-original'});
       operations.open=detail.tab==='request-status';

@@ -4,6 +4,7 @@ const f = require('./crm-sales-fields');
 const { record, present, writeHistory } = require('./crm-sales');
 const { clock } = require('./crm-workflow');
 const { applyProgress,paymentRecorded } = require('./crm-pipeline-progress');
+const requestBoard=require('./crm-request-board');
 
 const kinds = ['partnership','product','event'];
 const outcomes = ['open','won','lost'];
@@ -89,6 +90,7 @@ function createPipelines(pool, authorize, change, readDb) {
     const sort=query.sort||'recent';
     if(!Object.hasOwn(sorts,sort))f.invalid();
     const today = clock().slice(0,10);
+    const mainRequests=id==='event'&&query.requests==='1';
     const result = await pool.query(`SELECT r.*,a.status AS agreement_status,a.renew_on::text AS renew_on,
       q.id AS quote_id,q.status AS quote_status,q.expires_on
       FROM arty_crm.sales_record r
@@ -101,7 +103,7 @@ function createPipelines(pool, authorize, change, readDb) {
         AND (NOT $5 OR (a.status='signed' AND a.renew_on <= $6::date+30))
         AND ($7='' OR r.owner_user_id=$7)
       ORDER BY ${sorts[sort]},r.id LIMIT 2001`,
-    [id,ctx.scope.all,ctx.ids,term,query.renewals==='1',today,ownerId]);
+    [id,ctx.scope.all,ctx.ids,mainRequests?'':term,query.renewals==='1',today,mainRequests?'':ownerId]);
     if(result.rows.length>2000)throw new f.SalesError(422,'Narrow the board by searching or choosing an owner.','Filtrez le tableau par nom ou par responsable.');
     const db=readDb();
     const display=await applyProgress(pool,ctx,result.rows,db);
@@ -114,14 +116,23 @@ function createPipelines(pool, authorize, change, readDb) {
     }
     const eventById=new Map((db.eventRequests||[]).map(item=>[String(item.id),item]));
     const orderByQuote=new Map((db.orders||[]).filter(item=>item.crmQuoteId&&item.id==='ARTY-Q-'+item.crmQuoteId).map(item=>[item.crmQuoteId,item]));
-    return { records:display.slice(size*(page-1),size*page).map(row=>{
+    const output=(mainRequests?display:display.slice(size*(page-1),size*page)).map(row=>{
       const source=row.legacy_id&&ctx.legacy(row.legacy_kind,row.legacy_id);
       const event=source?.display.kind==='event'&&eventById.get(String(source.display.id));
       const order=orderByQuote.get(row.quote_id);
-      return { ...present(row,ctx),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
+      return { ...present(row,ctx),...(mainRequests&&{eventId:event?String(event.id):'',ownerId:row.owner_user_id||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
         quoteStatus:event?.quoteStage||(row.quote_status==='issued'&&row.expires_on<today?'expired':row.quote_status)||'',
         paymentStatus:event?.quotePaymentStatus||order?.paymentStatus||'' };
-    }),stageTotals:totals,more:display.length>size*page,today };
+    });
+    if(mainRequests){
+      const {rows:[configuration]}=await settings(pool,'event');
+      if(authorize(req).accessKey!==ctx.accessKey)f.missing();
+      const merged=requestBoard.combine(db,output,configuration.stages,{term,ownerId,sort,
+        canRead:event=>ctx.scope.owns(event.crm||{}),
+        ownerOf:meta=>ctx.people.get(String(meta.ownerUserId||''))||[...ctx.people.values()].find(p=>p.email===meta.owner)||null});
+      return {records:merged.records.slice(size*(page-1),size*page),stageTotals:merged.stageTotals,more:merged.records.length>size*page,today};
+    }
+    return {records:output,stageTotals:totals,more:display.length>size*page,today};
   }
 
   async function move(req,id,body) {

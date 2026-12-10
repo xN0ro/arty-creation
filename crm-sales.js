@@ -276,20 +276,69 @@ function createService(pool, authorize, readDb) {
     });
   }
 
+  async function requestContact(client,ctx,customer,ownerId,existingId){
+    const email=String(customer.email||'').trim().toLowerCase();
+    const name=String(customer.name||'').trim();
+    const phone=String(customer.phone||'').trim();
+    const review=()=>f.conflict('Review the customer profile before communicating.','Vérifiez le profil client avant de communiquer.');
+    if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))review();
+    const normalizePhone=value=>String(value||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
+    let contact;
+    if(existingId){
+      contact=await record(client,ctx,existingId,true);
+      if(contact.kind!=='contact'||contact.details.email!==email)review();
+    }else{
+      // Serialize under change()'s advisory lock. Never create a second
+      // customer with the same email just because the other record is hidden.
+      const {rows}=await client.query("SELECT * FROM "+records+" WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 LIMIT 3",[email]);
+      const sameOwner=rows.filter(row=>allowed(ctx,row)&&String(row.owner_user_id||'')===String(ownerId||''));
+      if(rows.length&&(sameOwner.length!==1||rows.length>1))review();
+      contact=sameOwner[0];
+      if(!contact){
+        const fields={firstName:name,email,phone,source:'customer request'};
+        const clean=await normalized(client,ctx,'contact',{details:fields},{owner_user_id:ownerId||ctx.actorId});
+        contact=await insert(client,ctx,clean,'createdFromRequest');
+      }
+    }
+    if(phone&&contact.details.phone&&normalizePhone(phone)!==normalizePhone(contact.details.phone))review();
+    if(phone&&!contact.details.phone){
+      const updated=f.cleanRecord('contact',{details:{phone}},contact);
+      const {rows:[saved]}=await client.query("UPDATE "+records+" SET details=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",[contact.id,updated.details]);
+      await writeHistory(client,ctx,contact.id,'updated','phone');
+      contact=saved;
+    }
+    return contact.id;
+  }
+
   async function legacyConvert(actor, input) {
     return change(actor, async (client, ctx) => {
       const source = ctx.legacy(f.text(input.kind, 20), f.text(input.id, 160));
       if (!source) f.missing();
-      const { rows: [existing] } = await client.query(`SELECT * FROM ${records} WHERE legacy_kind=$1 AND legacy_id=$2`, [source.kind, source.id]);
-      if (existing) {
-        if (!allowed(ctx, existing)) f.missing();
-        return present(existing, ctx);
+      let { rows: [existing] } = await client.query(`SELECT * FROM ${records} WHERE legacy_kind=$1 AND legacy_id=$2`, [source.kind, source.id]);
+      if(existing&&!allowed(ctx,existing))f.missing();
+      const prepare=input.prepareRequest===true&&source.display.kind==='event';
+      if(prepare&&(source.display.archived||existing?.archived_at))f.missing();
+      if(!existing){
+        const row=await normalized(client,ctx,'opportunity',{
+          name:source.display.title,details:{source:source.display.source||'',stage:'new'}
+        },{owner_user_id:source.ownerId||ctx.actorId});
+        existing=await insert(client,ctx,{...row,legacy_kind:source.kind,legacy_id:source.id},'linkedLegacy');
       }
-      const row = await normalized(client, ctx, 'opportunity', {
-        name: source.display.title, details: { source: source.display.source || '', stage: 'new' },
-      }, { owner_user_id: source.ownerId || ctx.actorId });
-      const saved = await insert(client, ctx, { ...row, legacy_kind: source.kind, legacy_id: source.id }, 'linkedLegacy');
-      return present(saved, ctx);
+      if(!prepare)return present(existing,ctx);
+      let contactId=existing.contact_id;
+      if(input.attachContact===true)contactId=await requestContact(client,ctx,source.customer,existing.owner_user_id||ctx.actorId,contactId);
+      let pipeline=existing.pipeline_id,stage=existing.stage_id;
+      if(!pipeline){
+        const {rows:[initial]}=await client.query("SELECT id FROM arty_crm.sales_stage WHERE pipeline_id='event' AND outcome='open' ORDER BY position LIMIT 1");
+        if(initial){pipeline='event';stage=initial.id;}
+      }
+      if(contactId!==existing.contact_id||pipeline!==existing.pipeline_id){
+        const {rows:[updated]}=await client.query("UPDATE "+records+" SET contact_id=$2,pipeline_id=$3,stage_id=$4,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",
+          [existing.id,contactId||null,pipeline||null,stage||null]);
+        await writeHistory(client,ctx,existing.id,'requestPrepared');
+        existing=updated;
+      }
+      return present(existing,ctx);
     });
   }
 

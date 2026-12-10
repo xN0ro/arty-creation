@@ -509,7 +509,7 @@
     const stage=record.archived?T('Archived','Archivé'):record.stageLabel?T(record.stageLabel.en,record.stageLabel.fr):window.ARTYSales.word(record.pipelineStage||info.stage||'new');
     const raw=detail.tab||'overview';
     const active=['quote','newQuote','quotes','project'].includes(raw)?'project':
-      ['mail','communication','compose','drafts','scheduled','sent'].includes(raw)?'communication':
+      ['mail','communication','compose','drafts','scheduled','sent','sms','call'].includes(raw)?'communication':
       ['calendar','schedule','activity'].includes(raw)||raw.startsWith('stage:')?'activity':
       raw==='agreement'?'agreement':['files','orders','edit','overview'].includes(raw)?raw:'overview';
     const head=element('section',page,{class:'event-hero'});
@@ -528,7 +528,8 @@
       if(record.contactId){
         button(quick,T('Email customer','Écrire au client'),()=>go('compose'),{icon:'inbox',class:'button primary'});
         if(contactDetails.phone){
-          button(quick,T('Call','Appeler'),()=>window.ARTYPhone.open(record,'call').catch(e=>text(quickError,e.message)),{icon:'phone'});
+          button(quick,T('Call','Appeler'),()=>go('call'),{icon:'phone'});
+          button(quick,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
         }
       }
       button(quick,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshWorkspace}),{icon:'calendar'});
@@ -536,7 +537,7 @@
       button(quick,T('Edit request','Modifier la demande'),()=>go('edit'),{icon:'settings'});
     }
     const nav=element('nav',page,{class:'event-tabs record-tabs workspace-tabs','aria-label':T('Request sections','Sections de la demande')});
-    const sections=[['overview',T('Overview','Vue d’ensemble')],['project',T('Items & quotes','Articles et devis')],['communication',T('Email','Courriel')],['activity',T('Activity & follow-ups','Activité et suivis')]];
+    const sections=[['overview',T('Overview','Vue d’ensemble')],['project',T('Items & quotes','Articles et devis')],['communication',T('Communication','Communication')],['activity',T('Activity & follow-ups','Activité et suivis')]];
     if(record.pipeline==='partnership')sections.push(['agreement',T('Agreement','Entente')]);
     sections.push(['orders',T('Orders & events','Commandes et événements')],['files',T('Files','Fichiers')]);
     if(active==='edit')sections.push(['edit',T('Edit request','Modifier la demande')]);
@@ -564,7 +565,14 @@
     }
     if(active==='communication'){
       if(record.archived||!record.contactId)return empty(body,T('Link an active customer contact to use integrated email.','Associez un contact client actif pour utiliser le courriel intégré.'));
-      const panel=sheet(body,T('Customer email','Courriel client'),'inbox');
+      const panel=sheet(body,T('Customer communication','Communication client'),'inbox');
+      const channels=element('div',panel,{class:'actions'});
+      button(channels,T('Email','Courriel'),()=>go('compose'),{icon:'inbox'});
+      if(contactDetails.phone){
+        button(channels,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
+        button(channels,T('Call','Appeler'),()=>go('call'),{icon:'phone'});
+      }
+      if(['sms','call'].includes(raw))return window.ARTYPhone.mountRequest(panel,record,raw);
       const quoteUrl=pendingQuote?.id===record.id?pendingQuote.url:undefined;
       pendingQuote=undefined;
       await window.ARTYWorkspace.mount(panel,{id:record.id,tab:'mail',compose:raw==='compose',quoteUrl,threadId:raw==='mail'?detail.thread:undefined,

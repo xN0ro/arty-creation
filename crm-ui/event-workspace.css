@@ -85,3 +85,9 @@
 .request-create-more{padding:4px 0}
 .request-create-more summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--muted);padding:8px 10px}
 .request-create-form>details>.fields{padding-top:12px}
+
+.request-phone-panel{margin-top:14px;min-width:0}
+.request-phone-history{max-height:380px;overflow-y:auto}
+.request-phone-panel .conversation-message{max-width:90%;overflow-wrap:anywhere}
+.request-phone-panel .conversation-message p{white-space:pre-wrap}
+.request-phone-panel .panel form{margin-top:12px}
