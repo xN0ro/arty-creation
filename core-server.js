@@ -46,6 +46,7 @@ const crmStandalone = require('./crm-standalone');
 const crmAccess = require('./crm-access');
 const crmAudit = require('./crm-audit');
 const { createCheckout: createQuoteCheckout, isMatchingQuoteIntent } = require('./crm-quote-checkout');
+const { paymentMode:crmPaymentMode,eventModeMatches:crmEventModeMatches }=require('./crm-payment-policy');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -131,7 +132,7 @@ app.use('/api', localeMiddleware);
 require('./app-server').installExtensionRoutes(app);
 const crmQuotePayments = createQuoteCheckout({
   readDb:readDB, writeDb:writeDB, stripeReady:isStripeEnabled, stripeEnvironment, stripeRequest,
-  publicUrl:normalizePublicUrl, buildOrderItems, cancelOrder:setCheckoutCancelled, contract:buildSalesQuoteContract,
+  publicUrl:normalizePublicUrl, buildOrderItems, reserveInventory:recoverOrderReservations, cancelOrder:setCheckoutCancelled, contract:buildSalesQuoteContract,
 });
 require('./crm-sales-routes').install(app, { readDb:readDB, adminOnly, resolveSession, quotePayments:crmQuotePayments, customerAuth:auth });
 
@@ -595,6 +596,10 @@ function createToken(db, user, audience) {
 
 function resolveSession(db, session) {
   if (!session || (session.expiresAt && !(Date.parse(session.expiresAt) > Date.now()))) return null;
+  if(session.audience==='crm'&&session.parentSessionHash){
+    const parent=(db.sessions||[]).find(item=>item.tokenHash===session.parentSessionHash&&item.audience!=='crm'&&item.userId===session.userId);
+    if(!parent||(parent.expiresAt&&!(Date.parse(parent.expiresAt)>Date.now())))return null;
+  }
   const user = (db.users || []).find(item => item.id === session.userId);
   if (!user || user.accountDisabledAt) return null;
   return { ...session, name:user.name, email:user.email, role:effectiveAccountRole(db,user), permissions:effectiveAccountPermissions(db,user) };
@@ -890,7 +895,7 @@ app.post('/api/users/logout', (req, res) => {
   if (t) {
     const db = readDB();
     const tokenHash = hashToken(t);
-    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash);
+    db.sessions = (db.sessions || []).filter(s => s.tokenHash !== tokenHash && s.parentSessionHash !== tokenHash);
     writeDB(db);
   }
   res.json({success:true});
@@ -2637,6 +2642,8 @@ function createStripePaymentIntentForEventQuote(request) {
 
 function eventMatchesIntent(request, intent) {
   if (request.crmTestQuote && intent.livemode !== false) return false;
+  if(request.crmQuotePaymentEnvironment&&
+    (typeof intent.livemode!=='boolean'||!crmEventModeMatches(request,intent.livemode?'live':'test')))return false;
   return stripeState.validIntent(intent,{
     reference:request.paymentReference,amount:request.quoteAmount,ownerKey:'eventRequestId',ownerId:request.id,
     allowUnlinked:Boolean(request.quotePaymentSetup && intent.metadata?.quoteSetupKey === request.quotePaymentSetup.key)
@@ -3062,7 +3069,11 @@ app.post('/api/event-quotes/:token/payment', async (req, res) => {
     const initial = readDB();
     const request = findEventRequestByPaymentToken(initial,req.params.token);
     if (!request || !eventQuoteTokenIsValid(request) || request.status === 'fermée') return res.status(404).json({error:I18n.t('Ce lien de paiement est invalide ou expiré')});
-    if (request.crmTestQuote && stripeEnvironment() !== 'test') return res.sendStatus(503);
+    if (!crmEventModeMatches(request,stripeEnvironment())) return res.sendStatus(503);
+    // Disabling the release flag blocks new live intents but does not stop
+    // reconciliation of an already-authorized payment or an existing receipt.
+    if(request.crmQuotePaymentEnvironment==='live'&&!request.paymentReference&&!request.quotePaidAt&&
+      crmPaymentMode(stripeEnvironment())!=='live')return res.sendStatus(503);
     if (request.quotePaidAt) return res.json({success:true,paid:true,quote:publicEventQuoteView(request)});
     if (request.quoteRevision && !request.quoteAgreement) return res.status(409).json({
       code:'agreement_required',error:I18n.t('Consultez et acceptez le devis en vigueur avant de payer.')
@@ -4037,7 +4048,7 @@ function claimEventQuoteOperation(id) {
 }
 
 function eventQuotePaymentKey(request) {
-  return JSON.stringify([request.paymentTokenHash,request.paymentReference,request.quotePaymentSetup?.key,request.quoteAmount]);
+  return JSON.stringify([request.paymentTokenHash,request.paymentReference,request.quotePaymentSetup?.key,request.quoteAmount,request.crmQuotePaymentEnvironment||'']);
 }
 
 function preserveEventQuoteRevision(request) {
@@ -4053,6 +4064,8 @@ function preserveEventQuoteRevision(request) {
 }
 
 async function retireEventQuoteAttempt(request) {
+  if((request.paymentReference||request.quotePaymentSetup)&&!crmEventModeMatches(request,stripeEnvironment()))
+    return {blocked:true,error:I18n.t('Le statut de ce paiement doit être vérifié par ARTY.')};
   if (!request.paymentReference && !request.quotePaymentSetup) {
     if (['pending','processing','paid','refund_pending','refunded'].includes(request.quotePaymentStatus)) {
       return {blocked:true,error:I18n.t('Le statut de ce paiement doit être vérifié par ARTY.')};
@@ -4138,7 +4151,8 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
   if(!canManageEventQuote(db,req.session,request)){
     return res.status(403).json({error:I18n.t('Ce prospect ne vous est pas assigné')});
   }
-  if(req.session.audience==='crm' && (process.env.ARTY_CRM_QUOTE_PAYMENTS!=='1' || stripeEnvironment()!=='test'))return res.sendStatus(503);
+  const crmMode=req.session.audience==='crm'?crmPaymentMode(stripeEnvironment()):'';
+  if(req.session.audience==='crm'&&!crmMode)return res.sendStatus(503);
   if (!isStripeEnabled()) return res.status(503).json({ error:I18n.t('Stripe doit être configuré avant de créer un lien de paiement') });
   if(['paid','refund_pending','refunded'].includes(String(request.quotePaymentStatus||'')))return res.status(409).json({error:I18n.t('Ce devis est déjà payé ou en cours de remboursement')});
   const projectMode=req.session.audience==='crm'&&Object.hasOwn(req.body||{},'projectVersion');
@@ -4195,7 +4209,15 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     request.status = 'paiement prêt';
     request.updatedAt = new Date().toISOString();
     request.quoteDetails = eventQuoteDetails(input.quoteDetails);
-    request.crmTestQuote=latestSession.audience==='crm';
+    if(latestSession.audience==='crm'){
+      request.crmQuotePaymentEnvironment=crmMode;
+      request.crmTestQuote=crmMode==='test';
+      request.paymentEnvironment=crmMode;
+      request.isTest=crmMode==='test';
+    }else{
+      delete request.crmQuotePaymentEnvironment;
+      request.crmTestQuote=false;
+    }
     request.quoteSnapshot=buildEventQuoteSnapshot(db,request);
     writeDB(db);
     const emailResult = crmEmailAllowed(latestSession)?await sendEventQuotePaymentLinkEmail(request):{status:'disabled'};
