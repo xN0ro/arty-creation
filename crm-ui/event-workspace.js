@@ -55,8 +55,13 @@
     if(detail.kind==='events')return {detail};
     const entry=detail.kind==='quote'?await api(salesPath+'/quotes/'+encodeURIComponent(detail.id)):null;
     const opportunity=await api(salesPath+'/records/'+encodeURIComponent(entry?.opportunityId||detail.id));
-    if(opportunity.kind!=='opportunity'||opportunity.legacy?.kind!=='event')return null;
-    return {detail:{kind:'events',id:String(opportunity.legacy.id),tab:detail.tab|| (entry?'project':'overview')},opportunity};
+    if(opportunity.kind!=='opportunity')return null;
+    if(opportunity.legacy?.kind==='event'&&detail.kind!=='mail'&&detail.kind!=='agreement')
+      return {detail:{kind:'events',id:String(opportunity.legacy.id),tab:detail.tab||(entry?'project':'overview')},opportunity};
+    if(opportunity.legacy?.kind==='event'&&detail.kind==='mail')return null;
+    return {detail:{kind:'opportunity',id:opportunity.id,tab:detail.kind==='agreement'?'agreement':
+      detail.kind==='quote'?'quote':detail.kind==='mail'?(detail.tab||'mail'):(detail.tab||'overview'),
+      thread:detail.thread,quoteId:entry?.id},opportunity,quote:entry};
   }
   function requestForm(host,record){
     const panel=element('details',host,{class:'panel detail-body event-original event-edit-details'});

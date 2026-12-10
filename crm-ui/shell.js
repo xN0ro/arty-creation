@@ -407,16 +407,16 @@ async function showRoute(key,params,focus=false,refresh=false) {
   viewState.set(group,remembered);
   const detail=detailFromRoute(params);
   const request=++pageVersion;
-  // Event inquiries are full pages, regardless of their entry point.
-  if(detail&&['events','pipeline','opportunity','quote'].includes(detail.kind)&&window.ARTYEventWorkspace?.resolveRoute){
-    let eventRoute;
+  // Every sales opportunity and event inquiry has a dedicated workspace.
+  // Keep the inbox and contact drawers for their unrelated workflows.
+  const fullPage=detail&&(['events','pipeline','opportunity','quote','agreement'].includes(detail.kind)||
+    (detail.kind==='mail'&&['sales','quotes','operations'].includes(group)));
+  if(fullPage){
+    let eventRoute,routeError;
     try{eventRoute=await window.ARTYEventWorkspace.resolveRoute(detail);}
-    catch(error){
-      if(request!==pageVersion)return;
-      eventRoute=null; // Existing record view handles lookup and authorization errors.
-    }
+    catch(error){routeError=error;}
     if(request!==pageVersion||!view.isConnected)return;
-    if(eventRoute){
+    if(eventRoute||routeError||detail.kind!=='mail'){
       if(renderedBase===base)remembered.scroll.set(key,window.scrollY);
       ++drawerEpoch;
       if(drawer.open)drawer.close();
@@ -434,12 +434,17 @@ async function showRoute(key,params,focus=false,refresh=false) {
       const page=element('div',view,{class:'event-page'});
       const bar=element('div',page,{class:'event-page-breadcrumb'});
       button(bar,T('Back to '+routes.get(key).en,'Retour · '+routes.get(key).fr),
-        ()=>navigate(key,false,null,{params:baseParams(),replace:true}),{class:'button event-back'});
+        ()=>closeRecordRoute(),{class:'button event-back'});
       const title=element('h1',bar,{class:'event-page-label',text:T('Request details','Détails de la demande')});
       const host=element('div',page,{class:'event-page-content'});
       const pending=loading(host);
       window.scrollTo(0,0);
-      try{await window.ARTYEventWorkspace.mount(host,eventRoute.detail,title,eventRoute.opportunity);}
+      try{
+        if(routeError)throw routeError;
+        if(!eventRoute)throw new Error(T('Request unavailable.','Demande indisponible.'));
+        if(eventRoute.detail.kind==='events')await window.ARTYEventWorkspace.mount(host,eventRoute.detail,title,eventRoute.opportunity);
+        else await window.ARTYRecord.mountOpportunityPage(host,eventRoute.detail,eventRoute.opportunity,eventRoute.quote);
+      }
       catch(error){
         if(request===pageVersion&&host.isConnected)element('p',host,{class:'notice',role:'alert',text:error.message});
       }finally{pending.remove();}

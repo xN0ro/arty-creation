@@ -54,3 +54,19 @@
 .event-page .event-body .crm-workspace{min-width:0;max-width:100%}
 @media(max-width:900px){.event-columns{grid-template-columns:minmax(0,1fr)}.event-side{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));display:grid}.event-main{order:1}.event-side{order:0}}
 @media(max-width:540px){.event-page .event-hero{padding:14px}.event-page .event-tabs{gap:2px}.event-page .event-tab{padding:10px}.event-stage{max-width:42%}.event-page .event-body .detail-body{padding:13px}.event-page-breadcrumb{margin-bottom:12px}}
+
+/* Sales opportunity pages use the same Arty layout in every pipeline. */
+.opportunity-workspace .event-hero-head>div:first-child{min-width:0}
+.opportunity-workspace .event-customer-name{overflow-wrap:anywhere}
+.opportunity-workspace .event-hero .notice:empty{display:none}
+.opportunity-workspace .event-quick .button.primary{background:#168b9c;border-color:#168b9c;color:#fff}
+.opportunity-workspace .event-tab[aria-current=page]{background:var(--soft);color:var(--text)}
+.opportunity-workspace .event-body .next-action{margin:0}
+.opportunity-workspace .opportunity-notes{border-top:1px solid var(--line);padding-top:12px;margin:12px 0}
+.opportunity-workspace .event-main .detail-body>.button{margin-top:12px}
+.opportunity-workspace .event-main .record-tools{padding:14px 16px}
+.opportunity-workspace .event-body .crm-pipeline-editor,.opportunity-workspace .event-body .crm-quote-pane{min-width:0;max-width:100%}
+.opportunity-workspace .event-body .crm-sales-fields,.opportunity-workspace .event-body .crm-pipeline-fields{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.opportunity-workspace .event-side .details dd{word-break:break-word}
+.opportunity-workspace .event-main .activity-timeline{margin-top:0}
+@media(max-width:900px){.opportunity-workspace .event-main{order:0}.opportunity-workspace .event-side{order:1}}

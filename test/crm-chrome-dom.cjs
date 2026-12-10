@@ -84,3 +84,41 @@ test('touch navigation closes after selecting a workspace; French labels and per
     assert.equal(q('.nav-link[aria-label="Rapports"]'),null);
   }finally{w.close();}
 });
+
+test('product and partnership pipeline cards, quote directory and website events open full pages, not drawers',async()=>{
+  const {w}=await setup();
+  const product='10000000-0000-4000-8000-000000000001',partnership='10000000-0000-4000-8000-000000000002',event='10000000-0000-4000-8000-000000000003',quote='10000000-0000-4000-8000-000000000004';
+  const records={
+    [product]:{id:product,kind:'opportunity',name:'Winter studio kit order',pipeline:'product'},
+    [partnership]:{id:partnership,kind:'opportunity',name:'Partner request',pipeline:'partnership'},
+    [event]:{id:event,kind:'opportunity',name:'Event request',pipeline:'event',legacy:{kind:'event',id:'123'}},
+  };
+  const originalFetch=w.fetch;
+  w.fetch=async(url,options)=>{
+    const path=String(url);
+    const id=path.split('/').at(-1);
+    if(path.includes('/sales/records/')&&records[id])return {ok:true,json:async()=>records[id]};
+    if(path.endsWith('/sales/quotes/'+quote))return {ok:true,json:async()=>({id:quote,opportunityId:product})};
+    return originalFetch(url,options);
+  };
+  w.eval(source('event-workspace'));
+  w.ARTYRecord.mountOpportunityPage=async(host,detail,row)=>{host.textContent=row.name+' '+detail.tab;};
+  w.ARTYEventWorkspace.mount=async(host,detail)=>{host.textContent='Event '+detail.id;};
+  w.ARTYPipeline={mount:async host=>{host.textContent='Pipeline board';}};
+  try{
+    await w.ARTYCRM.section('pipelines');
+    for(const [id,label] of [[product,'Winter studio kit order'],[partnership,'Partner request'],[event,'Event 123']]){
+      await w.ARTYCRM.record('pipeline',id);
+      assert.ok(w.document.querySelector('main .event-page'));
+      assert.match(w.document.querySelector('main .event-page-content').textContent,new RegExp(label));
+      assert.equal(w.document.querySelector('.record-drawer').open,false);
+    }
+    await w.ARTYCRM.record('quote',quote);
+    assert.match(w.document.querySelector('main .event-page-content').textContent,/Winter studio kit order quote/);
+    await w.ARTYCRM.record('events','123');
+    assert.match(w.document.querySelector('main .event-page-content').textContent,/Event 123/);
+    await w.ARTYCRM.section('pipelines');
+    assert.equal(w.document.querySelector('.event-page'),null);
+    assert.match(w.document.querySelector('main').textContent,/Pipeline board/);
+  }finally{w.close();}
+});
