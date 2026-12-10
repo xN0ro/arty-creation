@@ -12,8 +12,8 @@ const { normalizeCommerceConfig } = require('./commerce-core');
 
 const PAGE_INFO = {
   home: {
-    fr: ['Kits de peinture et ateliers à Ottawa–Gatineau | Arty!', 'Peignez chez vous avec les kits de peinture étape par étape d’Arty ou réservez un atelier guidé à Ottawa ou à Gatineau.'],
-    en: ['DIY Painting Kits & Art Workshops in Ottawa–Gatineau | Arty!', 'Paint at home with a step-by-step Arty kit or join a guided workshop in Ottawa or Gatineau.'],
+    fr: ['Kits de peinture personnalisés au Canada et événements | Arty!', 'Kits de peinture personnalisés livrés partout au Canada. Créez à la maison ou participez à nos événements artistiques à Ottawa et à Gatineau.'],
+    en: ['Personalized Painting Kits in Canada & Art Events | Arty!', 'Personalized painting kits shipped across Canada. Create at home or join our artistic events in Ottawa and Gatineau.'],
     pageId: 'page-home'
   },
   catalog: {
