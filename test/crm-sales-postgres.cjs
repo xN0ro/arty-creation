@@ -140,6 +140,9 @@ test('legacy conversion keeps one opportunity and website links respect customer
   assert.equal(manual.result.id, event.result.id);
   const { result: linked } = await request('rep', recordPath(event.result));
   assert.equal(linked.legacy.id, '8001');
+  const {result:resolved}=await request('rep','/legacy/event/8001');
+  assert.equal(resolved.opportunityId,event.result.id);
+  await request('other','/legacy/event/8001',undefined,'GET',404);
   assert(!JSON.stringify(linked).includes('https://payments.example.test'));
   assert.equal(app.readDB().eventRequests.find(item => item.id === 8001).paymentLinkUrl, 'https://payments.example.test/private');
   await request('rep', '/records', { kind: 'contact', websiteUserId: '5', details: { firstName: 'Client' } }, 'POST', 404);

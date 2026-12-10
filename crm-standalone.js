@@ -347,8 +347,9 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
         updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),
-        project:projects.draft(db,row),projectLocked:projects.locked(row),
-        originalRequest:{servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes}:null},
+        email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
+        project:projects.draft(db,row),projectLocked:projects.locked(row),issuedItems:projects.issuedItems(row,req.locale),
+        originalRequest:{eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes}:null},
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {

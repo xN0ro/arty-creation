@@ -231,6 +231,16 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
   route('put','/reports/targets/:id',async(req,res)=>res.json(await reports.saveTarget(req,f.text(req.params.id,160),f.object(req.body))));
   route('get','/records/:id/workspace',async(req,res)=>res.json(await recordWorkspace(pool,authorize,req,f.uuid(req.params.id),readDb)));
   route('post', '/records', async (req, res) => res.status(201).json(await sales.create(req, f.object(req.body))));
+  // Read-only resolution: opening a website inquiry never creates a duplicate sales record.
+  route('get','/legacy/:kind/:id',async(req,res)=>{
+    const ctx=authorize(req),source=ctx.legacy(f.text(req.params.kind,20),f.text(req.params.id,160));
+    if(!source)f.missing();
+    const {rows:[linked]}=await pool.query(`SELECT id FROM arty_crm.sales_record WHERE legacy_kind=$1 AND legacy_id=$2
+      AND archived_at IS NULL AND ($3 OR owner_user_id=ANY($4::text[]))`,[source.kind,source.id,ctx.scope.all,ctx.ids]);
+    const latest=authorize(req);
+    if(latest.accessKey!==ctx.accessKey||!latest.legacy(source.kind,source.id))f.missing();
+    res.json({opportunityId:linked?.id||null});
+  });
   route('post', '/legacy', async (req, res) => res.json(await sales.legacyConvert(req, f.object(req.body))));
   route('get', '/records/:id', async (req, res) => res.json(await sales.detail(req, f.uuid(req.params.id), req.query)));
   route('patch', '/records/:id', async (req, res) => res.json(await sales.update(req, f.uuid(req.params.id), f.object(req.body))));
