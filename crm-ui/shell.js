@@ -10,6 +10,7 @@ let theme = preferences.read('theme', 'light');
 let pinned = preferences.read('sidebar-pin', 'off') === 'on';
 let mobileOpen = false;
 let toolbar;
+let chromeMenus=[],chromeLifetime;
 let section = 'overview';
 let pageVersion = 0;
 let view;
@@ -126,13 +127,45 @@ function settingsButtons(parent) {
     preferences.write('language',language);
     render();
   },{class:'icon-btn',iconOnly:true}).textContent = T('FR','EN');
-  button(parent,T('Toggle colour mode','Changer le mode de couleur'),() => {
-    theme = theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = theme;
-    preferences.write('theme',theme);
+  const mode=button(parent,T('Toggle colour mode','Changer le mode de couleur'),() => {
+    changeTheme();
+    mode.replaceChildren();
+    icon(theme==='light'?'dark':'day',mode);
   },{class:'icon-btn',icon: theme === 'light' ? 'dark' : 'day',iconOnly:true});
 }
 
+function changeTheme(){
+  theme=theme==='light'?'dark':'light';
+  document.documentElement.dataset.theme=theme;
+  preferences.write('theme',theme);
+}
+function closeChromeMenus(except=null,focus=false){
+  for(const entry of chromeMenus){
+    if(entry===except||entry.panel.hidden)continue;
+    entry.panel.hidden=true;entry.control.setAttribute('aria-expanded','false');
+    if(focus)entry.control.focus();
+  }
+}
+function toolbarMenu(parent,label,options,fill){
+  const anchor=element('div',parent,{class:'chrome-menu-anchor'});
+  let entry;
+  const control=button(anchor,label,()=>{
+    const open=entry.panel.hidden;
+    closeChromeMenus();
+    if(!open)return;
+    toolbar?.close();
+    entry.panel.replaceChildren();
+    fill(entry.panel,()=>closeChromeMenus());
+    entry.panel.hidden=false;
+    control.setAttribute('aria-expanded','true');
+  },options);
+  const panel=element('div',anchor,{class:'chrome-menu',id:options.panelId,hidden:''});
+  control.setAttribute('aria-controls',panel.id);
+  control.setAttribute('aria-expanded','false');
+  entry={anchor,control,panel};
+  chromeMenus.push(entry);
+  return control;
+}
 function login() {
   const screen = element('div',root,{class:'login'});
   const intro = element('div',screen,{class:'login-intro'});
@@ -182,7 +215,7 @@ function toggleSidebar() {
   } else {
     pinned = !pinned;
     layout.classList.toggle('pinned',pinned);
-    for(const control of layout.querySelectorAll('.sidebar-pin,.sidebar-toggle'))control.setAttribute('aria-pressed',String(pinned));
+    layout.querySelector('.sidebar-pin')?.setAttribute('aria-pressed',String(pinned));
     preferences.write('sidebar-pin',pinned?'on':'off');
   }
 }
@@ -193,23 +226,38 @@ function render() {
   document.documentElement.dataset.theme = theme;
   text(document.getElementById('skip'),T('Skip to content','Aller au contenu'));
   toolbar?.destroy();
+  chromeLifetime?.abort();
+  chromeLifetime=new AbortController();
+  chromeMenus=[];
+  mobileOpen=false;
   root.replaceChildren();
   root.setAttribute('aria-busy','false');
   if (!currentUser) return login();
   layout = element('div',root,{class:'layout desk-layout' + (pinned ? ' pinned' : '')});
-  const side = element('aside',layout,{class:'sidebar',id:'app-sidebar'});
-  side.addEventListener('pointerleave',()=>side.classList.remove('navigation-changed'));
-  brand(element('div',side,{class:'side-brand'}));
-  const list = element('nav',side,{class:'navigation','aria-label':T('Primary navigation','Navigation principale')});
-  navButtons = new Map();
+  const bar=element('header',layout,{class:'topbar','aria-label':T('Workspace toolbar','Barre d’outils')});
+  const start=element('div',bar,{class:'top-start'});
+  const toggle=button(start,T('Toggle sidebar','Afficher ou masquer le menu'),toggleSidebar,{class:'icon-btn sidebar-toggle',icon:'menu',iconOnly:true});
+  toggle.setAttribute('aria-controls','app-sidebar');
+  toggle.setAttribute('aria-expanded','false');
+  const home=element('a',start,{class:'toolbar-brand',href:routeURL('overview'),title:'Arty CRM','aria-label':T('Arty CRM home','Accueil Arty CRM')});
+  brand(home);
+  home.addEventListener('click',event=>{if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();void navigate('overview',true);});
+  const place=element('div',start,{class:'toolbar-location','aria-label':T('Current workspace','Espace de travail actuel')});
+  element('span',place,{class:'toolbar-workspace-name',text:T('Home','Accueil')});
+  const actions=element('div',bar,{class:'top-actions'});
+  toolbar=window.ARTYDesk.mount(start,actions);
+  if(allowed('leads'))toolbarMenu(actions,T('Create','Créer'),{class:'button primary toolbar-create',icon:'add',labelClass:'label',panelId:'toolbar-create-menu'},createMenu);
+  const initials=(currentUser.name||currentUser.email).split(/[\s@]+/).filter(Boolean).slice(0,2).map(part=>part[0]).join('').toUpperCase();
+  const account=toolbarMenu(actions,T('Account menu','Menu du compte'),{class:'avatar toolbar-account',iconOnly:true,panelId:'toolbar-account-menu'},accountMenu);
+  account.textContent=initials||'A';
+  const side=element('aside',layout,{class:'sidebar',id:'app-sidebar'});
+  const list=element('nav',side,{class:'navigation','aria-label':T('Primary navigation','Navigation principale')});
+  navButtons=new Map();
   const secondary=element('nav',side,{class:'secondary-nav','aria-label':T('Tools','Outils')});
-  for (const [key,[glyph,title,translated]] of Object.entries(workspaces)) {
-    if (!baseTabs(key).length) continue;
+  for(const [key,[glyph,title,translated]] of Object.entries(workspaces)){
+    if(!baseTabs(key).length)continue;
     const parent=['reports','settings'].includes(key)?secondary:list;
-    const link=button(parent,T(title,translated),()=>{
-      side.classList.add('navigation-changed');
-      void navigate(viewState.get(key)?.key||baseTabs(key)[0][1],true);
-    },
+    const link=button(parent,T(title,translated),()=>void navigate(viewState.get(key)?.key||baseTabs(key)[0][1],true),
       {class:'nav-link',icon:glyph,labelClass:'nav-text'});
     navButtons.set(key,link);
   }
@@ -217,18 +265,17 @@ function render() {
   pin.setAttribute('aria-pressed',String(pinned));
   const overlay=button(layout,T('Close sidebar','Fermer la barre latérale'),toggleSidebar,{class:'navigation-scrim',iconOnly:true});
   overlay.tabIndex=-1;
-  const right = element('div',layout);
-  const bar = element('header',right,{class:'topbar'});
-  const start = element('div',bar,{class:'top-start'});
-  const toggle=button(start,T('Toggle sidebar','Afficher ou masquer le menu'),toggleSidebar,{class:'icon-btn sidebar-toggle',icon:'menu',iconOnly:true});
-  toggle.setAttribute('aria-controls',side.id);
-  toggle.setAttribute('aria-pressed',String(pinned));
-  const actions = element('div',bar,{class:'top-actions'});
-  settingsButtons(actions);
-  toolbar=window.ARTYDesk.mount(start,actions);
-  if (allowed('leads')) button(actions,T('Create','Créer'),createDialog,{class:'button primary',icon:'add',labelClass:'label'});
-  const initials=(currentUser.name||currentUser.email).split(/[\s@]+/).slice(0,2).map(part=>part[0]).join('').toUpperCase();
-  button(actions,T('Account menu','Menu du compte'),profileDialog,{class:'avatar',iconOnly:true}).textContent=initials;
+  document.addEventListener('pointerdown',event=>{
+    for(const entry of chromeMenus)if(!entry.anchor.contains(event.target)&&!entry.panel.hidden){
+      entry.panel.hidden=true;entry.control.setAttribute('aria-expanded','false');
+    }
+  },{signal:chromeLifetime.signal});
+  bar.addEventListener('focusin',event=>{
+    for(const entry of chromeMenus)if(!entry.anchor.contains(event.target)&&!entry.panel.hidden){
+      entry.panel.hidden=true;entry.control.setAttribute('aria-expanded','false');
+    }
+  },{signal:chromeLifetime.signal});
+  const right=element('div',layout,{class:'workspace-frame'});
   const main = element('main',right,{class:'content',id:'content',tabindex:'-1'});
   dialog = element('dialog',root);
   dialog.addEventListener('click',event=>{ if (event.target===dialog) dialog.close(); });
@@ -348,6 +395,7 @@ async function showDrawer(detail) {
 async function showRoute(key,params,focus=false,refresh=false) {
   if(!currentUser||!view?.isConnected)return;
   toolbar?.close();
+  closeChromeMenus();
   if(!canOpen(key)){key='overview';params=new URLSearchParams();}
   const {group}=routes.get(key);
   const base=key+'?'+baseParams(params).toString();
@@ -365,6 +413,9 @@ async function showRoute(key,params,focus=false,refresh=false) {
   renderedBase=base;
   mobileOpen=false;
   layout.classList.remove('mobile-open');
+  layout.querySelector('.sidebar-toggle')?.setAttribute('aria-expanded','false');
+  const meta=workspaces[group];
+  text(layout.querySelector('.toolbar-workspace-name'),T(meta[1],meta[2]));
   for(const [id,link] of navButtons){
     if(id===group)link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -406,12 +457,17 @@ async function showRoute(key,params,focus=false,refresh=false) {
   if(request===pageVersion&&detail)await showDrawer(detail);
 }
 
-function profileDialog() {
-  const body=openDialog(T('Your account','Votre compte'));
-  element('strong',body,{text:currentUser.name||currentUser.email});
-  element('p',body,{text:currentUser.email});
-  button(body,T('Preferences','Préférences'),()=>{dialog.close();navigate('settings',true);},{icon:'settings'});
-  button(body,T('Sign out','Déconnexion'),signOut,{icon:'exit'});
+function accountMenu(body,close){
+  const identity=element('div',body,{class:'chrome-account-identity'});
+  element('strong',identity,{text:currentUser.name||currentUser.email});
+  element('small',identity,{text:currentUser.email});
+  button(body,T('Preferences','Préférences'),()=>{close();void navigate('settings',true);},{class:'chrome-menu-item',icon:'settings'});
+  button(body,theme==='light'?T('Dark appearance','Mode sombre'):T('Light appearance','Mode clair'),()=>{close();changeTheme();},
+    {class:'chrome-menu-item',icon:theme==='light'?'dark':'day'});
+  button(body,T('Français','English'),()=>{close();language=T('fr','en');preferences.write('language',language);render();},
+    {class:'chrome-menu-item',icon:'contact'});
+  element('div',body,{class:'chrome-menu-divider','aria-hidden':'true'});
+  button(body,T('Sign out','Déconnexion'),()=>{close();void signOut();},{class:'chrome-menu-item',icon:'exit'});
 }
 
 function panelFor(parent, title, glyph, count) {
@@ -761,20 +817,16 @@ function openDialog(title) {
   if (!dialog.open) dialog.showModal();
   return body;
 }
-function createDialog() {
-  const body=openDialog(T('Create a record','Créer un dossier'));
+function createMenu(body,close) {
+  element('h3',body,{class:'chrome-menu-title',text:T('Create','Créer')});
+  button(body,T('Lead','Prospect'),()=>{close();window.ARTYRecord.create('lead');},{class:'chrome-menu-item',icon:'lead'});
+  button(body,T('Contact','Contact'),()=>{close();window.ARTYRecord.create('contact');},{class:'chrome-menu-item',icon:'contact'});
+  button(body,T('Company','Entreprise'),()=>{close();window.ARTYRecord.create('company');},{class:'chrome-menu-item',icon:'company'});
+  button(body,T('Opportunity','Opportunité'),()=>{close();window.ARTYRecord.create('opportunity',{pipeline:routeParams.get('pipeline')||'product'});},{class:'chrome-menu-item',icon:'opportunity'});
+  element('div',body,{class:'chrome-menu-divider','aria-hidden':'true'});
   button(body,T('Task','Tâche'),async()=>{
-    dialog.close();
-    await navigate('tasks',true);
-    window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
-  },{icon:'tasks'});
-  for (const [key,kind] of Object.entries(salesKinds)) {
-    if(key==='closedDeals') continue;
-    const item=navItems.get(key);
-    button(body,T(...({companies:['Company','Entreprise'],contacts:['Contact','Contact'],leads:['Lead','Prospect'],opportunities:['Opportunity','Opportunité']}[key])),()=>{
-      window.ARTYRecord.create(kind,kind==='opportunity'?{pipeline:routeParams.get('pipeline')||'product'}:{});
-    },{icon:item.glyph});
-  }
+    close();await navigate('tasks',true);window.ARTYOperations.taskEditor({refresh:()=>navigate('tasks')});
+  },{class:'chrome-menu-item',icon:'tasks'});
 }
 
 window.ARTYCRM={
@@ -793,9 +845,13 @@ window.ARTYCRM={
 window.addEventListener('keydown',event=>{
   if(currentUser&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
     event.preventDefault();
+    closeChromeMenus();
     toolbar?.search();
   }
-  if(event.key==='Escape'&&mobileOpen) toggleSidebar();
+  if(event.key==='Escape'){
+    if(chromeMenus.some(entry=>!entry.panel.hidden)){closeChromeMenus(null,true);return;}
+    if(mobileOpen)toggleSidebar();
+  }
 });
 window.addEventListener('popstate',()=>{
   const route=routeFromLocation();
