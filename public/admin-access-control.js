@@ -144,6 +144,23 @@ window.deleteStaffAccess=async id=>{if(!confirm(t('Retirer cet accès?','Remove 
 const oldSwitch=window.switchAdminTab;if(typeof oldSwitch==='function')window.switchAdminTab=function(tab,button){
  if(!canOpenTab(tab)){applyPermissions();return}
  const accessPanel=document.getElementById('adminAccessPanel');
+ if(tab==='crm'){
+   if(button?.disabled)return;
+   if(button)button.disabled=true;
+   const args=arguments,context=this;
+   return (async()=>{
+     try{
+       const response=await artyFetch('/api/crm/admin-entry',{method:'POST',headers:authH(),body:'{}'});
+       // The legacy tab remains functional when CRM is not enabled.
+       if(response.status===404)return oldSwitch.apply(context,args);
+       if(!response.ok)throw Error(t('Accès CRM indisponible. Reconnectez-vous.','CRM access unavailable. Sign in again.'));
+       const result=await response.json();
+       if(result.path!=='/crm')throw Error(t('Adresse CRM invalide.','Invalid CRM address.'));
+       location.assign('/crm');
+     }catch(error){showToast(error.message||t('Impossible d’ouvrir le CRM.','Could not open CRM.'),'error');}
+     finally{if(button)button.disabled=false;}
+   })();
+ }
  if(tab!=='access'&&accessPanel)accessPanel.style.display='none';
  if(tab==='access'){document.querySelectorAll('.admin-tab').forEach(b=>b.classList.remove('active'));button?.classList.add('active');document.querySelectorAll('#page-admin [id^="admin"][id$="Panel"]').forEach(panel=>panel.style.display='none');const p=document.getElementById('adminAccessPanel');if(p)p.style.display='block';load().then(render);return}
  const result=oldSwitch.apply(this,arguments);if(accessPanel)accessPanel.style.display='none';setTimeout(applyPermissions,0);return result

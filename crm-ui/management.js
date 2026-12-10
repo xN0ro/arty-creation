@@ -179,6 +179,8 @@
       [T('Session origin','Origine de session'),state.origin==='https'?'HTTPS':T('Local review','Révision locale')],
       [T('CRM transactional email','Courriels transactionnels CRM'),enabled(state.crmMail)],
       [T('Test checkout flag','Option de paiement de test'),enabled(state.testCheckout)],
+      [T('Live quote checkout','Paiement réel des devis'),enabled(state.liveCheckout)],
+      [T('Google OAuth configuration','Configuration OAuth Google'),state.workspaceConfigured?T('Ready to connect','Prêt à connecter'):T('Setup required','Configuration requise')],
       [T('Gmail sending','Envoi Gmail'),enabled(state.gmailSend)],[T('Gmail synchronization','Synchronisation Gmail'),enabled(state.gmailSync)],
       [T('Scheduled task rules','Règles de tâches planifiées'),enabled(state.taskRules)]]);
   }

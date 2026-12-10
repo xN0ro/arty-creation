@@ -19,7 +19,13 @@ class ProviderError extends Error {
 
 function config() {
   const read=name=>String(process.env['ARTY_WORKSPACE_'+name]||'').trim();
-  const clientId=read('CLIENT_ID'), secret=read('CLIENT_SECRET'), domain=read('DOMAIN').toLowerCase();
+  // Reusing the site's existing Calendar OAuth app requires explicit approval.
+  // Never silently mix the client ID and secret of two different OAuth apps.
+  const explicitId=read('CLIENT_ID'),explicitSecret=read('CLIENT_SECRET');
+  const reuse=read('REUSE_CALENDAR_CLIENT')==='1'&&!explicitId&&!explicitSecret;
+  const clientId=reuse?String(process.env.GOOGLE_CALENDAR_CLIENT_ID||'').trim():explicitId;
+  const secret=reuse?String(process.env.GOOGLE_CALENDAR_CLIENT_SECRET||'').trim():explicitSecret;
+  const domain=read('DOMAIN').toLowerCase();
   const redirect=read('REDIRECT_URI'), keys=new Map();
   try {
     for (const entry of read('TOKEN_KEYS').split(',').filter(Boolean)) {

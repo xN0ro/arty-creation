@@ -107,11 +107,8 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       ...(voice&&{'Permissions-Policy':'camera=(), microphone=(self), geolocation=()'}),
     }).sendFile(path.join(directory, 'index.html'));
   }
-  app.get('/', (req, res, next) => {
-    // Event quote links use the storefront hash route, which needs the storefront shell in staging.
-    const stagingProposal = process.env.ARTY_CRM_SYNTHETIC_REVIEW === '1' && ['en','fr'].includes(req.query.lang);
-    return settings(req)?.dedicated && !stagingProposal ? shell(req, res, next) : next();
-  });
+  // The storefront owns '/'. CRM must never replace the public homepage,
+  // even when both applications share the exact same configured HTTPS host.
   app.get('/crm', shell);
   const assets = express.static(directory, { index: false, redirect: false });
   app.use('/crm-assets', (req, res, next) => settings(req) && req.path !== '/index.html' ? assets(req, res, next) : res.sendStatus(404));
@@ -147,13 +144,34 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       const configured = new URL(publicUrl());
       if (['https:', 'http:'].includes(configured.protocol) && !configured.username && !configured.password) website = configured;
     } catch { /* Use the local storefront or Arty's public site when a URL is unconfigured. */ }
-    if (website.origin === req.crmConfig.origin && req.crmConfig.dedicated) website.pathname = '/index.html';
+    if (website.origin === req.crmConfig.origin) website.pathname = '/';
     website.search = '';
     website.hash = '/forgot-password';
     const passwordRecoveryUrl = website.href;
     website.searchParams.set('staff', 'access');
     website.hash = '/admin';
     return res.json({ passwordRecoveryUrl, staffAdminUrl:website.href });
+  });
+
+  // Exchange a current website staff session for a separate, short-lived CRM
+  // cookie. The original token is never exposed in a URL or in the response.
+  app.post('/api/crm/admin-entry', context, (req,res) => {
+    const actor=getSession(req);
+    if(!actor||actor.audience==='crm')return res.sendStatus(401);
+    if(!staffMember(actor)||!['crm_dashboard','leads','customers'].some(permission=>access.has(actor,permission)))return res.sendStatus(403);
+    const db=readDb();
+    const parent=(db.sessions||[]).find(row=>row.tokenHash===actor.tokenHash&&row.audience!=='crm'&&String(row.userId)===String(actor.userId));
+    const user=(db.users||[]).find(row=>String(row.id)===String(actor.userId));
+    if(!parent||!user||user.accountDisabledAt)return res.sendStatus(401);
+    // Rotate the CRM cookie and any previous child of this website session.
+    const previous=sessionToken(req);
+    db.sessions=db.sessions.filter(row=>row.audience!=='crm'||
+      (row.parentSessionHash!==parent.tokenHash&&(!previous||row.tokenHash!==hash(previous))));
+    const token=issue(db,user,'crm'),child=db.sessions.find(row=>row.tokenHash===hash(token));
+    child.parentSessionHash=parent.tokenHash;
+    if(parent.expiresAt&&Date.parse(parent.expiresAt)<Date.parse(child.expiresAt))child.expiresAt=parent.expiresAt;
+    writeDb(db);
+    return res.cookie(cookie,token,{...cookieOptions(req.crmConfig),maxAge:Math.max(0,Math.min(8*60*60*1000,Date.parse(child.expiresAt)-Date.now()))}).json({path:'/crm'});
   });
 
   app.post('/api/crm/login', context, async (req, res, next) => {
@@ -207,7 +225,9 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     if(getSession(req)?.role!=='admin')return res.sendStatus(403);
     res.json({database, origin:req.crmConfig.secure?'https':'loopback',
       crmMail:process.env.ARTY_CRM_MAIL_DISABLED!=='1'&&process.env.ARTY_CRM_TRANSACTIONAL_EMAIL==='1',
-      testCheckout:process.env.ARTY_CRM_QUOTE_PAYMENTS==='1',
+      testCheckout:require('./crm-payment-policy').paymentMode('test')==='test',
+      liveCheckout:require('./crm-payment-policy').paymentMode('live')==='live',
+      workspaceConfigured:Boolean(require('./google-workspace').config()),
       gmailSend:process.env.ARTY_WORKSPACE_SEND_ENABLED==='1', gmailSync:process.env.ARTY_WORKSPACE_ALLOW_GMAIL_SYNC==='1',
       taskRules:process.env.ARTY_CRM_AUTOMATION_ENABLED==='1',
     });
