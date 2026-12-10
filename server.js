@@ -27,15 +27,31 @@ const marketingCore = require('./marketing-core');
   if (marketingCore.publicUrl(cfg,'product',product) !== 'https://creationarty.com/products/ete-mediterraneen-42') throw new Error('ARTY marketing URL sanity check failed');
 })();
 
-const server = require('./core-server');
-
-if (require.main === module) {
+function start() {
+  const server = require('./core-server');
   const port = process.env.PORT || 3000;
   const listener = server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
   server.app.locals.startCrmWorkspaceJobs?.(listener);
   server.app.locals.startCrmAutomationJobs?.(listener);
   server.startPostEventReviews();
   server.startCheckoutReconciliation();
+  return server;
 }
-
-module.exports = server;
+if(require.main===module){
+  if(process.env.ARTY_CRM_PREPARE_DATABASE==='1'){
+    // Never open the new workspace during a preparation deployment. If
+    // migration or backup fails, preserve the existing storefront and log
+    // an explicit failure. No sales database is opened by this process.
+    require('./scripts/crm-prepare-production.cjs').prepare().catch(error=>{
+      console.error('CRM production preparation failed; storefront only:',error.code||error.name);
+    }).finally(()=>{
+      process.env.ARTY_CRM_ENABLED='0';
+      process.env.ARTY_CRM_QUOTE_PAYMENTS='0';
+      process.env.ARTY_CRM_LIVE_PAYMENTS_APPROVED='0';
+      process.env.ARTY_CRM_AUTOMATION_ENABLED='0';
+      delete process.env.ARTY_CRM_SALES_DATABASE_URL;
+      delete process.env.ARTY_CRM_SALES_DATABASE_NAME;
+      start();
+    });
+  }else start();
+}else module.exports=require('./core-server');
