@@ -37,6 +37,7 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
     assert.ok(html.includes('hreflang="'+(locale.lang==='en'?'fr-CA':'en-CA')+'" href="https://test.example.test'+locale.other+'"'));
     assert.match(html,/og:image" content="https:\/\/test\.example\.test\//);
     assert.match(html,/Naira Berujanyan/);
+    assert.match(html,/src="\/IMG-20261209-WA0007\.jpg"/);
     assert.doesNotMatch(html,/<header class="about-hero about-wrap">[\s\S]*?painting-workshop\.webp[\s\S]*?<\/header>/);
     assert.match(html,/"@type":"AboutPage"/);
     const nav = html.match(/<div class="nav-submenu" id="discoverLinks">([\s\S]*?)<\/div>/)[1];
@@ -65,6 +66,7 @@ test('About is static, ignores previous database drafts, and has no admin editor
   for(const url of ['/a-propos','/en/about']){
     const html=await (await fetch(origin+url)).text();
     assert.match(html,/Naira Berujanyan/);
+    assert.match(html,/src="\/IMG-20261209-WA0007\.jpg"/);
     assert.doesNotMatch(html,/OUTDATED CONTENT|aboutAdminHost|about-admin\.js/);
   }
   const route='/api/admin/site-content/about';
@@ -74,17 +76,17 @@ test('About is static, ignores previous database drafts, and has no admin editor
   }
   assert.deepEqual(h.server.readDB().aboutPage,previous);
 });
-test('founder portrait uses a single static webp and no old hero image',()=>{
+test('founder portrait uses the uploaded JPEG and no old hero image',()=>{
   const a=require('../about-page');
   const data=a.staticAboutSections();
   assert.match(data.story.fr.description,/C’est ainsi qu’est née Création Arty/);
   assert.match(data.experiences.en.description,/We prepare the canvas and provide the materials and guidance/);
   const defaults=require('../about-content.json');
-  assert.equal(defaults.hero.images[0],'/about-media/naira-portrait.webp');
-  data.hero.images[0]=defaults.hero.images[0];
+  assert.equal(defaults.hero.images[0],'/IMG-20261209-WA0007.jpg');
+  assert.equal(data.hero.images[0],defaults.hero.images[0]);
   const html=a.renderAbout(data,'en');
   assert.match(html,/class="about-portrait"/);
-  assert.match(html,/src="\/about-media\/naira-portrait\.webp"/);
+  assert.match(html,/src="\/IMG-20261209-WA0007\.jpg"/);
   assert.doesNotMatch(html,/naira-portrait-480\.webp|painting-workshop\.webp/);
   assert.equal(a.staticAboutSections().hero.en.title,'The Story Behind Creation Arty');
 });

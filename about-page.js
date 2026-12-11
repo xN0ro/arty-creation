@@ -17,7 +17,7 @@ function staticAboutSections(){
   }]));
   // The supplied portrait is a checked-in static asset. Do not show a broken
   // image or revert to the homepage photo while the asset is absent.
-  if(!fs.existsSync(path.join(__dirname,'public','about-media','naira-portrait.webp')))sections.hero.images[0]='';
+  if(!fs.existsSync(path.join(__dirname,'public','IMG-20261209-WA0007.jpg')))sections.hero.images[0]='';
   return sections;
 }
 const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
@@ -33,10 +33,10 @@ function paragraphs(copy) {
 function photo(section, i, lang, priority = false, sizes = '(max-width: 720px) 90vw, 44vw') {
   const original = section.images[i];
   if (!original) return '';
-  const portrait = original === '/about-media/naira-portrait.webp';
+  const portrait = original === '/IMG-20261209-WA0007.jpg';
   const sources = !portrait && original.startsWith('/about-media/') ? original.replace(/\.webp$/, '-480.webp') + ' 480w, ' + original + ' 1200w' : '';
   return '<figure class="about-photo"><img src="'+escape(original)+'"'+(sources?' srcset="'+escape(sources)+'" sizes="'+escape(sizes)+'"':'')+
-    ' alt="'+escape(section[lang].alt[i])+'" '+(portrait?'width="1000" height="1159"':'width="1200" height="900"')+' decoding="async" '+
+    ' alt="'+escape(section[lang].alt[i])+'" '+(portrait?'width="1165" height="1350"':'width="1200" height="900"')+' decoding="async" '+
     (priority?'fetchpriority="high"':'loading="lazy"')+'></figure>';
 }
 
