@@ -87,7 +87,9 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     const page = Math.min(pages, /^\d{1,8}$/.test(req.query.page) ? Math.max(1, Number(req.query.page)) : 1);
     const items = matches.slice((page - 1) * pageSize, page * pageSize).map(({ item, index }) => ({
       id: item.id, title: catalog(item, req.locale).title, status: item.status, featured: item.featured,
-      videoStatus: item.partTwo?.videoStatus && item.videoStatus === 'ready' ? item.partTwo.videoStatus : item.videoStatus,
+      videoStatus: [item.videoStatus, item.partTwo?.videoStatus, item.alternateVideo?.videoStatus, item.alternateVideo?.partTwo?.videoStatus].filter(Boolean).find(status => status !== 'ready') || 'ready',
+      videoLanguages: [...new Set([...(item.videoLanguages || []), item.alternateVideo?.language].filter(Boolean))],
+      thumbnailUrl: thumbnail(item.thumbnailUrl, Boolean(item.legacyKitId)) || thumbnail(item.bunnyThumbnailUrl) || thumbnail(item.alternateVideo?.bunnyThumbnailUrl) || '',
       canMoveUp: index > 0, canMoveDown: index < rows.length - 1
     }));
     res.json({
@@ -148,7 +150,7 @@ function installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicInde
     const original = makeIndex(originalDb).get(req.params.id);
     if (!original) return missing();
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new TutorialError(400, 'Configuration vidéo invalide.');
-    const payload = Object.hasOwn(req.body, 'partTwo') ? req.body : { ...req.body, partTwo: original.partTwo || null };
+    const payload = { partTwo: original.partTwo || null, alternateVideo: original.alternateVideo || null, ...req.body };
     const input = await syncBunnyParts(payload, bunny, { verify: payload.status === 'published' });
     if (!currentAdmin(req,res)) return;
     const db = ensureState(readDB());

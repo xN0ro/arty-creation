@@ -390,3 +390,47 @@ test('publication checks both Bunny embeds from the Arty domain and keeps custom
   assert.ok(provider.videos.has(ONE) && provider.videos.has(TWO));
   assert.ok(!provider.calls.some(call => call.method === 'DELETE'));
 });
+
+
+test('one tutorial selects its language and exposes both playback versions without duplicating cards', async () => {
+  const french = { ...draft, status: 'published', videoLanguages: ['fr'], durationSeconds: 180 };
+  const alternateVideo = { language: 'en', provider: 'vimeo', externalId: '123456', videoStatus: 'ready', durationSeconds: 210 };
+  const created = await write('', 'POST', { ...french, alternateVideo });
+  assert.equal(created.status, 201);
+  const id = created.result.id;
+  const fr = (await call('/api/tutorials/' + id, { lang: 'fr' })).result;
+  const en = (await call('/api/tutorials/' + id, { lang: 'en' })).result;
+  assert.equal(fr.selectedVideoLanguage, 'fr');
+  assert.equal(en.selectedVideoLanguage, 'en');
+  assert.equal(fr.player.provider, 'youtube');
+  assert.equal(en.player.provider, 'vimeo');
+  assert.equal(en.durationSeconds, 210);
+  assert.equal(fr.videoVersions.en.parts[0].player.url, en.player.url);
+  assert.deepEqual(en.videoLanguages, ['fr', 'en']);
+  for (const language of ['fr', 'en']) {
+    const list = (await call('/api/tutorials?videoLanguage=' + language)).result;
+    assert.equal(list.items.filter(row => row.id === id).length, 1);
+    assert.ok(!JSON.stringify(list).includes('player.vimeo.com'));
+  }
+  assert.equal((await write('', 'POST', { ...french, alternateVideo: { ...alternateVideo, language: 'fr' } })).status, 400);
+  assert.equal((await write('', 'POST', { ...french, alternateVideo: { ...alternateVideo, videoStatus: 'pending' } })).status, 400);
+  const updated = await write('/' + id, 'PUT', { ...created.result, alternateVideo: null });
+  assert.equal(updated.status, 200);
+  const fallback = (await call('/api/tutorials/' + id, { lang: 'en' })).result;
+  assert.equal(fallback.selectedVideoLanguage, 'fr');
+  assert.equal(fallback.player.provider, 'youtube');
+});
+test('Bunny language versions are independently verified', async () => {
+  const main = { ...draft, status: 'published', videoLanguages: ['fr'], provider: 'bunny', externalId: '', playbackRef: EMBED + ONE };
+  const alternateVideo = { language: 'en', provider: 'bunny', externalId: '', playbackRef: EMBED + TWO, videoStatus: 'ready' };
+  provider.videos.get(TWO).status = 2;
+  assert.equal((await write('', 'POST', { ...main, alternateVideo })).status, 409);
+  provider.videos.get(TWO).status = 4;
+  const result = await write('', 'POST', { ...main, alternateVideo });
+  assert.equal(result.status, 201);
+  const item = (await call('/api/tutorials/' + result.result.id, { lang: 'en' })).result;
+  assert.equal(item.player.url, EMBED + TWO);
+  assert.equal(item.durationSeconds, 540);
+  assert.equal(item.partCount, 1);
+  assert.equal(item.videoVersions.fr.parts[0].player.url, EMBED + ONE);
+});

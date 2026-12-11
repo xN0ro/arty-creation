@@ -45,6 +45,7 @@
     const time = duration(item.durationSeconds);
     return `<article class="learn-card"><a href="${safeAttr(lessonLink(item.id))}">
       <div class="learn-card-image">${image(item.thumbnailUrl)}<span class="learn-play-icon">${playIcon}</span>
+        ${item.featured ? `<span class="learn-featured-label">${t('À la une')}</span>` : ''}
         ${time ? `<span class="learn-duration">${safeText(time)}</span>` : ''}</div>
       <div class="learn-card-body"><div class="learn-badges">${badges(item)}</div>
         <h3>${safeText(item.title)}</h3>
@@ -60,13 +61,12 @@
   }
 
   function hero() {
-    return `<header class="learn-hero">
+    return `<header class="learn-hero learn-hero-compact">
       <div class="learn-hero-copy"><p class="learn-kicker">${t('Centre d’apprentissage Arty')}</p>
-        <h1>${t('Peignez à votre rythme.')}</h1>
+        <h1>${t('Tutoriels créatifs')}</h1>
         <p class="learn-hero-description">${t('Du premier mélange de couleurs aux dernières retouches, suivez nos tutoriels vidéo étape par étape.')}</p>
-        <a href="#learnLibrary" data-learn-jump class="learn-button learn-button-hero">${t('Explorer les tutoriels')} <span aria-hidden="true">↓</span></a>
       </div>
-      <div class="learn-hero-photo">${image('/painting-step.png', true)}</div>
+      <span class="learn-header-decoration" aria-hidden="true"><svg viewBox="0 0 160 130" fill="none"><path d="M32 24c28-14 73-12 98 17 25 31 8 63-20 73-23 8-47-4-51-19-6-22 24-26 23-41-1-17-39-8-50-30Z" fill="#e7f4f2"/><path d="M13 95c31-22 63-47 107-60" stroke="#f3c39d" stroke-width="11" stroke-linecap="round"/><path d="M33 109 117 28m0 0 10-17 8 9-18 8" stroke="#127581" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="31" cy="108" r="8" fill="#e09a67"/><circle cx="140" cy="70" r="5" fill="#127581"/></svg></span>
     </header>`;
   }
 
@@ -126,8 +126,11 @@
 
   function library(data) {
     return `<section id="learnLibrary" class="learn-section learn-library" aria-labelledby="learnLibraryHeading">
-      <header class="learn-library-header"><h2 id="learnLibraryHeading" tabindex="-1">${t('Tous les tutoriels')}</h2>
-      </header>
+      <header class="learn-library-header"><div><h2 id="learnLibraryHeading" tabindex="-1">${t('Tous les tutoriels')}</h2><p>${t('Trouvez votre prochaine inspiration.')}</p></div></header>
+      <div class="learn-quick-filters" role="group" aria-label="${t('Technique')}">
+        <button type="button" data-learn-technique="" aria-pressed="true">${t('Tous les choix')}</button>
+        ${data.options.filter(option => option.kind === 'technique').map(option => `<button type="button" data-learn-technique="${safeAttr(option.id)}" aria-pressed="false">${safeText(option.label)}</button>`).join('')}
+      </div>
       <div class="learn-layout">
         <aside class="learn-filter-sidebar" aria-label="${t('Filtres')}">
           <h3>${t('Filtres')}</h3><div id="learnDesktopFilters">${filterFields(data)}</div>
@@ -155,7 +158,7 @@
 
   function renderResults(root, result, params) {
     const hasFilter = filterActive(params);
-    root.querySelectorAll('[data-learn-discovery]').forEach(node => { node.hidden = hasFilter; });
+    root.querySelectorAll('[data-learn-technique]').forEach(node => node.setAttribute('aria-pressed', String(node.dataset.learnTechnique === (params.get('technique') || ''))));
     const count = new Intl.NumberFormat(I18n.locale()).format(result.total);
     root.querySelector('#learnCount').textContent = I18n.t(result.total === 1 ? '{0} tutoriel' : '{0} tutoriels', [count]);
     const results = root.querySelector('#learnResults');
@@ -280,6 +283,9 @@
         root.querySelector('#learnDrawerFields').append(root.querySelector('#learnFilterFields'));
         drawer.showModal();
         document.body.classList.add('learn-drawer-open');
+      } else if (trigger.hasAttribute('data-learn-technique')) {
+        root.querySelector('[name="technique"]').value = trigger.dataset.learnTechnique;
+        load();
       } else if (trigger.hasAttribute('data-learn-close')) closeDrawer();
       else if (trigger.hasAttribute('data-learn-clear')) {
         root.querySelectorAll('#learnSearch input,#learnFilterFields input,#learnFilterFields select').forEach(field => { field.value = ''; });
@@ -466,8 +472,43 @@
     buttons.forEach((button, index) => button.addEventListener('click', () => {
       if (index !== active || !stage.querySelector('iframe,video')) play(index);
     }, { signal: controls.signal }));
+    root.querySelectorAll('[data-learn-language]').forEach(button => button.addEventListener('click', () => {
+      const code = button.dataset.learnLanguage;
+      const version = item.videoVersions?.[code];
+      if (!version || code === item.selectedVideoLanguage) return;
+      const next = { ...item, ...version, selectedVideoLanguage: code, partCount: version.parts.length, player: version.parts[0]?.player || null };
+      const panel = root.querySelector('[data-learn-video-panel]');
+      stopPlayer(root);
+      panel.innerHTML = videoPanel(next);
+      const metadata = root.querySelector('[data-learn-metadata]');
+      if (metadata) metadata.innerHTML = badges(next) + (next.durationSeconds ? '<span class="learn-badge">' + safeText(duration(next.durationSeconds)) + '</span>' : '');
+      if (sourceLink) {
+        const url = next.player && safePlayerUrl(next.player.url);
+        sourceLink.hidden = !url;
+        if (url) sourceLink.href = url.href;
+        else sourceLink.removeAttribute('href');
+      }
+      attachPlayer(root, next);
+      panel.querySelector('[data-learn-language="' + code + '"]')?.focus({ preventScroll: true });
+    }, { signal: controls.signal }));
   }
 
+  function videoPanel(item) {
+    const parts = partsFor(item), first = parts[0]?.player;
+    const versions = Object.keys(item.videoVersions || {});
+    const names = { fr: 'Français', en: 'English' };
+    return `<div class="learn-video-heading"><span>${t('Langue de la vidéo')}</span>
+      <div class="learn-language-switch" role="group" aria-label="${t('Langue de la vidéo')}">
+        ${versions.length > 1 ? versions.map(code => `<button type="button" data-learn-language="${safeAttr(code)}" lang="${safeAttr(code)}" aria-pressed="${item.selectedVideoLanguage === code}">${safeText(names[code])}</button>`).join('') :
+          `<span>${safeText(item.videoLanguages?.map(code => names[code]).filter(Boolean).join(' / ') || t('Non précisé'))}</span>`}
+      </div></div>
+      <div class="learn-player" data-learn-player>${playPoster(item, first)}</div>
+      ${parts.length > 1 ? `<div class="learn-part-list" role="group" aria-label="${t('Parties du tutoriel')}">
+        ${parts.map((part, index) => `<button type="button" data-learn-part="${index}" aria-pressed="${index === 0}" ${part.player ? '' : 'disabled'}>
+          <strong>${safeText(partName(index))}</strong>
+          ${part.durationSeconds ? `<small>${safeText(duration(part.durationSeconds))}</small>` : ''}
+        </button>`).join('')}</div><p class="learn-visually-hidden" role="status" data-learn-part-status></p>` : ''}`;
+  }
   function detailContent(item, { preview = false } = {}) {
     const parts = partsFor(item);
     const first = parts[0]?.player;
@@ -488,17 +529,12 @@
     </nav>` : '';
     const title = preview ? 'h3' : 'h1';
     return `${breadcrumb}<article class="learn-lesson">
-      <header class="learn-lesson-head"><div class="learn-badges">${badges(item)}${time ? `<span class="learn-badge">${safeText(time)}</span>` : ''}</div>
+      <header class="learn-lesson-head"><div class="learn-badges" data-learn-metadata>${badges(item)}${time ? `<span class="learn-badge">${safeText(time)}</span>` : ''}</div>
         <${title}>${safeText(item.title)}</${title}>
         ${dateLabel ? `<p class="learn-date">${t('Publié le {0}', [dateLabel])}</p>` : ''}
       </header>
       <div class="learn-lesson-layout"><div class="learn-lesson-main">
-        <div class="learn-player" data-learn-player>${playPoster(item, first)}</div>
-        ${parts.length > 1 ? `<div class="learn-part-list" role="group" aria-label="${t('Parties du tutoriel')}">
-          ${parts.map((part, index) => `<button type="button" data-learn-part="${index}" aria-pressed="${index === 0}" ${part.player ? '' : 'disabled'}>
-            <strong>${safeText(partName(index))}</strong>
-            ${part.durationSeconds ? `<small>${safeText(duration(part.durationSeconds))}</small>` : ''}
-          </button>`).join('')}</div><p class="learn-visually-hidden" role="status" data-learn-part-status></p>` : ''}
+        <div data-learn-video-panel>${videoPanel(item)}</div>
         <div class="learn-lesson-actions">
           <a data-learn-source target="_blank" rel="noopener noreferrer" ${first ? `href="${safeAttr(first.url)}"` : 'hidden'}>${t('Ouvrir la vidéo dans un nouvel onglet')} ↗</a>
           ${!preview ? `<button type="button" data-learn-share class="learn-button learn-button-light">${t('Partager')}</button><span data-learn-share-status role="status"></span>` : ''}
@@ -576,8 +612,7 @@
       } else {
         const result = await data('/api/tutorials?' + params, signal);
         if (signal.aborted) return;
-        content.innerHTML = searchBar() + `<div data-learn-discovery>${section('Tutoriels à la une', result.featured)}</div>` +
-          library(result) + `<div data-learn-discovery>${section('Récemment ajoutés', result.recent)}</div>`;
+        content.innerHTML = searchBar() + library(result);
         bindLibrary(content, result, params, signal);
       }
     } catch (error) {

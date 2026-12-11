@@ -4,7 +4,7 @@
   const t = (key, values) => safeText(I18n.t(key, values));
   const localizedStatus = { pending: 'En attente', processing: 'En traitement', ready: 'Prête à lire', failed: 'Échec du traitement' };
   const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  const parts = ['', 'partTwo-'];
+  const parts = ['', 'partTwo-', 'alternate-', 'alternatePartTwo-'];
   const idPath = id => '/bunny/videos/' + encodeURIComponent(id);
 
   function duration(seconds) {
@@ -317,8 +317,9 @@
     }, { signal });
     const clearMetadata = event => {
       const name = event.target?.name;
-      if (!/^(?:partTwo-)?(?:provider|playbackRef|externalId)$/.test(name || '')) return;
-      const part = name.startsWith('partTwo-') ? 'partTwo-' : '';
+      const match = /^(partTwo-|alternate-|alternatePartTwo-)?(?:provider|playbackRef|externalId)$/.exec(name || '');
+      if (!match) return;
+      const part = match[1] || '';
       clearTimeout(watches.get(part));
       field(part, 'bunnyThumbnailUrl').value = '';
       field(part, 'bunnyVideoTitle').value = '';
@@ -327,9 +328,14 @@
     };
     form.addEventListener('input', clearMetadata, { signal });
     form.addEventListener('change', event => {
-      if (event.target.name === 'hasPartTwo') {
+      const toggles = { hasPartTwo: 'partTwo-', hasAlternate: 'alternate-', hasAlternatePartTwo: 'alternatePartTwo-' };
+      const prefix = toggles[event.target.name];
+      if (prefix !== undefined) {
         thumbnailChanged();
-        if (event.target.checked) restoreWatch('partTwo-');
+        if (event.target.checked) {
+          restoreWatch(prefix);
+          if (prefix === 'alternate-' && form.elements.hasAlternatePartTwo.checked) restoreWatch('alternatePartTwo-');
+        }
       }
     }, { signal });
 

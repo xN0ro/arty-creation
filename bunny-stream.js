@@ -226,8 +226,14 @@ async function syncBunnyParts(input, stream, { verify = false, preserveStored = 
       throw error;
     }
   }
-  const [first, second] = await Promise.all([sync(input, 1), sync(input.partTwo, 2)]);
-  return Object.hasOwn(input, 'partTwo') ? { ...first, partTwo: second } : first;
+  const alt = input.alternateVideo;
+  const [first, second, other, otherSecond] = await Promise.all([
+    sync(input, 1), sync(input.partTwo, 2), sync(alt, 1), sync(alt?.partTwo, 2)
+  ]);
+  const result = Object.hasOwn(input, 'partTwo') ? { ...first, partTwo: second } : first;
+  if (Object.hasOwn(input, 'alternateVideo')) result.alternateVideo = other && typeof other === 'object' && !Array.isArray(other)
+    ? { ...other, partTwo: otherSecond || null } : other;
+  return result;
 }
 
 module.exports = { createBunnyStream, syncBunnyParts, tusLocation, uploadInput, MAX_UPLOAD_BYTES };

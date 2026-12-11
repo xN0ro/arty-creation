@@ -2367,5 +2367,16 @@
   "Bunny Stream n’a pas confirmé la création. Réessayez avant de téléverser ce fichier de nouveau.": "Bunny Stream did not confirm creation. Retry to recover the existing upload.",
   "Ce fichier est déjà en cours de téléversement par un autre administrateur.": "Another administrator is already uploading this file.",
   "Adresse de reprise Bunny Stream invalide.": "Invalid Bunny Stream resume URL.",
-  "La durée d’une vidéo Bunny Stream doit être comprise entre 1 et 259 200 secondes.": "A Bunny Stream video must be between 1 and 259,200 seconds long."
+  "La durée d’une vidéo Bunny Stream doit être comprise entre 1 et 259 200 secondes.": "A Bunny Stream video must be between 1 and 259,200 seconds long.",
+  "Tutoriels créatifs": "Creative tutorials",
+  "Trouvez votre prochaine inspiration.": "Find your next creative inspiration.",
+  "Un tutoriel, plusieurs langues": "One tutorial, multiple languages",
+  "Utilisez une miniature commune et choisissez les vidéos de chaque version. Les visiteurs pourront changer de langue pendant le tutoriel.": "Use one shared thumbnail and select the videos for each language. Visitors can switch languages while viewing the tutorial.",
+  "Ajouter une version dans une autre langue": "Add another language version",
+  "Deuxième version linguistique": "Second language version",
+  "Langue de la deuxième version": "Second version language",
+  "La vidéo principale utilisera automatiquement l’autre langue.": "The main video will automatically use the other language.",
+  "Choisissez la langue de la deuxième version.": "Choose the language of the second version.",
+  "Les deux versions doivent avoir des langues différentes.": "The two versions must use different languages.",
+  "La deuxième version doit être prête à la lecture avant la publication.": "The second language version must be ready to play before publishing."
 };});

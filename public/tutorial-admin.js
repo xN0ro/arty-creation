@@ -74,9 +74,9 @@
 
   function listRows() {
     const total = new Intl.NumberFormat(I18n.locale()).format(catalog.total);
-    const items = catalog.items.map(item => `<article class="learn-admin-row"><div>
+    const items = catalog.items.map(item => `<article class="learn-admin-row"><div class="learn-admin-row-info">${item.thumbnailUrl ? `<img src="${safeAttr(item.thumbnailUrl)}" alt="" loading="lazy">` : ''}<div>
         <h3>${safeText(item.title)} ${item.featured ? `<span class="learn-badge">${t('À la une')}</span>` : ''}</h3>
-        <p>${t(statuses[item.status])} · ${t(videoStatuses[item.videoStatus])}</p></div>
+        <p>${t(statuses[item.status])} · ${t(videoStatuses[item.videoStatus])} ${item.videoLanguages?.length ? ' · ' + item.videoLanguages.map(code => t(videoLanguages[code])).join(' / ') : ''}</p></div></div>
       <div class="learn-admin-actions">
         ${button('Modifier', 'edit', { id: item.id })}${button('Aperçu', 'preview', { id: item.id })}
         ${button('Dupliquer', 'duplicate', { id: item.id })}
@@ -143,6 +143,8 @@
       const hasOption = optionIds.has(item.id) || catalog.options.some(child => child.parentId === item.id && optionIds.has(child.id));
       return choice(item.id, optionName(item), hasOption ? item.id : '');
     }).join('');
+    const alternate = record.alternateVideo;
+    const alternateLang = alternate?.language || (record.videoLanguages?.[0] === 'en' ? 'fr' : 'en');
     const video = (data, prefix = '') => `
       <div class="learn-bunny-toolbar">
         <div class="learn-admin-actions">
@@ -168,16 +170,27 @@
       <div class="learn-admin-actions"><span class="learn-badge">${t(statuses[record.status] || statuses.draft)}</span>
         ${record.id ? button('Aperçu enregistré', 'preview', { id: record.id }) : ''}
         ${button('Retour aux tutoriels', 'list')}</div>
-      ${group('Français', language('fr'))}
-      ${group('Anglais', language('en'))}
+      <div class="learn-admin-editor-heading"><p>${t('Un tutoriel, plusieurs langues')}</p><small>${t('Utilisez une miniature commune et choisissez les vidéos de chaque version. Les visiteurs pourront changer de langue pendant le tutoriel.')}</small></div>
       ${group('Vidéo principale (partie 1)', video(record))}
       <label class="learn-admin-part-toggle"><input name="hasPartTwo" type="checkbox" aria-controls="learnAdminPartTwo" ${record.partTwo ? 'checked' : ''}>
         <span>${t('Ajouter une deuxième vidéo (partie 2)')}</span></label>
       <fieldset class="learn-admin-group" id="learnAdminPartTwo" ${record.partTwo ? '' : 'hidden disabled'}><legend>${t('Partie {0}', [2])}</legend>
         ${video(record.partTwo || {}, 'partTwo-')}
       </fieldset>
+      <label class="learn-admin-part-toggle learn-variant-toggle"><input name="hasAlternate" type="checkbox" aria-controls="learnAdminAlternate" ${alternate ? 'checked' : ''}>
+        <span>${t('Ajouter une version dans une autre langue')}</span></label>
+      <fieldset class="learn-admin-group learn-variant-group" id="learnAdminAlternate" ${alternate ? '' : 'hidden disabled'}>
+        <legend>${t('Deuxième version linguistique')}</legend>
+        ${control('alternateLanguage', 'Langue de la deuxième version', labels(videoLanguages, alternateLang))}
+        <p class="learn-admin-help">${t('La vidéo principale utilisera automatiquement l’autre langue.')}</p>
+        ${video(alternate || {}, 'alternate-')}
+        <label class="learn-admin-part-toggle"><input name="hasAlternatePartTwo" type="checkbox" aria-controls="learnAdminAlternatePartTwo" ${alternate?.partTwo ? 'checked' : ''}><span>${t('Ajouter une deuxième vidéo (partie 2)')}</span></label>
+        <fieldset class="learn-admin-group learn-variant-part" id="learnAdminAlternatePartTwo" ${alternate?.partTwo ? '' : 'hidden disabled'}><legend>${t('Partie {0}', [2])}</legend>
+          ${video(alternate?.partTwo || {}, 'alternatePartTwo-')}
+        </fieldset>
+      </fieldset>
       ${group('Langue et miniature', [
-        `<div role="group" aria-label="${t('Langue de la vidéo')}" class="learn-admin-languages">
+        `<div role="group" aria-label="${t('Langue de la vidéo')}" class="learn-admin-languages" data-primary-language-controls ${alternate ? 'hidden' : ''}>
           <span>${t('Langue de la vidéo')}</span>
           ${Object.entries(videoLanguages).map(([code, label]) => `<label><input type="checkbox" name="videoLanguages" value="${code}" ${record.videoLanguages?.includes(code) ? 'checked' : ''}> ${t(label)}</label>`).join('')}
         </div>`,
@@ -187,6 +200,8 @@
           <img class="learn-thumb-preview" data-admin-tutorial-thumb alt="" hidden>`,
         `<p class="learn-admin-help">${t('Sans miniature personnalisée, la miniature de Bunny Stream est utilisée.')}</p>`
       ].join(''))}
+      ${group('Français', language('fr'))}
+      ${group('Anglais', language('en'))}
       ${group('Filtres et kits', [
         control('difficulty', 'Niveau', choice('', I18n.t('Non précisé'), '') + family('difficulty')),
         control('technique', 'Techniques', family('technique'), 'multiple'),
@@ -212,6 +227,7 @@
     if (!form) return;
     const fields = form.elements;
     const value = fields.thumbnailUrl.value.trim() || fields.bunnyThumbnailUrl.value ||
+      (fields.hasAlternate.checked ? fields['alternate-bunnyThumbnailUrl'].value : '') ||
       (fields.hasPartTwo.checked ? fields['partTwo-bunnyThumbnailUrl'].value : '');
     const img = panel().querySelector('[data-admin-tutorial-thumb]');
     let valid = false;
@@ -235,7 +251,10 @@
     const readVideo = (prefix = '') => Object.fromEntries(videoFields.map(name => [name, value(prefix + name)]));
     return {
       ...editor, ...fr, ...readVideo(), thumbnailUrl: value('thumbnailUrl'), translations: { en }, optionIds, kitIds: values.getAll('kitIds'),
-      videoLanguages: values.getAll('videoLanguages'), partTwo: values.has('hasPartTwo') ? readVideo('partTwo-') : null,
+      videoLanguages: values.has('hasAlternate') ? [value('alternateLanguage') === 'fr' ? 'en' : 'fr'] : values.getAll('videoLanguages'),
+      partTwo: values.has('hasPartTwo') ? readVideo('partTwo-') : null,
+      alternateVideo: values.has('hasAlternate') ? { ...readVideo('alternate-'), language: value('alternateLanguage'),
+        partTwo: values.has('hasAlternatePartTwo') ? readVideo('alternatePartTwo-') : null } : null,
       status, featured: values.has('featured')
     };
   }
@@ -420,6 +439,16 @@
         if (field.name === 'hasPartTwo') {
           const fields = form.querySelector('#learnAdminPartTwo');
           fields.hidden = fields.disabled = !field.checked;
+        }
+        if (field.name === 'hasAlternate') {
+          const alternate = form.querySelector('#learnAdminAlternate');
+          alternate.hidden = alternate.disabled = !field.checked;
+          form.querySelector('[data-primary-language-controls]').hidden = field.checked;
+          updateThumb();
+        }
+        if (field.name === 'hasAlternatePartTwo') {
+          const part = form.querySelector('#learnAdminAlternatePartTwo');
+          part.hidden = part.disabled = !field.checked;
         }
         if (field.name === 'thumbnailFile') upload(form, field.files[0]);
         if (field.name === 'thumbnailUrl') updateThumb();

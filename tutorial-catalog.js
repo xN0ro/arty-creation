@@ -196,6 +196,20 @@ function readTutorial(input, db, existing = {}) {
     }
     record.partTwo = input.partTwo && readVideo(input.partTwo, existing.partTwo || {});
   }
+  record.alternateVideo = existing.alternateVideo || null;
+  if (Object.hasOwn(input, 'alternateVideo')) {
+    const alternate = input.alternateVideo;
+    if (alternate !== null && (!alternate || typeof alternate !== 'object' || Array.isArray(alternate))) invalid('Configuration vidéo invalide.');
+    if (alternate) {
+      if (!VIDEO_LANGUAGES.includes(alternate.language)) invalid('Choisissez la langue de la deuxième version.');
+      if (alternate.partTwo != null && (typeof alternate.partTwo !== 'object' || Array.isArray(alternate.partTwo))) invalid('Configuration vidéo invalide.');
+      record.alternateVideo = { ...readVideo(alternate, existing.alternateVideo || {}), language: alternate.language,
+        partTwo: alternate.partTwo ? readVideo(alternate.partTwo, existing.alternateVideo?.partTwo || {}) : null };
+    } else record.alternateVideo = null;
+  }
+  if (record.alternateVideo && (record.videoLanguages.length !== 1 || record.videoLanguages.includes(record.alternateVideo.language))) {
+    invalid('Les deux versions doivent avoir des langues différentes.');
+  }
   record.thumbnailUrl = text(input.thumbnailUrl, 2048);
   if (record.thumbnailUrl && !thumbnail(record.thumbnailUrl, record.thumbnailUrl === existing.thumbnailUrl)) {
     invalid('Saisissez une URL de miniature valide.');
@@ -216,6 +230,13 @@ function readTutorial(input, db, existing = {}) {
     if (record.partTwo) {
       const next = playback(record.partTwo.provider, record.partTwo.playbackRef, record.partTwo.externalId);
       if (record.partTwo.videoStatus !== 'ready' || !next) invalid('Ajoutez une vidéo valide et prête à lire pour la partie 2.');
+    }
+    if (record.alternateVideo) {
+      for (const video of [record.alternateVideo, record.alternateVideo.partTwo].filter(Boolean)) {
+        if (video.videoStatus !== 'ready' || !playback(video.provider, video.playbackRef, video.externalId)) {
+          invalid('La deuxième version doit être prête à la lecture avant la publication.');
+        }
+      }
     }
   }
   const now = new Date().toISOString();
@@ -258,6 +279,37 @@ function legacyRows(db) {
   });
 }
 
+function mediaParts(video, reference = video.playbackRef) {
+  return [video, video.partTwo].filter(Boolean).map((part, index) => ({
+    player: part.videoStatus === 'ready' ? playback(part.provider, index === 0 ? reference : part.playbackRef, part.externalId) : null,
+    durationSeconds: part.durationSeconds ?? null
+  }));
+}
+function totalDuration(parts) {
+  return parts.every(part => part.durationSeconds) ? parts.reduce((sum, part) => sum + part.durationSeconds, 0) : null;
+}
+function availableLanguages(row) {
+  return VIDEO_LANGUAGES.filter(code => (row.videoLanguages || []).includes(code) || row.alternateVideo?.language === code);
+}
+function mediaSelection(row, language) {
+  const versions = {};
+  if (row.alternateVideo && row.videoLanguages?.length === 1) {
+    versions[row.videoLanguages[0]] = mediaParts(row);
+    versions[row.alternateVideo.language] = mediaParts(row.alternateVideo);
+  } else if (row.provider === 'legacy' && row.legacyEnglishPlayback) {
+    const french = mediaParts(row), english = mediaParts(row, row.legacyEnglishPlayback);
+    if (french[0].player && english[0].player) { versions.fr = french; versions.en = english; }
+  }
+  const codes = VIDEO_LANGUAGES.filter(code => versions[code]);
+  const declared = availableLanguages(row);
+  const selected = codes.length ? (codes.includes(language) ? language : codes[0])
+    : (declared.includes(language) ? language : declared[0] || '');
+  const parts = versions[selected] || mediaParts(row, language === 'en' && row.provider === 'legacy' ? row.legacyEnglishPlayback || row.playbackRef : row.playbackRef);
+  return { parts, selected, versions: Object.fromEntries(codes.map(code => [code, {
+    parts: versions[code], durationSeconds: totalDuration(versions[code])
+  }])) };
+}
+
 function makeIndex(db) {
   ensureState(db);
   const rows = [...db.tutorials, ...legacyRows(db)];
@@ -279,15 +331,13 @@ function makeIndex(db) {
     const linkedKits = row.kitIds.map(id => kits.get(id)).filter(Boolean).map(kit => ({
       id: String(kit.id), name: catalog(kit, language).name, image: thumbnail(kit.image, true), path: kit.publicPath
     }));
-    const totalDuration = item.partTwo
-      ? (item.durationSeconds && item.partTwo.durationSeconds ? item.durationSeconds + item.partTwo.durationSeconds : null)
-      : item.durationSeconds;
+    const media = mediaSelection(row, language);
     return {
       id: item.id, title: item.title, description: item.description || '',
       thumbnailUrl: thumbnail(item.thumbnailUrl, Boolean(item.legacyKitId)) || thumbnail(item.bunnyThumbnailUrl) ||
-        thumbnail(item.partTwo?.bunnyThumbnailUrl) || linkedKits.find(kit => kit.image)?.image || '',
-      durationSeconds: totalDuration, partCount: item.partTwo ? 2 : 1,
-      videoLanguages: item.videoLanguages || [], featured: item.featured, publishedAt: item.publishedAt,
+        thumbnail(item.alternateVideo?.bunnyThumbnailUrl) || thumbnail(item.partTwo?.bunnyThumbnailUrl) || linkedKits.find(kit => kit.image)?.image || '',
+      durationSeconds: totalDuration(media.parts), partCount: media.parts.length,
+      videoLanguages: availableLanguages(row), selectedVideoLanguage: media.selected, featured: item.featured, publishedAt: item.publishedAt,
       options: rowOptions.map(({ id, kind, label, parentId }) => ({ id, kind, label, parentId })),
       kits: linkedKits, tags: (item.tags || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean)
     };
@@ -295,21 +345,14 @@ function makeIndex(db) {
 
   function detail(row, language) {
     const item = catalog(row, language);
-    const ref = language === 'en' && item.provider === 'legacy' ? item.legacyEnglishPlayback || item.playbackRef : item.playbackRef;
-    const player = item.videoStatus === 'ready' ? playback(item.provider, ref, item.externalId) : null;
-    const parts = [{ player, durationSeconds: item.durationSeconds }];
-    if (item.partTwo) {
-      const part = item.partTwo;
-      parts.push({
-        player: part.videoStatus === 'ready' ? playback(part.provider, part.playbackRef, part.externalId) : null,
-        durationSeconds: part.durationSeconds
-      });
-    }
+    const media = mediaSelection(row, language);
+    const parts = media.parts;
+    const player = parts[0]?.player || null;
     return {
       ...view(row, language),
       materials: (item.materials || '').split('\n').map(s => s.trim()).filter(Boolean),
       steps: (item.steps || '').split('\n').map(s => s.trim()).filter(Boolean),
-      player, parts
+      player, parts, videoVersions: media.versions
     };
   }
 
