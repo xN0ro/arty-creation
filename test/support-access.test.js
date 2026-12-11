@@ -101,3 +101,37 @@ test('support preset cannot access CRM pages without CRM permissions',async()=>{
   assert.equal((await request('/admin/support/team',{token:agent.data.token})).status,200);
   assert.equal((await request('/admin/crm/leads',{token:agent.data.token})).status,403);
 });
+
+test('department boundaries are enforced on direct API requests',async()=>{
+  const db=server.readDB(),stamp=new Date().toISOString();
+  for(const [id,email,permission] of [[4,'tech@example.test','support_technical'],[5,'billing@example.test','support_billing'],[6,'sales@example.test','leads']]){
+    db.users.push({id,email,name:email,password:hash,role:'staff',emailVerifiedAt:stamp});
+    db.adminAccessGrants.push({id:'grant-'+id,email,verifiedUserId:id,acceptedAt:stamp,permissions:[permission],active:true});
+  }
+  db.supportRequests=['support','technical','billing'].map(department=>({id:department,department,subject:department,customer:{email:'customer@example.test'},message:'Fixture',status:'nouvelle',createdAt:stamp}));
+  server.writeDB(db);
+  for(const [email,expected] of [['support@example.test',['support']],['tech@example.test',['technical']],['billing@example.test',['billing']],['owner@example.test',['billing','support','technical']]]){
+    const session=(await login(email)).data.token;
+    const queue=await request('/admin/support-requests',{token:session});
+    assert.equal(queue.status,200);
+    assert.deepEqual(queue.data.map(row=>row.id).sort(),expected);
+    if(email!=='owner@example.test')for(const id of ['support','technical','billing'].filter(id=>!expected.includes(id))){
+      assert.equal((await request('/admin/support-requests/'+id,{method:'PATCH',token:session,body:{priority:'high'}})).status,404);
+      assert.equal((await request('/admin/support-requests/'+id+'/reply',{method:'POST',token:session,body:{message:'Not authorized'}})).status,404);
+    }
+  }
+  const sales=(await login('sales@example.test')).data.token;
+  assert.equal((await request('/admin/support-requests',{token:sales})).status,403);
+});
+test('two agents cannot both work a case already claimed by one of them',async()=>{
+  const db=server.readDB(),stamp=new Date().toISOString();
+  db.users.push({id:4,email:'otheragent@example.test',name:'Other agent',password:hash,role:'staff',emailVerifiedAt:stamp});
+  db.adminAccessGrants.push({id:'grant-4',email:'otheragent@example.test',verifiedUserId:4,acceptedAt:stamp,permissions:['support'],active:true});
+  db.supportRequests=[{id:'claim',department:'support',subject:'Case',customer:{email:'customer@example.test'},message:'Fixture',status:'nouvelle',createdAt:stamp}];
+  server.writeDB(db);
+  const first=(await login('support@example.test')).data.token,second=(await login('otheragent@example.test')).data.token;
+  assert.equal((await request('/admin/support-requests/claim/reply',{method:'POST',token:first,body:{message:'First response'}})).status,200);
+  assert.equal((await request('/admin/support-requests/claim/reply',{method:'POST',token:second,body:{message:'Duplicate response'}})).status,409);
+  assert.equal((await request('/admin/support-requests/claim/note',{method:'POST',token:second,body:{note:'Unauthorized edit'}})).status,409);
+  assert.equal(server.readDB().supportRequests[0].assignedTo,'support@example.test');
+});

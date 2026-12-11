@@ -77,7 +77,7 @@ function crmNav(active){
 }
 function ensure(){
   if(!currentUser||!['admin','staff'].includes(currentUser.role))return;
-  const allowed=has('crm_dashboard')||has('customers')||has('leads');
+  const allowed=has('crm_dashboard')||has('customers')||has('leads')||has('support')||has('support_technical')||has('support_billing');
   if(!allowed){
     document.querySelector('[data-crm-main]')?.remove();
     document.querySelectorAll('#page-admin [id^="adminCrm"][id$="Panel"]').forEach(panel=>panel.style.display='none');
@@ -613,7 +613,7 @@ async function section(next){
   }
 }
 async function showCrm(button){
-  if(!['admin','staff'].includes(currentUser?.role)||!(has('crm_dashboard')||has('customers')||has('leads')))return;
+  if(!['admin','staff'].includes(currentUser?.role)||!(has('crm_dashboard')||has('customers')||has('leads')||has('support')||has('support_technical')||has('support_billing')))return;
   if(state.launching)return;
   state.launching=true;if(button)button.disabled=true;
   try{
@@ -625,6 +625,7 @@ async function showCrm(button){
         location.hash='#/admin';
         return;
       }
+      if(!has('crm_dashboard')&&!has('customers')&&!has('leads'))return;
       return await showLegacyCrm(button);
     }
     if(!response.ok||result.path!=='/crm')throw Error(T('Accès CRM indisponible. Reconnectez-vous.','CRM access unavailable. Sign in again.'));

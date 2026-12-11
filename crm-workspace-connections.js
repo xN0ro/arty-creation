@@ -122,7 +122,14 @@ function connections(pool,readDb,resolveSession) {
     const {rows}=await pool.query(`SELECT user_id,email FROM ${links} WHERE status IN ('connected','reconnect')`);
     for(const row of rows) {
       const person=member(row.user_id);
-      if (!person||person.email!==row.email) await disconnect(row.user_id);
+      if (!person) await disconnect(row.user_id);
+      else if(person.email!==row.email){
+        // Freeze provider access until the same Google subject is reverified.
+        // A legitimate rename must not erase the cached conversation history.
+        await pool.query(`UPDATE ${links} SET status='reconnect',updated_at=now()
+          WHERE user_id=$1 AND email=$2 AND status='connected'`,[row.user_id,row.email]);
+        cache.delete(row.user_id);
+      }
     }
     await pool.query(`DELETE FROM ${states} WHERE expires_at<=now()`);
     if (!cfg) return;

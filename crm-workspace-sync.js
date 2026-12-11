@@ -111,6 +111,9 @@ function sync(pool,connections) {
     return (item.messages||[]).map(c.metadata).filter(Boolean).filter(meta=>{
       const h=meta.headers;
       const recipients=[...h.to,...h.cc];
+      const department=require('./crm-department-mail');
+      if(department.ingestEnabled()&&owner===department.mailbox()&&
+        [...recipients,...h.from].some(email=>department.aliases().has(email)))return false;
       return !meta.labels.some(label=>['SPAM','TRASH','DRAFT'].includes(label))&&
         ((h.from.includes(owner)&&recipients.includes(contact))||(h.from.includes(contact)&&recipients.includes(owner)));
     }).sort((a,b)=>+b.date-+a.date).slice(0,30);

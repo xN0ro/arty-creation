@@ -42,7 +42,9 @@ const workspaces = {
   operations: ['orders','Operations','Opérations',[
     ['orders','orders','Orders','Commandes','orders'],
     ['events','events','Events','Événements',['events','leads']],
-    ['support','support','Customer service','Service à la clientèle','support'],
+  ]],
+  service: ['support','Customer service','Service à la clientèle',[
+    ['tickets','support','Tickets','Demandes',['support','support_technical','support_billing']],
   ]],
   reports: ['opportunity','Reports','Rapports',[
     ['overview','reports','Performance','Performance','crm_dashboard'],
@@ -50,6 +52,7 @@ const workspaces = {
   settings: ['settings','Settings','Paramètres',[
     ['preferences','settings','Preferences','Préférences'],
     ['team','team','Team & access','Équipe et accès','owner'],
+    ['email-routing','emailRouting','Email routing','Routage des courriels','owner'],
     ['google','workspace','Google Workspace','Google Workspace','leads'],
     ['integrations','integrations','Integrations','Intégrations','leads'],
     ['automation','automation','Automation','Automatisation','leads'],

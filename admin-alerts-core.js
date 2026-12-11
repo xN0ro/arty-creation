@@ -9,7 +9,7 @@ function visibleSections(session={}){
   const permissions=new Set(session.permissions||[]);
   const admin=session.role==='admin';
   return {
-    support:admin||permissions.has('support'),
+    support:admin||['support','support_technical','support_billing'].some(p=>permissions.has(p)),
     orders:admin||permissions.has('orders'),
     crm:admin||permissions.has('leads')
   };
@@ -18,6 +18,7 @@ function makeFeed(db,session={}){
   const allowed=visibleSections(session),actor=String(session.email||'').toLowerCase();
   const messages=[];
   if(allowed.support)for(const item of db.supportRequests||[]){
+    if(!require('./crm-department-mail').canSee(session,item))continue;
     const lastCustomer=(item.messages||[]).filter(m=>m.role==='customer').sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0];
     const at=validAt(lastCustomer?.at||item.createdAt);
     if(at)messages.push({id:'support:'+item.id,kind:'support',at,title:item.subject||'Customer request',detail:item.customer?.name||'',targetId:String(item.id)});

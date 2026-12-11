@@ -125,7 +125,7 @@ test('admin permission UI recognizes dynamically-created tabs and invitation cop
   assert.match(access,/studio:'products'/);
   assert.match(access,/commerce:'settings'/);
   assert.match(access,/marketing:'marketing'/);
-  assert.match(access,/crm:\['crm_dashboard','customers','leads'\]/);
+  assert.match(access,/crm:\['crm_dashboard','customers','leads','support','support_technical','support_billing'\]/);
   assert.match(access,/MutationObserver/);
   assert.match(access,/if\(tab!=='access'&&accessPanel\)accessPanel\.style\.display='none'/);
   assert.match(studio,/adminTabKey='studio'/);

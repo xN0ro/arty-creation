@@ -90,6 +90,17 @@ test('touch navigation closes after selecting a workspace; French labels and per
   }finally{w.close();}
 });
 
+test('customer service navigation is visible only to service roles and the owner',async()=>{
+  for(const permission of ['leads','support','support_technical','support_billing']){
+    const {w}=await setup({role:'staff',permissions:[permission]});
+    try{
+      assert.equal(w.document.querySelector('.nav-link[aria-label="Customer service"]')!==null,permission!=='leads');
+      assert.equal(w.document.querySelector('.nav-link[aria-label="Customers"]')!==null,permission==='leads');
+      assert.equal(w.document.querySelector('.nav-link[aria-label="Inbox"]')!==null,permission==='leads');
+      assert.equal(w.document.querySelector('.nav-link[aria-label="Leads"]')!==null,permission==='leads');
+    }finally{w.close();}
+  }
+});
 test('product and partnership pipeline cards, quote directory and website events open full pages, not drawers',async()=>{
   const {w}=await setup({eventRoutes:true});
   const product='10000000-0000-4000-8000-000000000001',partnership='10000000-0000-4000-8000-000000000002',event='10000000-0000-4000-8000-000000000003',quote='10000000-0000-4000-8000-000000000004';

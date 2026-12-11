@@ -1307,6 +1307,7 @@ async function completeGoogleLink(response){
     if(authToken!==action.token || currentUser?.id!==action.userId)return;
     if(!result.ok)return showToast(data.error||I18n.t('Association Google impossible'),'error');
     currentUser=data.user;
+    if(data.identityRenamed&&data.token){authToken=data.token;localStorage.setItem('arty_token',authToken);}
     googleLinkAction=null;
     localStorage.setItem('arty_user',JSON.stringify(currentUser));
     updateAuthUI();

@@ -42,6 +42,13 @@ function websiteAlerts(db,actor){
     if(!order.crmQuoteId&&recent(at)&&paymentRecorded(order,test))
       rows.push(alert('paid','orders',order.id,order.customer?.name||order.id,at));
   }
+  const service=require('./crm-department-mail');
+  for(const ticket of db.supportRequests||[]){
+    if(!service.canSee(actor,ticket)||ticket.status==='fermée')continue;
+    const incoming=(ticket.messages||[]).filter(row=>row.role==='customer').at(-1);
+    const at=incoming?.at||ticket.createdAt;
+    if(recent(at))rows.push(alert('service','support',ticket.id,ticket.subject||ticket.topic,at));
+  }
   return collect(rows);
 }
 

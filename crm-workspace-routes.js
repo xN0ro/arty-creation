@@ -14,6 +14,7 @@ function install(app,{pool,readDb,mutateDb,resolveSession,route}) {
   const accounts=connections(pool,readDb,resolveSession);
   const drafts=mail(pool,accounts);
   const inbox=sync(pool,accounts);
+  const departmentInbox=require('./crm-department-inbox').create({accounts,readDb,mutateDb});
   const googleCalendar=require('./crm-google-calendar-hub').hub(pool,accounts);
   const events=meetings(pool,accounts,googleCalendar);
   let installed, running=false, timer;
@@ -184,7 +185,7 @@ function install(app,{pool,readDb,mutateDb,resolveSession,route}) {
     try {
       await ready();
       await accounts.maintain();
-      const results=await Promise.allSettled([drafts.process(),inbox.process(),events.process()]);
+      const results=await Promise.allSettled([drafts.process(),inbox.process(),events.process(),departmentInbox.process()]);
       for(const result of results)if(result.status==='rejected') console.error('Workspace job failed',result.reason.code||result.reason.name);
     } finally { running=false; }
   };

@@ -498,6 +498,7 @@ async function showRoute(key,params,focus=false,refresh=false) {
     else if(key==='overview')await window.ARTYDesk.home(content);
     else if(commerceSections.includes(key))await websiteList(content,key);
     else if(key==='team')team(content);
+    else if(key==='emailRouting')await emailRouting(content);
     else if(key==='system')await window.ARTYManagement.readiness(content);
     else if(key==='settings'){
       const panel=panelFor(content,T('Appearance and language','Apparence et langue'),'settings');
@@ -653,9 +654,35 @@ async function dashboard(content,key) {
   }
 }
 
+const serviceNames=()=>({info:T('General inquiries','Renseignements généraux'),support:T('Customer support','Service à la clientèle'),technical:T('Technical support','Assistance technique'),billing:T('Billing','Facturation'),orders:T('Orders & delivery','Commandes et livraison'),events:T('Events','Événements'),review:T('Needs review','À vérifier')});
+const servicePermission=key=>key==='technical'?'support_technical':key==='billing'?'support_billing':'support';
+const serviceAllowed=key=>key==='review'?currentUser.role==='admin':allowed(servicePermission(key));
+async function emailRouting(content){
+  const data=await api('/api/crm/email-routing');
+  const body=element('div',panelFor(content,T('Department email routing','Routage par service'),'inbox'),{class:'detail-body stack'});
+  element('p',body,{class:'dim',text:T('Sales messages use the employee’s own Google account. Service replies use approved department senders.','Les messages de vente utilisent le compte Google de l’employé. Les réponses de service utilisent les expéditeurs autorisés.')});
+  describe(body,[[T('Shared mailbox','Boîte partagée'),data.mailbox],[T('Outbound routing','Routage sortant'),data.enabled?T('Enabled','Activé'):T('Disabled','Désactivé')],[T('Inbound sync','Synchronisation entrante'),data.ingest?T('Enabled','Activée'):T('Disabled','Désactivée')],[T('Live email','Courriels réels'),data.mailDisabled?T('Disabled in staging','Désactivés en préproduction'):T('Provider configuration required','Configuration fournisseur requise')]]);
+  const table=element('table',element('div',body,{class:'data-table-wrap'}),{class:'data-table'});
+  const head=element('tr',element('thead',table));
+  for(const label of [T('Purpose','Utilisation'),T('From','Expéditeur'),T('Reply to','Répondre à')])element('th',head,{text:label});
+  const rows=element('tbody',table);
+  for(const entry of data.routes){const tr=element('tr',rows);for(const value of [serviceNames()[entry.purpose]||entry.purpose,entry.from,entry.replyTo])element('td',tr,{text:value});}
+  element('p',body,{class:'dim',text:T('Sender addresses are controlled by approved server configuration. No employee has access to the shared mailbox credentials.','Les adresses d’envoi sont contrôlées par la configuration autorisée du serveur. Aucun employé n’a accès aux identifiants de la boîte partagée.')});
+}
 async function websiteList(content,kind) {
   const toolbar=element('form',content,{class:'workspace-toolbar'});
   const query=field(toolbar,T('Search records','Rechercher les dossiers'),{value:routeParams.get('q')||'',attrs:{type:'search',maxlength:120}});
+  const department=kind==='support'?field(toolbar,T('Department','Service'),{tag:'select'}):null;
+  const state=kind==='support'?field(toolbar,T('Status','Statut'),{tag:'select'}):null;
+  if(department){
+    element('option',department,{value:'',text:T('All accessible departments','Tous les services accessibles')});
+    for(const [key,name] of Object.entries(serviceNames()))if(serviceAllowed(key))element('option',department,{value:key,text:name});
+    department.value=routeParams.get('department')||'';
+    department.onchange=()=>{page=1;updateViewParams({department:department.value,page:''});void refresh();};
+    for(const [value,label] of [['open',T('Open cases','Demandes ouvertes')],['all',T('All cases','Toutes les demandes')],['nouvelle',T('New','Nouvelles')],['en cours',T('In progress','En cours')],['répondue',T('Replied','Répondues')],['fermée',T('Closed','Fermées')]])element('option',state,{value,text:label});
+    state.value=routeParams.get('status')||'open';
+    state.onchange=()=>{page=1;updateViewParams({status:state.value,page:''});void refresh();};
+  }
   element('button',toolbar,{type:'submit',class:'button',text:T('Search','Rechercher')});
   const results=element('div',content);
   let page=Number(routeParams.get('page'))||1,epoch=0;
@@ -664,12 +691,12 @@ async function websiteList(content,kind) {
     results.replaceChildren();
     const pending=loading(results);
     try{
-      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page}));
+      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page,...(department&&{department:department.value,status:state.value})}));
       if(token!==epoch||!results.isConnected)return;
       const table=element('table',element('div',results,{class:'data-table-wrap sheet'}),{class:'data-table'});
       const header=element('tr',element('thead',table));
       const headings=kind==='customers'?[T('Customer','Client'),T('Email','Courriel')]:
-        [T('Record','Dossier'),T('Customer','Client'),T('Status','Statut'),T('Date','Date')];
+        [T('Record','Dossier'),T('Customer','Client'),...(kind==='support'?[T('Department','Service'),T('Assigned to','Responsable'),T('Priority','Priorité')]:[]),T('Status','Statut'),T('Date','Date')];
       for(const value of headings)element('th',header,{scope:'col',text:value});
       const tbody=element('tbody',table);
       for(const row of data.records){
@@ -677,6 +704,11 @@ async function websiteList(content,kind) {
         button(element('td',tr),kind==='customers'?row.name:(row.title||row.id),()=>openRecordRoute(kind,row.id),{class:'text-button'});
         element('td',tr,{text:kind==='customers'?row.title:row.name||'—'});
         if(kind==='customers')continue;
+        if(kind==='support'){
+          element('td',tr,{text:serviceNames()[row.department]||row.department||'—'});
+          element('td',tr,{text:row.assignedTo||T('Unassigned','Sans responsable')});
+          element('td',tr,{text:row.priority||'normal'});
+        }
         element('span',element('td',tr),{class:'pill',text:statusLabel(row.status)||'—'});
         element('td',tr,{text:date(row.date)||'—'});
       }

@@ -9,6 +9,7 @@ const audit = require('./crm-audit');
 const { ownsMailbox } = require('./account-ownership');
 const projects=require('./crm-projects');
 const requests=require('./crm-request-board');
+const departmentMail=require('./crm-department-mail');
 
 const cookie = 'arty_crm_session';
 const directory = path.join(__dirname, 'crm-ui');
@@ -18,7 +19,7 @@ const cookieRoute = /^\/api\/crm(?:\/|$)/i;
 const webOperations = {
   PATCH: [/^\/api\/admin\/support-requests\/[^/]+$/i, /^\/api\/admin\/event-requests\/\d+$/i],
   PUT: [/^\/api\/admin\/orders\/[^/]+\/status$/i],
-  POST: [/^\/api\/admin\/support-requests\/[^/]+\/note$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
+  POST: [/^\/api\/admin\/support-requests\/[^/]+\/(?:note|reply)$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
 };
 
 function settings(req) {
@@ -163,7 +164,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   }, context, (req,res) => {
     const actor=getSession(req);
     if(!actor||actor.audience==='crm')return res.sendStatus(401);
-    if(!staffMember(actor)||!['crm_dashboard','leads','customers'].some(permission=>access.has(actor,permission)))return res.sendStatus(403);
+    if(!staffMember(actor)||!['crm_dashboard','leads','customers',...departmentMail.permissions].some(permission=>access.has(actor,permission)))return res.sendStatus(403);
     const db=readDb();
     const parent=(db.sessions||[]).find(row=>row.tokenHash===actor.tokenHash&&row.audience!=='crm'&&String(row.userId)===String(actor.userId));
     const user=(db.users||[]).find(row=>String(row.id)===String(actor.userId));
@@ -204,6 +205,17 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     res.clearCookie(cookie, cookieOptions(req.crmConfig)).sendStatus(204);
   });
 
+  app.get('/api/crm/support/assignees',context,member,(req,res)=>{
+    const actor=req.crmActor,department=String(req.query.department||'');
+    if(actor.role!=='admin')return res.sendStatus(403);
+    if(!departmentMail.departments.includes(department))return res.sendStatus(400);
+    return res.json(departmentMail.assignees(readDb(),department));
+  });
+  app.get('/api/crm/email-routing',context,member,(req,res)=>{
+    if(req.crmActor.role!=='admin')return res.sendStatus(403);
+    const state=readDb().crmDepartmentInbox||{};
+    res.json({...departmentMail.settings(),lastSyncAt:state.lastSyncAt||'',syncAttention:state.lastError==='attention'});
+  });
   app.get('/api/crm/overview', context, member, (req, res) => {
     const db = readDb();
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
@@ -321,9 +333,15 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       rows = rows.map(row => ({ id: row.email, name: row.name, title: row.email }));
     } else if (kind === 'orders' && access.has(actor, 'orders')) {
       rows = (db.orders || []).map(row => ({ id: row.id, title: row.id, name: row.customer?.name, date: row.createdAt, status: row.paymentStatus }));
-    } else if (kind === 'support' && access.has(actor, 'support')) {
-      rows = (db.supportRequests || []).map(row => ({ id: row.id, title: row.subject || row.topic, name: row.customer?.name || row.name,
-        date: row.createdAt, status: row.status }));
+    } else if (kind === 'support' && departmentMail.canEnter(actor)) {
+      const selected=String(req.query.department||'');
+      if(selected&&!departmentMail.departments.includes(selected))return res.sendStatus(400);
+      const status=String(req.query.status||'all');
+      if(!['open','all','nouvelle','en cours','répondue','fermée'].includes(status))return res.sendStatus(400);
+      rows = (db.supportRequests || []).filter(row=>departmentMail.canSee(actor,row)&&(!selected||departmentMail.department(row)===selected)&&
+        (status==='all'||(status==='open'?row.status!=='fermée':row.status===status))).map(row => ({
+        id: row.id, title: row.subject || row.topic, name: row.customer?.name || row.name,date: row.updatedAt||row.createdAt,
+        status: row.status,priority:row.priority,department:departmentMail.department(row),assignedTo:row.assignedTo||'' }));
     } else return res.sendStatus(403);
     const query = String(req.query.q || '').trim().toLowerCase().slice(0, 120);
     const result=rows.filter(row => !query || [row.id, row.name, row.title,row.reference].some(item => String(item || '').toLowerCase().includes(query)))
@@ -456,12 +474,14 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
           history:(statusHistory||[]).slice(-50).map(({to,at})=>({to,at})) });
       }
     }
-    if (kind === 'support' && access.has(actor, 'support')) {
+    if (kind === 'support' && departmentMail.canEnter(actor)) {
       const row = byId('supportRequests');
-      if (row) {
+      if (row&&departmentMail.canSee(actor,row)) {
         const { customer, name, subject, topic, status, createdAt, updatedAt, priority, internalNotes } = row;
-        return res.json({ id, name: customer?.name || name, title: subject || topic, status, priority, createdAt, updatedAt,
-          messages:supportMessages(row).slice(-80).map(({id,role,body,at})=>({id,role,body,at})),
+        return res.json({ id, name: customer?.name || name,email:customer?.email||'', title: subject || topic, status, priority, createdAt, updatedAt,
+          department:departmentMail.department(row),sender:departmentMail.address(departmentMail.channel(row)),assignedTo:row.assignedTo||'',
+          canWork:departmentMail.canWork(actor,row),
+          messages:supportMessages(row).slice(-80).map(({id,role,body,at,by,delivery,recipient,attachments})=>({id,role,body,at,by,delivery,recipient,attachments})),
           notes:(internalNotes||[]).slice(-50).map(({id,body,at,by})=>({id,body,at,by})) });
       }
     }

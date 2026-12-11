@@ -14,7 +14,9 @@ const PERMISSIONS=[
  ['inventory','Inventaire','Inventory','Consulter et ajuster les quantités en stock.','View and adjust inventory quantities.'],
  ['promotions','Promotions & rabais','Promotions & discounts','Créer des rabais automatiques et codes promo.','Create automatic discounts and promo codes.'],
  ['orders','Commandes & remboursements','Orders & refunds','Voir les commandes, changer leur statut et effectuer des remboursements.','View orders, update status and issue refunds.'],
- ['support','Service à la clientèle','Customer support','Lire et répondre aux demandes des clients.','Read and respond to customer requests.'],
+ ['support','Service à la clientèle','Customer support','Renseignements, commandes, événements et aide générale.','General inquiries, orders, events and customer help.'],
+ ['support_technical','Assistance technique','Technical support','Uniquement les demandes techniques.','Technical cases only.'],
+ ['support_billing','Assistance facturation','Billing support','Uniquement les demandes de facturation.','Billing cases only.'],
  ['events','Événements & billets','Events & tickets','Créer des événements, voir les invités et gérer les billets.','Create events, view guests and manage tickets.'],
  ['categories','Catégories','Categories','Créer et modifier les catégories de produits.','Create and edit product categories.'],
  ['marketing','Marketing','Marketing','Gérer GA4, Meta Pixel, liens de campagne et paramètres marketing.','Manage GA4, Meta Pixel, campaign links and marketing settings.'],
@@ -27,11 +29,11 @@ function has(permission){return currentUser?.role==='admin'||(Array.isArray(curr
 window.artyHasAdminPermission=has;
 const TAB_RULES={
  dashboard:'dashboard',
- crm:['crm_dashboard','customers','leads'],
+ crm:['crm_dashboard','customers','leads','support','support_technical','support_billing'],
  crmOverview:'crm_dashboard',crmCustomers:'customers',crmLeads:'leads',
  kits:'products',studio:'products',inventory:'inventory',
  discounts:'promotions',bundleDeals:'promotions',
- orders:'orders',support:'support',
+ orders:'orders',support:['support','support_technical','support_billing'],
  events:'events',eventOptions:'events',
  categories:'categories',
  announcement:'settings',commerce:'settings',
@@ -114,7 +116,7 @@ function render(){
  const edit=editingId?grants.find(g=>String(g.id)===String(editingId)):null;
  panel.innerHTML=`<div class="staff-access-shell"><div class="staff-access-head"><div><h3>${esc(t('Accès équipe','Staff access'))}</h3><p>${esc(t('Ajoutez un collaborateur par courriel et choisissez exactement les sections qu’il peut utiliser. Les propriétaires gardent toujours le contrôle total.','Add a collaborator by email and choose exactly which sections they can use. Owners always keep full control.'))}</p></div><button class="staff-access-new" onclick="openStaffAccessEditor()">＋ ${esc(t('Ajouter un collaborateur','Add collaborator'))}</button></div>
  <div class="staff-access-editor" id="staffAccessEditor" ${editingId||window.__artyNewStaff?'':'hidden'}><div class="staff-access-fields"><label>${esc(t('Nom','Name'))}<input id="staffAccessName" value="${esc(edit?.name||'')}" placeholder="Yuriy"></label><label>${esc(t('Courriel','Email'))}<input id="staffAccessEmail" type="email" value="${esc(edit?.email||'')}" ${edit?'disabled':''} placeholder="name@example.com"></label><label>${esc(t('Équipe CRM (facultatif)','CRM team (optional)'))}<input id="staffAccessCrmTeam" maxlength="48" value="${esc(edit?.crmTeamId||'')}"></label></div>
- <div><strong style="font-size:.8rem">${esc(t('Permissions','Permissions'))}</strong><div class="staff-presets" style="margin-top:8px"><button onclick="staffPreset('sales')">${esc(t('Préréglage Ventes','Sales preset'))}</button><button onclick="staffPreset('sales_manager')">${esc(t('Gestionnaire ventes','Sales manager'))}</button><button onclick="staffPreset('marketing')">${esc(t('Préréglage Marketing','Marketing preset'))}</button><button onclick="staffPreset('events')">${esc(t('Préréglage Événements','Events preset'))}</button><button onclick="staffPreset('support')">${esc(t('Préréglage Support','Support preset'))}</button><button onclick="staffPreset('clear')">${esc(t('Effacer','Clear'))}</button></div></div>
+ <div><strong style="font-size:.8rem">${esc(t('Permissions','Permissions'))}</strong><div class="staff-presets" style="margin-top:8px"><button onclick="staffPreset('sales')">${esc(t('Préréglage Ventes','Sales preset'))}</button><button onclick="staffPreset('sales_manager')">${esc(t('Gestionnaire ventes','Sales manager'))}</button><button onclick="staffPreset('marketing')">${esc(t('Préréglage Marketing','Marketing preset'))}</button><button onclick="staffPreset('events')">${esc(t('Préréglage Événements','Events preset'))}</button><button onclick="staffPreset('support')">${esc(t('Préréglage Support','Support preset'))}</button><button onclick="staffPreset('technical')">${esc(t('Assistance technique','IT support'))}</button><button onclick="staffPreset('billing')">${esc(t('Facturation','Billing'))}</button><button onclick="staffPreset('clear')">${esc(t('Effacer','Clear'))}</button></div></div>
  <div class="staff-access-grid">${PERMISSIONS.map(row=>`<label class="staff-permission"><input type="checkbox" data-staff-permission="${row[0]}" ${edit?.permissions?.includes(row[0])?'checked':''}><strong>${esc(t(row[1],row[2]))}</strong><small>${esc(t(row[3],row[4]))}</small></label>`).join('')}</div>
  <div style="padding:11px 13px;border-radius:11px;background:#fff8ed;color:var(--text-light);font-size:.73rem;line-height:1.5">${esc(t('ARTY enverra une invitation à cette adresse pour rejoindre l’équipe.','ARTY will send an invitation to this address to join the team.'))}</div>
  <div class="staff-access-actions"><button class="btn btn-ghost" onclick="closeStaffAccessEditor()">${esc(t('Annuler','Cancel'))}</button><button class="btn btn-orange" onclick="saveStaffAccess()">${esc(t('Enregistrer l’accès','Save access'))}</button></div></div>
@@ -122,7 +124,7 @@ function render(){
 window.openStaffAccessEditor=()=>{editingId='';window.__artyNewStaff=true;render();document.getElementById('staffAccessEditor')?.scrollIntoView({behavior:'smooth',block:'start'})};
 window.closeStaffAccessEditor=()=>{editingId='';window.__artyNewStaff=false;render()};
 window.editStaffAccess=id=>{editingId=id;window.__artyNewStaff=false;render();document.getElementById('staffAccessEditor')?.scrollIntoView({behavior:'smooth',block:'start'})};
-window.staffPreset=preset=>{const sets={sales:['crm_dashboard','customers','leads'],sales_manager:['crm_dashboard','customers','leads','crm_manager'],marketing:['marketing','events','promotions'],events:['events'],support:['support'],clear:[]},wanted=new Set(sets[preset]||[]);document.querySelectorAll('[data-staff-permission]').forEach(input=>input.checked=wanted.has(input.dataset.staffPermission))};
+window.staffPreset=preset=>{const sets={sales:['leads'],sales_manager:['leads','crm_dashboard','crm_manager'],marketing:['marketing','events','promotions'],events:['events'],support:['support'],technical:['support_technical'],billing:['support_billing'],clear:[]},wanted=new Set(sets[preset]||[]);document.querySelectorAll('[data-staff-permission]').forEach(input=>input.checked=wanted.has(input.dataset.staffPermission))};
 window.saveStaffAccess=async()=>{
  const permissions=[...document.querySelectorAll('[data-staff-permission]:checked')].map(input=>input.dataset.staffPermission);
  const name=document.getElementById('staffAccessName')?.value.trim()||'';
