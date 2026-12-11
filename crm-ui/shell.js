@@ -97,7 +97,7 @@ function field(parent, label, options = {}) {
 }
 function brand(parent) {
   const node = element('div',parent,{class:'brand'});
-  icon('brand',node,'brand-mark');
+  element('img',node,{class:'brand-mark',src:'/logoarty.png',alt:'',width:'34',height:'34'});
   const description = element('span',node,{class:'brand-word',text:'Arty'});
   element('small',description,{text:'CRM'});
 }
@@ -515,6 +515,9 @@ function accountMenu(body,close){
   const identity=element('div',body,{class:'chrome-account-identity'});
   element('strong',identity,{text:currentUser.name||currentUser.email});
   element('small',identity,{text:currentUser.email});
+  const storefront=new URL(website.websiteUrl||'/',location.origin);
+  storefront.searchParams.set('lang',language);
+  element('a',body,{class:'chrome-menu-item',href:storefront.href,text:T('Back to Arty website','Retour au site Arty')});
   button(body,T('Preferences','Préférences'),()=>{close();void navigate('settings',true);},{class:'chrome-menu-item',icon:'settings'});
   button(body,theme==='light'?T('Dark appearance','Mode sombre'):T('Light appearance','Mode clair'),()=>{close();changeTheme();},
     {class:'chrome-menu-item',icon:theme==='light'?'dark':'day'});

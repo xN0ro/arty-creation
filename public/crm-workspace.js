@@ -262,7 +262,12 @@
       const card=el('article',area,{className:'crm-workspace-item'});
       el('strong',card,{textContent:message.headers.from.join(', ')});
       el('small',card,{textContent:human(message.date)});
-      el('p',card,{className:'crm-workspace-snippet',textContent:message.snippet});
+      el('p',card,{className:'crm-workspace-snippet',textContent:message.body||message.snippet});
+      if(message.quotedText){
+        const quoted=el('details',card,{className:'email-quoted-history'});
+        el('summary',quoted,{textContent:T('Show quoted history','Afficher l’historique cité')});
+        el('p',quoted,{className:'crm-workspace-snippet',textContent:message.quotedText});
+      }
       for(const file of message.attachments||[])el('small',card,{textContent:T('Attachment in Gmail · ','Pièce jointe dans Gmail · ')+file.name});
       const actions=el('div',card,{className:'crm-workspace-actions'});
       for(const [mode,title] of [['reply',T('Reply','Répondre')],['reply_all',T('Reply all','Répondre à tous')],['forward',T('Forward','Transférer')]]){

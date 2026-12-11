@@ -5,6 +5,7 @@ let snapshot={counts:{support:0,orders:0,crm:0},total:0,through:{},allowed:{}};
 let pendingSection='',loading=false;
 const t=(fr,en)=>typeof I18n!=='undefined'&&I18n.language?.()==='en'?en:fr;
 const isTeam=()=>!!currentUser&&['admin','staff'].includes(currentUser.role);
+const canOpenCRM=()=>isTeam()&&(currentUser.role==='admin'||['crm_dashboard','customers','leads'].some(p=>(currentUser.permissions||[]).includes(p)));
 const formats={
  support:{fr:'Service à la clientèle',en:'Customer service',icon:'✉'},
  orders:{fr:'Nouvelles ventes',en:'New sales',icon:'●'},
@@ -28,6 +29,21 @@ function render(){
  }
  const dropdown=document.querySelector('#navAuth .nav-dropdown-menu');
  if(dropdown){
+   let crmLink=dropdown.querySelector('[data-crm-profile]');
+   if(canOpenCRM()){
+     if(!crmLink){
+       crmLink=document.createElement('button');
+       crmLink.type='button';crmLink.dataset.crmProfile='1';
+       crmLink.addEventListener('click',()=>{
+         if(window.ARTYCRM?.openAdmin)void window.ARTYCRM.openAdmin(crmLink);
+         else open('crm');
+       });
+       const admin=dropdown.querySelector('.admin-link');
+       if(admin)admin.insertAdjacentElement('afterend',crmLink);else dropdown.prepend(crmLink);
+     }
+     crmLink.textContent='CRM';
+     if(stats.crm)crmLink.insertAdjacentHTML('beforeend',badge(stats.crm,t('notifications CRM','CRM notifications')));
+   }else crmLink?.remove();
    dropdown.querySelector('.arty-alert-quick-links')?.remove();
    if(isTeam()&&total){
      const links=Object.keys(formats).filter(kind=>stats[kind]>0).map(kind=>'<button type="button" onclick="ARTYAdminAlerts.open(\''+kind+'\')">'+formats[kind].icon+' '+t(formats[kind].fr,formats[kind].en)+badge(stats[kind],'')+'</button>').join('');
@@ -85,6 +101,9 @@ function currentTab(kind){
 }
 function open(kind){
  if(!formats[kind])return;
+ if(kind==='crm'&&canOpenCRM()&&location.hash!=='#/admin'&&window.ARTYCRM?.openAdmin){
+   void window.ARTYCRM.openAdmin();return;
+ }
  document.querySelector('#navAuth .nav-dropdown-menu')?.classList.remove('open');
  if(location.hash!=='#/admin'){
    pendingSection=kind;

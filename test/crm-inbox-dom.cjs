@@ -33,7 +33,7 @@ function setup(lang){
     api:async(path,method,body)=>{
       calls.push({path,method,body});
       if(path.includes('/workspace/inbox?'))return {threads:[email],more:false};
-      if(path.includes('/threads/thread1/read'))return {messages:[{direction:'incoming',date:email.updatedAt,snippet:'<img src=x onerror=alert(1)>',headers:{messageId:'m',from:['marie@example.test']}}]};
+      if(path.includes('/threads/thread1/read'))return {messages:[{direction:'incoming',date:email.updatedAt,snippet:'<img src=x onerror=alert(1)>',body:'<img src=x onerror=alert(1)>',quotedText:'Older quoted message',headers:{messageId:'m',from:['marie@example.test']}}]};
       if(path.includes('/records?'))return {records:[person]};
       if(path.endsWith('/records/'+id))return person;
       throw Error('Unexpected '+path);
@@ -62,6 +62,10 @@ test('unified inbox groups channels and folders; email reply and customer inspec
       assert.ok(!row.classList.contains('is-unread'));
       assert.ok(w.document.querySelector('.email-stream').textContent.includes('<img src=x'));
       assert.equal(w.document.querySelector('.email-stream img'),null);
+      const quote=w.document.querySelector('.email-stream details');
+      assert.ok(quote);
+      assert.equal(quote.open,false);
+      assert.ok(quote.textContent.includes('Older quoted message'));
       const inspector=w.document.querySelector('.unified-context');
       assert.equal(inspector.hidden,true);
       w.document.querySelector('[data-inspector-toggle]').click();

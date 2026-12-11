@@ -620,7 +620,13 @@ async function showCrm(button){
     const response=await artyFetch('/api/crm/admin-entry',{method:'POST',headers:authH(),body:'{}'});
     const result=await response.json().catch(()=>({}));
     // Only the server's explicit disabled state allows the legacy workspace.
-    if(response.status===404&&result.code==='CRM_DISABLED')return await showLegacyCrm(button);
+    if(response.status===404&&result.code==='CRM_DISABLED'){
+      if(location.hash!=='#/admin'){
+        location.hash='#/admin';
+        return;
+      }
+      return await showLegacyCrm(button);
+    }
     if(!response.ok||result.path!=='/crm')throw Error(T('Accès CRM indisponible. Reconnectez-vous.','CRM access unavailable. Sign in again.'));
     location.assign('/crm');
   }catch(error){showToast(error.message||T('Impossible d’ouvrir le CRM.','Could not open CRM.'),'error');}

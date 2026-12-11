@@ -39,7 +39,16 @@ function makeFeed(db,session={}){
       if(at)messages.push({id:'quote:'+request.id,kind:'orders',at,title:'Paid private-event quote',detail:String(request.reference||request.id),targetId:String(request.id)});
     }
   }
-  if(allowed.crm){
+  if(allowed.crm&&process.env.ARTY_CRM_ENABLED==='1'){
+    // Use the standalone CRM's actual event-lead alerts and per-user read receipts.
+    // The old site feed included records that the CRM did not display.
+    const read=new Set(db.crmAlertReads?.[String(session.userId??session.email??'')]||[]);
+    const hidden=new Set((db.crmHiddenLeads||[]).map(x=>typeof x==='string'?x:String(x.key||'')));
+    for(const item of require('./crm-desk-alerts').websiteAlerts(db,session)){
+      if(item.type!=='lead'||read.has(item.key)||hidden.has('event:'+item.id))continue;
+      messages.push({id:'lead:event:'+item.id,kind:'crm',at:item.at,title:'New event opportunity',detail:item.title,targetId:item.id});
+    }
+  }else if(allowed.crm){
     const hidden=new Set((db.crmHiddenLeads||[]).map(x=>typeof x==='string'?x:String(x.key||'')));
     for(const [kind,collection] of [['event',db.eventRequests||[]],['manual',db.crmLeads||[]]]){
       for(const lead of collection){
