@@ -105,7 +105,16 @@ function enhance(){
   if(currentUser?.role==='admin'||currentUser?.permissions?.includes('leads')||currentUser?.permissions?.includes('crm_dashboard')){
     button(notice,T('Ouvrir le CRM','Open CRM'),()=>{if(canLeave())window.ARTYCRM?.openAdmin()},'btn btn-ghost btn-sm');
   }
-  const guest=by('adminGuestManager');if(guest)manualForm(guest);
+  const guest=by('adminGuestManager');if(guest){
+    manualForm(guest);
+    if(currentUser?.role==='admin'||currentUser?.permissions?.includes('orders')){
+      const box=add('div',guest,null,'arty-public-event-ownership');
+      add('p',box,T('Les paiements et remboursements de ces réservations sont gérés dans le CRM.','Payments and refunds for these bookings are managed in CRM.'));
+      button(box,T('Voir les ventes de billets dans le CRM','View ticket sales in CRM'),()=>window.ARTYCRM?.openAdmin(null,'publicBookings'), 'btn btn-ghost btn-sm');
+      const bookings=adminEventBookings(adminGuestEventId),contacts=guest.querySelectorAll('.admin-booking-contact');
+      contacts.forEach((node,i)=>{const booking=bookings[i];if(!booking)return;button(node,T('Ouvrir dans le CRM','Open in CRM'),()=>window.ARTYCRM?.openAdmin(null,booking.sourceOrderId?'orders':'publicBookings',booking.sourceOrderId||booking.id),'btn btn-ghost btn-sm');});
+    }
+  }
   const editor=by('adminEventEditor');if(editor){
     editor.addEventListener('input',()=>{dirty=true});
     editor.addEventListener('change',()=>{dirty=true});

@@ -154,7 +154,7 @@ async function handleRoute(){
     document.getElementById('mainFooter').style.display='none';
     await loadAdminData();
     await window.ARTYWebsiteAdmin?.enter();
-    if(currentUser?.role==='admin'&&new URLSearchParams(location.search).get('staff')==='access')document.getElementById('adminAccessTab')?.click();
+    if(!window.ARTYWebsiteAdmin&&currentUser?.role==='admin'&&new URLSearchParams(location.search).get('staff')==='access')document.getElementById('adminAccessTab')?.click();
     if (!window.ARTYWebsiteAdmin && reviewsPanel?.style.display === 'block' && currentUser?.role === 'admin') window.ArtyPostEventAdmin?.open();
     if (tutorialPanel?.style.display === 'block') await window.ArtyTutorialAdmin?.open();
     if(currentUser?.role==='admin'&&document.getElementById('adminLegalPanel')?.style.display==='block')window.ArtyLegalAdmin?.open();

@@ -41,13 +41,16 @@ const workspaces = {
   ]],
   operations: ['orders','Operations','Opérations',[
     ['orders','orders','Orders','Commandes','orders'],
+    ['public-bookings','publicBookings','Public ticket sales','Ventes de billets publics','orders'],
+    ['refunds','refunds','Refund history','Historique des remboursements','owner'],
     ['events','events','Private & corporate events','Événements privés et corporatifs',['events','leads']],
   ]],
   service: ['support','Customer service','Service à la clientèle',[
     ['tickets','support','Tickets','Demandes',['support','support_technical','support_billing']],
   ]],
   reports: ['opportunity','Reports','Rapports',[
-    ['overview','reports','Performance','Performance','crm_dashboard'],
+    ['overview','reports','Sales performance','Performance des ventes','crm_dashboard'],
+    ['finance','finance','Financial overview','Aperçu financier','owner'],
   ]],
   settings: ['settings','Settings','Paramètres',[
     ['preferences','settings','Preferences','Préférences'],

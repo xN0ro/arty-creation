@@ -38,6 +38,7 @@ function settings(req) {
   } catch { return null; }
 }
 
+function legacyOperations(req){return process.env.ARTY_WEBSITE_ADMIN_LEGACY_OPERATIONS==='1'||!settings(req);}
 function sameOrigin(req, config) {
   return req.get('origin') === config.origin;
 }
@@ -166,7 +167,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   }, context, (req,res) => {
     const actor=getSession(req);
     if(!actor||actor.audience==='crm')return res.sendStatus(401);
-    if(!staffMember(actor)||!['crm_dashboard','leads','customers',...departmentMail.permissions].some(permission=>access.has(actor,permission)))return res.sendStatus(403);
+    if(!staffMember(actor)||!['crm_dashboard','leads','customers','orders','events',...departmentMail.permissions].some(permission=>access.has(actor,permission)))return res.sendStatus(403);
     const db=readDb();
     const parent=(db.sessions||[]).find(row=>row.tokenHash===actor.tokenHash&&row.audience!=='crm'&&String(row.userId)===String(actor.userId));
     const user=(db.users||[]).find(row=>String(row.id)===String(actor.userId));
@@ -218,6 +219,13 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     const state=readDb().crmDepartmentInbox||{};
     res.json({...departmentMail.settings(),lastSyncAt:state.lastSyncAt||'',syncAttention:state.lastError==='attention'});
   });
+  // Read canonical operational records without exposing Stripe references or ticket codes.
+  for(const [name,handler,ownerOnly] of [['bookings','bookingDirectory',false],['finance','financeReport',true],['refunds','refundDirectory',true]]){
+    app.get('/api/crm/business/'+name,context,member,(req,res)=>{
+      if(ownerOnly?req.crmActor.role!=='admin':!access.has(req.crmActor,'orders'))return res.sendStatus(403);
+      try{return res.json(require('./crm-business-workspace')[handler](readDb(),req.query,req.crmActor.role==='admin'));}catch(error){return res.status(400).json({error:error.message});}
+    });
+  }
   app.get('/api/crm/overview', context, member, (req, res) => {
     const db = readDb();
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
@@ -337,7 +345,8 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       const state=String(req.query.status||'all');
       const states=['all','en attente de paiement','payée','préparation','expédiée','livrée','annulée','remboursée'];
       if(!states.includes(state))return res.sendStatus(400);
-      rows = (db.orders || []).filter(row=>state==='all'||row.status===state).map(row => ({ id: row.id, title: row.id,name:row.customer?.name||commerce.orderEmail(row),email:commerce.orderEmail(row),date:row.createdAt,status:row.status||row.paymentStatus,paymentStatus:row.paymentStatus,total:row.total,quantity:(row.items||[]).reduce((sum,item)=>sum+(Number(item.qty)||0),0) }));
+      const mode=String(req.query.mode||'all');if(!['all','live','test'].includes(mode))return res.sendStatus(400);
+      rows = (db.orders || []).filter(row=>(state==='all'||row.status===state)&&(mode==='all'||require('./crm-business-workspace').isTest(row)===(mode==='test'))).map(row => ({ id: row.id, title: row.id,name:row.customer?.name||commerce.orderEmail(row),email:commerce.orderEmail(row),date:row.createdAt,status:row.status||row.paymentStatus,paymentStatus:row.paymentStatus,isTest:require('./crm-business-workspace').isTest(row),total:row.total,quantity:(row.items||[]).reduce((sum,item)=>sum+(Number(item.qty)||0),0) }));
     } else if (kind === 'support' && departmentMail.canEnter(actor)) {
       const selected=String(req.query.department||'');
       if(selected&&!departmentMail.departments.includes(selected))return res.sendStatus(400);
@@ -495,4 +504,4 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   });
 }
 
-module.exports = { install, sessionToken, eventAccess };
+module.exports = { install, sessionToken, eventAccess, legacyOperations };

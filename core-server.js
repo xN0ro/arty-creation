@@ -514,7 +514,8 @@ function adminPermissionRequirement(req) {
   if (/^event-requests\/[^/]+\/(payment-link|quote-preview|resend-quote)$/.test(path)) return ['events','leads'];
   if (/^event-requests\/[^/]+\/refund$/.test(path)) return 'events';
   if (path === 'notifications' || path === 'notifications/seen') return ['dashboard','orders','support','support_technical','support_billing','leads','events'];
-  if (path === 'stats' || path === 'analytics' || path === 'website-overview') return 'dashboard';
+  if (path === 'website-overview') return 'dashboard';
+  if (path === 'stats' || path === 'analytics') return '__owner';
   if (path === 'storage') return 'settings';
   if (path.startsWith('kits/') && path.endsWith('/inventory')) return 'inventory';
   if (path === 'home-favorite-kits') return ['settings','products'];
@@ -1002,18 +1003,23 @@ app.get('/api/staff-invite/accept', (req,res) => {
   res.redirect(`${site}/?staff=accepted#/forgot-password`);
 });
 
-app.get('/api/admin/access-grants', fullAdminOnly, (req,res) => {
+// Both workspaces share the owner-only staff grant implementation.
+function staffAccessOwner(req,res,next){
+  if(req.path.startsWith('/api/crm/')){const session=getSession(req);if(!session||session.audience!=='crm')return res.sendStatus(401);}
+  res.set('Cache-Control','private, no-store');return fullAdminOnly(req,res,next);
+}
+app.get(['/api/admin/access-grants','/api/crm/business/team'], staffAccessOwner, (req,res) => {
   const db=readDB();
   res.json((db.adminAccessGrants || []).map(grant => publicStaffGrant(db,grant)).sort((a,b)=>String(a.name||a.email).localeCompare(String(b.name||b.email))));
 });
-app.get('/api/admin/access-grants/audit', fullAdminOnly, (req,res) => {
+app.get(['/api/admin/access-grants/audit','/api/crm/business/team/audit'], staffAccessOwner, (req,res) => {
   const events = readDB().crmAuditEvents || [];
   const end = req.query.before ? events.findIndex(event=>event.id===req.query.before) : events.length;
   if (end<0) return res.sendStatus(400);
   const page = events.slice(Math.max(0,end-100),end).reverse();
   res.set('Cache-Control','private, no-store').json({ events:page, nextBefore:end>100?page.at(-1).id:null });
 });
-app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
+app.post(['/api/admin/access-grants','/api/crm/business/team'], staffAccessOwner, async (req,res) => {
   const db=readDB(), email=String(req.body.email||'').trim().toLowerCase(), name=String(req.body.name||'').replace(/\s+/g,' ').trim().slice(0,80);
   if (!validEmail(email)) return res.status(400).json({error:I18n.t('Courriel invalide')});
   if ((db.adminEmails||[]).includes(email)) return res.status(400).json({error:I18n.t('Ce compte possède déjà un accès administrateur complet')});
@@ -1027,12 +1033,13 @@ app.post('/api/admin/access-grants', fullAdminOnly, async (req,res) => {
   db.adminAccessGrants=db.adminAccessGrants||[];db.adminAccessGrants.push(grant);
   crmAudit.record(db,req.session,'staff.invited',grant.id,crmAudit.grantState(grant));
   writeDB(db);
-  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
+  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
   res.json({success:true,grant:publicStaffGrant(db,grant),emailStatus:emailResult.status});
 });
-app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
+app.put(['/api/admin/access-grants/:id','/api/crm/business/team/:id'], staffAccessOwner, (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
+  if(crmEditConflict(req,grant))return res.sendStatus(409);
   const permissions=normalizeStaffPermissions(req.body.permissions);
   if(!permissions.length)return res.status(400).json({error:I18n.t('Sélectionnez au moins une permission')});
   const crmTeamId=crmAccess.normalizeTeamId(req.body.crmTeamId ?? grant.crmTeamId ?? '');
@@ -1051,16 +1058,16 @@ app.put('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
   writeDB(db);res.json({success:true,grant:publicStaffGrant(db,grant)});
   if(user && (!grant.active || !permissions.includes('leads'))) app.locals.offboardCrmWorkspace?.(String(user.id));
 });
-app.post('/api/admin/access-grants/:id/resend', fullAdminOnly, async (req,res) => {
+app.post(['/api/admin/access-grants/:id/resend','/api/crm/business/team/:id/resend'], staffAccessOwner, async (req,res) => {
   const db=readDB(), grant=(db.adminAccessGrants||[]).find(item=>String(item.id)===String(req.params.id));
   if(!grant)return res.status(404).json({error:I18n.t('Accès introuvable')});
   if(grant.active===false)return res.sendStatus(409);
   grant.updatedAt=new Date().toISOString();const rawToken=createStaffInviteToken(grant);
   crmAudit.record(db,req.session,'staff.invite_resent',grant.id);writeDB(db);
-  const emailResult=await sendStaffAccessInviteEmail(grant,rawToken);
+  const emailResult=crmEmailAllowed(req.session)?await sendStaffAccessInviteEmail(grant,rawToken):{status:'disabled'};
   res.json({success:true,emailStatus:emailResult.status,grant:publicStaffGrant(db,grant)});
 });
-app.delete('/api/admin/access-grants/:id', fullAdminOnly, (req,res) => {
+app.delete(['/api/admin/access-grants/:id','/api/crm/business/team/:id'], staffAccessOwner, (req,res) => {
   const db=readDB(), index=(db.adminAccessGrants||[]).findIndex(item=>String(item.id)===String(req.params.id));
   if(index<0)return res.status(404).json({error:I18n.t('Accès introuvable')});
   const [removed]=db.adminAccessGrants.splice(index,1);const user=(db.users||[]).find(item=>String(item.email||'').trim().toLowerCase()===String(removed.email||'').trim().toLowerCase());
@@ -3367,10 +3374,11 @@ app.get('/api/admin/orders', adminOnly, (req, res) => {
   const db = readDB();
   res.json((db.orders || []).sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)).map(order=>({...order,cancellationInfo:orderCancellation.cancellationDetails(order)})));
 });
-app.patch('/api/admin/orders/:id/test', adminOnly, (req, res) => {
+app.patch(['/api/admin/orders/:id/test','/api/crm/business/orders/:id/test'], staffAccessOwner, (req, res) => {
   const db = readDB();
   const order = (db.orders || []).find(item => String(item.id) === String(req.params.id));
   if (!order) return res.status(404).json({ error:I18n.t('Commande non trouvée') });
+  if(crmEditConflict(req,order))return res.sendStatus(409);
   const isTest = req.body.isTest === true || req.body.isTest === 'true';
   order.isTest = isTest;
   order.testMarkedAt = isTest ? new Date().toISOString() : '';
@@ -3378,9 +3386,9 @@ app.patch('/api/admin/orders/:id/test', adminOnly, (req, res) => {
   order.updatedAt = new Date().toISOString();
   for (const booking of (db.bookings || []).filter(item => String(item.sourceOrderId || '') === String(order.id))) booking.isTest = isTest;
   writeDB(db);
-  res.json({ success:true, order, analytics:computeAdminAnalytics(db) });
+  res.json(req.session.audience==='crm'?{success:true,isTest:order.isTest,updatedAt:order.updatedAt}:{ success:true, order, analytics:computeAdminAnalytics(db) });
 });
-app.post('/api/admin/orders/mark-all-test', adminOnly, (req, res) => {
+app.post('/api/admin/orders/mark-all-test', fullAdminOnly, (req, res) => {
   const db = readDB();
   const now = new Date().toISOString();
   let count = 0;
@@ -3592,6 +3600,10 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
 
 
 
+app.get('/api/admin/workspace-mode',auth,(req,res)=>{
+  if(!['admin','staff'].includes(req.session.role))return res.sendStatus(403);
+  res.set('Cache-Control','no-store').json({legacyOperations:crmStandalone.legacyOperations(req)});
+});
 app.get('/api/admin/website-overview', adminOnly, (req,res)=>{
   res.set('Cache-Control','no-store');
   const db=readDB();
@@ -3679,6 +3691,7 @@ app.delete('/api/admin/discounts/:id', adminOnly, (req, res) => {
 
 
 app.get('/api/admin/refunds', adminOnly, async (req, res) => {
+  if(!hasRefundPermission(req.session,'order'))return res.sendStatus(403);
   try {
     const pending = (readDB().refunds || []).filter(item => item.stripeRefundId && refundPending(item));
     for (const refund of pending) {
@@ -4006,7 +4019,7 @@ app.get('/api/admin/bookings', adminOnly, (req, res) => {
     .map(b => ({ ...b, event: findEventForBooking(db, b) }))
     .filter(b => b.event)
     .sort((a,b) => new Date(b.bookedAt) - new Date(a.bookedAt))
-    .map(b=>req.session.role==='admin'?b:require('./admin-public-events').attendanceBooking(b)));
+    .map(b=>req.session.role==='admin'?b:require('./admin-public-events').attendanceBooking(b,req.session.permissions?.includes('orders'))));
 });
 function updateBookingAttendanceStatus(booking) {
   const checked = (booking.tickets || []).filter(ticket => ticket.status === 'checked_in').reduce((sum,ticket) => sum + Math.max(1,parseInt(ticket.admissions)||1), 0);
@@ -5242,8 +5255,8 @@ async function listStripeRefunds(reference) {
 
 function hasRefundPermission(session, kind) {
   // Public event coordinators never obtain private-event financial privileges.
-  // Legacy order refund access will be migrated with CRM Operations in Phase 6.
-  return !!session && (session.role === 'admin' || kind==='order'&&session.audience!=='crm'&&(session.permissions || []).includes('orders'));
+  // Refunds are owner-only in both workspaces, including rollback mode.
+  return session?.role==='admin';
 }
 
 function refundableTarget(target, kind) {

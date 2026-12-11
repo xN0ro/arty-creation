@@ -18,7 +18,11 @@ test('navigation uses explicit grants and resolves forbidden or invalid deep lin
  assert.equal(nav.resolve(staff(['leads']),'dashboard'),'');
  assert.equal(nav.canCRM(staff(['leads'])),true);
  assert.equal(nav.canCRM(staff(['inventory'])),false);
- assert.deepEqual(nav.permitted(staff(['support_technical'])).flatMap(group=>group.tabs.map(tab=>tab[0])),['support']);
+ assert.deepEqual(nav.permitted(staff(['support_technical'])).flatMap(group=>group.tabs.map(tab=>tab[0])),[]);
+ assert.deepEqual(nav.permitted(staff(['support_technical']),()=>true).flatMap(group=>group.tabs.map(tab=>tab[0])),['support']);
+ assert.equal(nav.canCRM(staff(['orders'])),true);
+ assert.equal(nav.canCRM(staff(['public_events'])),false);
+ assert.equal(nav.permitted({role:'admin'}).length,7);
  assert.equal(nav.resolve({role:'admin'},'commerce'),'commerce');
  assert.equal(nav.resolve({role:'admin'},'studio',key=>key!=='studio'),'dashboard');
  assert.equal(nav.resolve({role:'customer'},'dashboard'),'');

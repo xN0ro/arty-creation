@@ -77,7 +77,7 @@ function orderDetail(db,order,actor,supportMessages){
   const financial=refundView(db,order,'order',actor);
   return {id:String(order.id),name:clean(order.customer?.name),email:orderEmail(order),phone:clean(order.customer?.phone,80),
     address:address(order.address),items:orderItems(order),status:order.status,paymentStatus:order.paymentStatus,
-    total:number(order.total),subtotal:order.subtotal==null?null:number(order.subtotal),
+    total:number(order.total),isTest:Boolean(order.isTest),subtotal:order.subtotal==null?null:number(order.subtotal),
     discountTotal:order.discountTotal==null?null:number(order.discountTotal),shipping:order.shipping==null?null:number(order.shipping),
     taxTotal:order.taxTotal==null?null:number(order.taxTotal),taxLines:(Array.isArray(order.taxLines)?order.taxLines:[]).map(row=>({label:clean(row.label||row.code),amount:number(row.amount)})),
     refundedTotal:financial.refundedCents/100,createdAt:order.createdAt,updatedAt:order.updatedAt,paidAt:order.paidAt,

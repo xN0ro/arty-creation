@@ -13,7 +13,7 @@ const PERMISSIONS=[
  ['products','Produits','Products','Créer, modifier et gérer les produits et le Studio.','Create, edit and manage products and Studio settings.'],
  ['inventory','Inventaire','Inventory','Consulter et ajuster les quantités en stock.','View and adjust inventory quantities.'],
  ['promotions','Promotions & rabais','Promotions & discounts','Créer des rabais automatiques et codes promo.','Create automatic discounts and promo codes.'],
- ['orders','Commandes & remboursements','Orders & refunds','Voir les commandes, changer leur statut et effectuer des remboursements.','View orders, update status and issue refunds.'],
+ ['orders','Commandes','Orders','Gérer les commandes; remboursements réservés aux propriétaires.','Manage orders; refunds are owner-only.'],
  ['support','Service à la clientèle','Customer support','Renseignements, commandes, événements et aide générale.','General inquiries, orders, events and customer help.'],
  ['support_technical','Assistance technique','Technical support','Uniquement les demandes techniques.','Technical cases only.'],
  ['support_billing','Assistance facturation','Billing support','Uniquement les demandes de facturation.','Billing cases only.'],
@@ -30,7 +30,7 @@ function has(permission){return currentUser?.role==='admin'||(Array.isArray(curr
 window.artyHasAdminPermission=has;
 const TAB_RULES={
  dashboard:'dashboard',
- crm:['crm_dashboard','customers','leads','support','support_technical','support_billing'],
+ crm:['crm_dashboard','customers','leads','orders','events','support','support_technical','support_billing'],
  crmOverview:'crm_dashboard',crmCustomers:'customers',crmLeads:'leads',
  kits:'products',studio:'products',inventory:'inventory',
  discounts:'promotions',bundleDeals:'promotions',

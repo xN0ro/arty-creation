@@ -499,7 +499,10 @@ async function showRoute(key,params,focus=false,refresh=false) {
     else if(key==='tasks')await window.ARTYOperations.tasks(content);
     else if(key==='overview')await window.ARTYDesk.home(content);
     else if(commerceSections.includes(key))await websiteList(content,key);
-    else if(key==='team')team(content);
+    else if(key==='team')await window.ARTYBusiness.team(content);
+    else if(key==='publicBookings')await window.ARTYBusiness.bookings(content,routeParams);
+    else if(key==='refunds')await window.ARTYBusiness.refunds(content,routeParams);
+    else if(key==='finance')await window.ARTYBusiness.finance(content,routeParams);
     else if(key==='emailRouting')await emailRouting(content);
     else if(key==='system')await window.ARTYManagement.readiness(content);
     else if(key==='settings'){
@@ -679,6 +682,7 @@ async function websiteList(content,kind) {
   const query=field(toolbar,T('Search records','Rechercher les dossiers'),{value:routeParams.get('q')||'',attrs:{type:'search',maxlength:120}});
   const department=kind==='support'?field(toolbar,T('Department','Service'),{tag:'select'}):null;
   const state=['support','orders'].includes(kind)?field(toolbar,T('Status','Statut'),{tag:'select'}):null;
+  const mode=kind==='orders'?field(toolbar,T('Payment environment','Environnement de paiement'),{tag:'select'}):null;
   if(department){
     element('option',department,{value:'',text:T('All accessible departments','Tous les services accessibles')});
     for(const [key,name] of Object.entries(serviceNames()))if(serviceAllowed(key))element('option',department,{value:key,text:name});
@@ -692,6 +696,8 @@ async function websiteList(content,kind) {
     for(const value of ['all','en attente de paiement','payée','préparation','expédiée','livrée','annulée','remboursée'])element('option',state,{value,text:value==='all'?T('All orders','Toutes les commandes'):statusLabel(value)});
     state.value=routeParams.get('status')||'all';
     state.onchange=()=>{page=1;updateViewParams({status:state.value,page:''});void refresh();};
+    for(const [value,label] of [['all',T('All','Tous')],['live',T('Real sales','Ventes réelles')],['test',T('Test orders','Commandes test')]])element('option',mode,{value,text:label});
+    mode.value=routeParams.get('mode')||'all';mode.onchange=()=>{page=1;updateViewParams({mode:mode.value,page:''});void refresh();};
   }
   element('button',toolbar,{type:'submit',class:'button',text:T('Search','Rechercher')});
   const results=element('div',content);
@@ -701,7 +707,7 @@ async function websiteList(content,kind) {
     results.replaceChildren();
     const pending=loading(results);
     try{
-      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page,...(department&&{department:department.value}),...(state&&{status:state.value})}));
+      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page,...(department&&{department:department.value}),...(state&&{status:state.value}),...(mode&&{mode:mode.value})}));
       if(token!==epoch||!results.isConnected)return;
       const table=element('table',element('div',results,{class:'data-table-wrap sheet'}),{class:'data-table'});
       const header=element('tr',element('thead',table));
@@ -716,6 +722,7 @@ async function websiteList(content,kind) {
         if(kind==='orders'&&row.email&&row.email!==row.name)element('small',customerCell,{class:'dim',text:row.email});
         if(kind==='customers')continue;
         if(kind==='orders'){
+          if(row.isTest)element('small',customerCell,{class:'pill',text:T('Test','Test')});
           element('td',tr,{text:row.quantity??'—'});
           element('td',tr,{text:row.total==null?'—':money(row.total)});
           element('td',tr,{text:statusLabel(row.paymentStatus)||'—'});
@@ -838,15 +845,6 @@ function eventEditor(parent,record) {
   window.ARTYProjectEditor.mount(form,record);
 }
 
-function team(content) {
-  const panel=panelFor(content,T('Staff access','Accès du personnel'),'lead');
-  const body=element('div',panel,{class:'detail-body'});
-  element('p',body,{text:T('Manage staff invitations, teams and permissions in Arty Admin.','Gérez les invitations, les équipes et les permissions dans l’administration Arty.')});
-  const href=new URL(website.staffAdminUrl || '/index.html?staff=access#/admin',location.origin);
-  href.searchParams.set('lang',language);
-  const actions=element('div',body,{class:'actions'});
-  element('a',actions,{href:href.href,class:'button primary',text:T('Open Staff access in Arty Admin','Ouvrir Accès équipe dans l’administration Arty')});
-}
 
 function openDialog(title) {
   dialog.replaceChildren();

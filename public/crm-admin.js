@@ -612,8 +612,8 @@ async function section(next){
     await loadCustomers();renderCustomers();
   }
 }
-async function showCrm(button){
-  if(!['admin','staff'].includes(currentUser?.role)||!(has('crm_dashboard')||has('customers')||has('leads')||has('support')||has('support_technical')||has('support_billing')))return;
+async function showCrm(button,destination='',record=''){
+  if(!['admin','staff'].includes(currentUser?.role)||!(has('crm_dashboard')||has('customers')||has('leads')||has('orders')||has('events')||has('support')||has('support_technical')||has('support_billing')))return false;
   if(state.launching)return;
   state.launching=true;if(button)button.disabled=true;
   try{
@@ -629,8 +629,11 @@ async function showCrm(button){
       return await showLegacyCrm(button);
     }
     if(!response.ok||result.path!=='/crm')throw Error(T('Accès CRM indisponible. Reconnectez-vous.','CRM access unavailable. Sign in again.'));
-    location.assign('/crm');
-  }catch(error){showToast(error.message||T('Impossible d’ouvrir le CRM.','Could not open CRM.'),'error');}
+    const routes={orders:'/operations/orders',support:'/service/tickets',crm:'/sales/pipeline',team:'/settings/team',events:'/operations/events',publicBookings:'/operations/public-bookings',refunds:'/operations/refunds',finance:'/reports/finance'};
+    let hash=Object.hasOwn(routes,destination)?'#'+routes[destination]:'';
+    if(record&&hash){const params=new URLSearchParams(destination==='publicBookings'?{q:String(record)}:['orders','support','events'].includes(destination)?{kind:destination,record:String(record)}:{});if(params.size)hash+='?'+params;}
+    location.assign('/crm'+hash);return true;
+  }catch(error){showToast(error.message||T('Impossible d’ouvrir le CRM.','Could not open CRM.'),'error');return false;}
   finally{state.launching=false;if(button)button.disabled=false;}
 }
 async function showLegacyCrm(button){

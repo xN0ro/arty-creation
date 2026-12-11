@@ -13,9 +13,10 @@ const groups=[
 ];
 const registry=new Map(groups.flatMap(group=>group.tabs.map(tab=>[tab[0],{group,tab}])));
 const can=(actor,rule)=>Boolean(actor&&(actor.role==='admin'||actor.role==='staff'&&rule!=='owner'&&[].concat(rule).some(key=>(actor.permissions||[]).includes(key))));
-const canCRM=actor=>can(actor,['crm_dashboard','customers','leads','support','support_technical','support_billing']);
-function permitted(actor,available=()=>true){return groups.map(group=>({...group,tabs:group.tabs.filter(tab=>can(actor,tab[3])&&available(tab[0]))})).filter(group=>group.tabs.length);}
-function resolve(actor,requested,available=()=>true){const keys=permitted(actor,available).flatMap(group=>group.tabs.map(tab=>tab[0]));return keys.includes(requested)?requested:keys[0]||'';}
+const canCRM=actor=>can(actor,['crm_dashboard','customers','leads','orders','events','support','support_technical','support_billing']);
+const transitionKeys=new Set(['orders','support','access']);
+function permitted(actor,available=key=>!transitionKeys.has(key)){return groups.map(group=>({...group,tabs:group.tabs.filter(tab=>can(actor,tab[3])&&available(tab[0]))})).filter(group=>group.tabs.length);}
+function resolve(actor,requested,available=key=>!transitionKeys.has(key)){const keys=permitted(actor,available).flatMap(group=>group.tabs.map(tab=>tab[0]));return keys.includes(requested)?requested:keys[0]||'';}
 if(typeof module==='object'&&module.exports){module.exports={groups,can,canCRM,permitted,resolve};return;}
 const root=document.getElementById('page-admin'),sidebar=document.getElementById('artyAdminSidebar');
 if(!root||!sidebar)return;
@@ -27,7 +28,9 @@ const icons={home:'M3 10l9-7 9 7v10h-6v-6H9v6H3z',grid:'M3 3h7v7H3zM14 3h7v7h-7z
 function icon(name,parent){const ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','1.7');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');const p=document.createElementNS(ns,'path');p.setAttribute('d',icons[name]||icons.arrow);s.append(p);parent.append(s);}
 function button(parent,label,action,{cls='',glyph,active=false}={}){const node=el('button',parent,{cls});if(glyph)icon(glyph,node);el('span',node,{text:label});if(active)node.setAttribute('aria-current','page');node.addEventListener('click',action);return node;}
 function legacyButton(key){return [...root.querySelectorAll('.admin-tabs .admin-tab')].find(node=>node.dataset.adminTabKey===key||String(node.getAttribute('onclick')||'').match(/switchAdminTab\(['"]([^'"]+)/)?.[1]===key);}
-const available=key=>key!=='studio'||Boolean(window.ARTYStudioAdmin);
+let legacyOperations=false,modeLoaded=false;
+const available=key=>(!transitionKeys.has(key)||legacyOperations)&&(key!=='studio'||Boolean(window.ARTYStudioAdmin));
+async function loadMode(){if(modeLoaded)return;try{const r=await artyFetch('/api/admin/workspace-mode',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error('Workspace mode unavailable');const data=await r.json();legacyOperations=data.legacyOperations===true;modeLoaded=true;}catch(error){console.warn('Workspace mode:',error.message);}}
 let selected='',overview=null,busy=false,failed='',entered=false,revision=0;
 const queryKey=()=>{const q=new URLSearchParams(location.search);return q.get('staff')==='access'?'access':q.get('adminTab')||'';};
 function activeKey(){return resolve(actor(),selected||queryKey(),available);}
@@ -104,7 +107,7 @@ async function load(key){
   catch(error){failed=key;console.warn('Website Admin section load failed:',error.message);return false;}
 }
 async function refresh(){
-  const key=activeKey();selected=key;const marker=++revision;
+  await loadMode();const key=activeKey();selected=key;const marker=++revision;
   if(!key){if(entered){hidePanels();paint();notice();}return;}
   const ok=await load(key);
   if(marker!==revision)return;
@@ -138,14 +141,15 @@ async function activate(key,skipLoad=false){
   }catch(error){notice(T('Impossible d’ouvrir cette section.','Unable to open this section.'),true);console.warn('Website Admin navigation:',error.message);}
   finally{busy=false;paint();}
 }
-async function enter(){entered=true;const key=activeKey();if(!key){hidePanels();paint();notice();return;}await activate(key,true);}
-function leave(){if(!entered&&!selected)return;window.ARTYAdminContent?.reset();window.ARTYAdminPublicEvents?.reset();window.ARTYAdminCatalog?.reset();entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
+async function enter(){entered=true;await loadMode();const requested=queryKey();if(!legacyOperations&&transitionKeys.has(requested)&&canCRM(actor())&&can(actor(),registry.get(requested).tab[3])){if(await window.ARTYCRM?.openAdmin(null,requested==='access'?'team':requested))return;}const key=activeKey();if(!key){hidePanels();paint();notice(canCRM(actor())?T('Vos outils de travail se trouvent dans le CRM.','Your business tools are in CRM.'):T('Aucune section attribuée.','No assigned section.'));return;}await activate(key,true);}
+function leave(){modeLoaded=false;legacyOperations=false;if(!entered&&!selected)return;window.ARTYAdminContent?.reset();window.ARTYAdminPublicEvents?.reset();window.ARTYAdminCatalog?.reset();entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
 window.switchAdminTab=function(key,button,...args){
-  if(key==='crm')return originalSwitch.call(this,key,button,...args);
+  if(key==='crm')return window.ARTYCRM?.openAdmin(button);
+  if(transitionKeys.has(key)&&!legacyOperations){if(can(actor(),registry.get(key).tab[3]))return window.ARTYCRM?.openAdmin(button,key==='access'?'team':key);return;}
   if(registry.has(key))return activate(key);
-  return originalSwitch.call(this,key,button,...args);
+  if(legacyOperations)return originalSwitch.call(this,key,button,...args);
 };
 by('artyAdminMenuToggle').addEventListener('click',()=>{const open=root.classList.toggle('arty-admin-menu-open');by('artyAdminMenuToggle').setAttribute('aria-expanded',String(open));});
 document.addEventListener('keydown',event=>{if(event.key==='Escape')closeMenu();});
-window.ARTYWebsiteAdmin={enter,leave,refresh,activeKey,renderOverview,renderCommerce,setOverview(value){overview=value;renderOverview();}};
+window.ARTYWebsiteAdmin={enter,leave,refresh,activeKey,legacyOperations:()=>legacyOperations,renderOverview,renderCommerce,setOverview(value){overview=value;renderOverview();}};
 })();

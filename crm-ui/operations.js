@@ -388,6 +388,15 @@
       if(data.crmQuoteId&&allowed('leads'))button(products,T('Open original quote','Ouvrir le devis original'),()=>openRecordRoute('quote',data.crmQuoteId,{key:'quotes'}),{icon:'quotes'});
       orderCommunication(parent,data);
       refundPanel(parent,'order',data);
+      if(currentUser.role==='admin'){
+        const box=element('div',panelFor(parent,T('Reporting classification','Classification des rapports'),'settings'),{class:'detail-body'});
+        element('p',box,{class:'dim',text:T('Test classification affects reporting only, not refunds or the Stripe environment.','La classification test affecte seulement les rapports, pas les remboursements ni l’environnement Stripe.')});
+        const status=element('p',box,{role:'status'});
+        const toggle=button(box,data.isTest?T('Remove manual test flag','Retirer le marqueur test manuel'):T('Mark as test order','Marquer comme commande test'),()=>submit(toggle,status,async()=>{
+          if(!confirm(T('Change this order’s reporting classification?','Modifier la classification de cette commande ?')))return;
+          await api('/api/crm/business/orders/'+encodeURIComponent(data.id)+'/test','PATCH',{isTest:!data.isTest,expectedUpdatedAt:data.updatedAt||''});await refreshWorkspace();
+        }));
+      }
       const {grid,result,actions}=editorForm(parent,T('Order fulfillment','Traitement de la commande'),'orders');
       const status=choices(grid,T('Order status','Statut de la commande'),['en attente de paiement','payée','préparation','expédiée','livrée','annulée','remboursée'],data.status);
       const carrier=field(grid,T('Carrier','Transporteur'),{value:data.tracking?.carrier,attrs:{maxlength:'80'}});
