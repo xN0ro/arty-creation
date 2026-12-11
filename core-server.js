@@ -3811,6 +3811,7 @@ app.get('/api/site-content/about/teaser', (req, res) => {
 app.use('/api/admin/site-content/about', (req,res)=>res.sendStatus(404));
 installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
 require('./gallery-drive').installGallery(app,{directory:path.join(DATA_DIR,'public-gallery-cache'),fullAdminOnly,
+  sessionValid:hash=>{const db=readDB();const actor=resolveSession(db,(db.sessions||[]).find(row=>row.tokenHash===hash&&row.audience!=='crm'));return actor?.role==='admin';},
   rateLimit:createRateLimiter({windowMs:60_000,max:4,scope:'gallery-sync'})});
 
 function productOptionError(fr, en) {

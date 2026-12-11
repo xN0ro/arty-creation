@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const sharp = require('sharp');
+const galleryOAuth = require('./gallery-oauth');
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const IMAGE_TYPES = new Set(['image/jpeg','image/png','image/webp','image/avif','image/heic','image/heif']);
@@ -20,8 +21,10 @@ const clean = value => String(value || '').replace(/[\u0000-\u001f\u007f]/g,' ')
 const error = code => Object.assign(new Error(code), { code });
 
 function configuration(env = process.env) {
-  if (!env.ARTY_GALLERY_FOLDER_ID && !env.ARTY_GALLERY_SERVICE_ACCOUNT_JSON && !env.ARTY_GALLERY_SERVICE_ACCOUNT_FILE) return null;
+  const oauth=galleryOAuth.oauthConfig(env);
+  if (!env.ARTY_GALLERY_FOLDER_ID && !env.ARTY_GALLERY_SERVICE_ACCOUNT_JSON && !env.ARTY_GALLERY_SERVICE_ACCOUNT_FILE && !oauth) return null;
   if (!ID.test(env.ARTY_GALLERY_FOLDER_ID || '')) throw error('invalid_folder_id');
+  if(oauth)return {...oauth,folderId:env.ARTY_GALLERY_FOLDER_ID,mode:'oauth'};
   let account;
   try {
     const raw = env.ARTY_GALLERY_SERVICE_ACCOUNT_JSON || fs.readFileSync(env.ARTY_GALLERY_SERVICE_ACCOUNT_FILE || '/etc/secrets/arty-gallery-drive.json','utf8');
@@ -37,6 +40,7 @@ function createDrive(config, fetcher = global.fetch) {
   const base = 'https://www.googleapis.com/drive/v3/files';
   let token = '', expires = 0;
   async function bearer() {
+    if(config.getBearer)return config.getBearer();
     if(token && Date.now() < expires) return token;
     const now = Math.floor(Date.now()/1000);
     const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -57,8 +61,8 @@ function createDrive(config, fetcher = global.fetch) {
   async function get(url) {
     const response = await fetcher(url,{headers:{Authorization:'Bearer '+await bearer()},signal:AbortSignal.timeout(45_000),redirect:'error'});
     if(!response.ok) {
-      if(response.status===401) { token=''; expires=0; }
-      throw error(response.status===403||response.status===404?'drive_access_denied':'drive_request_failed');
+      if(response.status===401) { token=''; expires=0; config.invalidate?.(); }
+      throw error(response.status===401?'google_auth_failed':response.status===403||response.status===404?'drive_access_denied':'drive_request_failed');
     }
     return response;
   }
@@ -143,7 +147,9 @@ function publicItem(row) {
 function createGallery({directory, env=process.env, drive:injectedDrive, config:injectedConfig, now=Date.now}={}) {
   let config, configError='';
   try { config=injectedConfig||configuration(env); } catch(e) {configError=e.code||'invalid_configuration';}
-  const enabled=Boolean(config), scope=enabled?digest([config.folderId,config.email]):'';
+  const enabled=Boolean(config), scope=enabled?digest([config.folderId,config.email,config.clientId||'service']):'';
+  const oauth=enabled&&config.mode==='oauth'?galleryOAuth.createOAuth(config,path.join(directory,'private')):null;
+  const connected=()=>enabled&&(!oauth||oauth.connected());
   const manifestPath=path.join(directory,'manifest.json');
   let manifest={scope,syncedAt:0,items:[],skipped:0,pending:0};
   let running=false, lastError=configError, attemptedAt=0, revoked=false;
@@ -155,11 +161,11 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
       if(cached.scope===scope&&Number.isFinite(cached.syncedAt)&&Array.isArray(cached.items))manifest={...cached,items:cached.items.filter(row=>HASH.test(row.id)&&HASH.test(row.revision)&&Number.isFinite(row.width)&&Number.isFinite(row.height)&&row.category&&fs.existsSync(filename(row,'thumb'))&&fs.existsSync(filename(row,'large')))};
     } catch {}
   }
-  const drive=enabled?(injectedDrive||createDrive(config)):null;
-  const active=()=>enabled&&!revoked&&manifest.syncedAt>0&&now()-manifest.syncedAt<=MAX_STALE;
+  const drive=enabled?(injectedDrive||createDrive(oauth?{...config,getBearer:oauth.bearer,invalidate:oauth.invalidate}:config)):null;
+  const active=()=>connected()&&!revoked&&manifest.syncedAt>0&&now()-manifest.syncedAt<=MAX_STALE;
   function snapshot() {return {items:active()?manifest.items.map(publicItem):[]};}
   function status() {
-    return {configured:enabled,serviceAccount:config?.email||'',folderId:config?.folderId||'',running,
+    return {configured:enabled,connected:connected(),mode:config?.mode||'service',googleEmail:config?.email||'',serviceAccount:oauth?'':config?.email||'',folderId:config?.folderId||'',running,
       lastSync:manifest.syncedAt?new Date(manifest.syncedAt).toISOString():null,
       lastAttempt:attemptedAt?new Date(attemptedAt).toISOString():null,
       error:lastError||null,count:active()?manifest.items.length:0,skipped:manifest.skipped||0,pending:manifest.pending||0,
@@ -198,7 +204,7 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
     }
   }
   async function sync() {
-    if(!enabled||running)return status();
+    if(!connected()||running)return status();
     running=true; attemptedAt=now();
     try{
       fs.mkdirSync(directory,{recursive:true,mode:0o700});
@@ -240,10 +246,12 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
     const timer=setInterval(()=>void sync(),INTERVAL);timer.unref();
     listener?.once('close',()=>clearInterval(timer));
   }
-  return {snapshot,status,findImage,sync,start};
+  function hide(){revoked=true;lastError='';if(fs.existsSync(directory))publish({scope,syncedAt:0,items:[],skipped:0,pending:0});}
+  return {snapshot,status,findImage,sync,start,hide,oauth,oauthConfig:oauth?config:null};
 }
-function installGallery(app,{directory,fullAdminOnly,rateLimit}) {
+function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid}) {
   const gallery=createGallery({directory});
+  galleryOAuth.installOAuth(app,{config:gallery.oauthConfig,oauth:gallery.oauth,gallery,fullAdminOnly,rateLimit,sessionValid});
   app.get('/api/gallery',(_req,res)=>res.set('Cache-Control','no-store').json(gallery.snapshot()));
   app.get('/api/gallery/image/:id/:revision/:variant',(req,res)=>{
     const target=gallery.findImage(req.params.id,req.params.revision,req.params.variant);
@@ -252,7 +260,7 @@ function installGallery(app,{directory,fullAdminOnly,rateLimit}) {
   });
   app.get('/api/admin/gallery',fullAdminOnly,(_req,res)=>res.set('Cache-Control','private, no-store').json(gallery.status()));
   app.post('/api/admin/gallery/sync',fullAdminOnly,rateLimit,(req,res)=>{
-    if(!gallery.status().configured)return res.status(409).json(gallery.status());
+    if(!gallery.status().connected)return res.status(409).json(gallery.status());
     void gallery.sync();
     return res.status(202).set('Cache-Control','private, no-store').json(gallery.status());
   });

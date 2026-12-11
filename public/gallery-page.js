@@ -105,6 +105,28 @@ async function admin(){
   text('p',box,T('Les photos approuvées dans le dossier désigné apparaissent automatiquement sur le site. Les sous-dossiers deviennent des albums.','Approved photos in the designated folder appear automatically on the website. Subfolders become albums.'));
   const status=text('div',box,T('Chargement…','Loading…'),'arty-gallery-admin-status');status.setAttribute('role','status');
   const actions=text('div',box,null,'arty-gallery-admin-actions');
+  const connect=button(actions,T('Connecter Google Drive','Connect Google Drive'),async()=>{
+    connect.disabled=true;
+    try{
+      const r=await artyFetch('/api/admin/gallery/oauth/start',{method:'POST',headers:authH(),cache:'no-store'});
+      if(!r.ok)throw Error();
+      const result=await r.json(),url=new URL(result.url);
+      if(url.origin!=='https://accounts.google.com'||url.pathname!=='/o/oauth2/v2/auth')throw Error();
+      location.assign(url.href);
+    }catch{connect.disabled=false;status.textContent=T('Impossible de démarrer la connexion.','Could not start the connection.');}
+  },'btn btn-teal btn-sm');connect.hidden=true;
+  const disconnect=button(actions,T('Déconnecter','Disconnect'),async()=>{
+    if(!confirm(T('Masquer la galerie et supprimer son autorisation locale?','Hide the gallery and remove its local authorization?')))return;
+    disconnect.disabled=true;
+    try{const r=await artyFetch('/api/admin/gallery/oauth/disconnect',{method:'POST',headers:authH(),cache:'no-store'});if(!r.ok)throw Error();await refresh();}
+    catch{disconnect.disabled=false;status.textContent=T('Impossible de déconnecter.','Could not disconnect.');}
+  },'btn btn-outline btn-sm');disconnect.hidden=true;
+  const callback=new URL(location.href),result=callback.searchParams.get('galleryOAuth');
+  if(result){
+    const messages={connected:T('Google Drive connecté.','Google Drive connected.'),wrong_google_account:T('Utilisez le compte Google désigné.','Use the designated Google account.'),drive_access_denied:T('Le compte doit avoir accès au dossier.','The account must have access to the folder.'),missing_drive_consent:T('Autorisez la lecture de Google Drive.','Grant Google Drive read access.')};
+    text('p',box,messages[result]||T('Connexion interrompue. Réessayez.','Connection interrupted. Try again.'));
+    callback.searchParams.delete('galleryOAuth');history.replaceState(history.state,'',callback.href);
+  }
   const sync=button(actions,T('Synchroniser maintenant','Sync now'),async()=>{
     sync.disabled=true;
     try{
@@ -117,21 +139,24 @@ async function admin(){
   const view=text('a',actions,T('Voir la galerie','View gallery'),'btn btn-outline btn-sm');view.href=artyLocalizedPath('/gallery');view.target='_blank';view.rel='noopener';
   const setup=text('div',box,null,'arty-gallery-admin-help');
   text('h3',setup,T('Connexion sécurisée','Secure connection'));
-  text('p',setup,T('Partagez uniquement le dossier de publication avec le compte de service Google (Lecteur). Ne partagez jamais vos identifiants ou clés dans les messages.','Share only the publication folder with the Google service account (Viewer). Never share credentials or keys in messages.'));
+  text('p',setup,T('Partagez uniquement le dossier de publication avec le compte Google désigné (Lecteur). Ne partagez jamais vos identifiants ou clés dans les messages.','Share only the publication folder with the designated Google account (Viewer). Never share credentials or keys in messages.'));
   const link=text('a',setup,'Google Drive');link.href='https://drive.google.com/';link.target='_blank';link.rel='noopener';
   async function refresh(){
     try{
       const r=await artyFetch('/api/admin/gallery',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error();
       const data=await r.json();if(revision!==adminRevision||!panel.contains(box)||currentUser?.role!=='admin')return;
       status.replaceChildren();
-      text('strong',status,!data.configured?T('Configuration requise','Setup required'):data.running?T('Synchronisation en cours…','Synchronizing…'):data.error?T('Vérifiez la connexion Google Drive','Check your Google Drive connection'):data.lastSync?T('Galerie connectée','Gallery connected'):T('Prête pour la première synchronisation','Ready for first sync'));
+      text('strong',status,!data.configured?T('Configuration requise','Setup required'):!data.connected?T('Connectez Google Drive','Connect Google Drive'):data.running?T('Synchronisation en cours…','Synchronizing…'):data.error?T('Vérifiez la connexion Google Drive','Check your Google Drive connection'):data.lastSync?T('Galerie connectée','Gallery connected'):T('Prête pour la première synchronisation','Ready for first sync'));
       text('p',status,T('Photos publiées : ','Published photos: ')+data.count+' · '+T('En attente : ','Pending: ')+data.pending+' · '+T('Ignorées : ','Skipped: ')+data.skipped);
       if(data.lastSync)text('p',status,T('Dernière synchronisation : ','Last synchronization: ')+new Date(data.lastSync).toLocaleString(I18n.locale()));
-      if(data.serviceAccount)text('p',status,T('Compte de service : ','Service account: ')+data.serviceAccount);
+      if(data.googleEmail)text('p',status,T('Compte Google : ','Google account: ')+data.googleEmail);
       if(data.folderId)text('p',status,T('Dossier : ','Folder: ')+data.folderId);
       if(data.error)text('p',status,T('Code de diagnostic : ','Diagnostic code: ')+data.error);
-      if(!data.configured)text('p',status,T('Configurez ARTY_GALLERY_FOLDER_ID et les identifiants du compte de service dans Render.','Configure ARTY_GALLERY_FOLDER_ID and the service account credentials in Render.'));
-      sync.disabled=!data.configured||data.running;
+      if(!data.configured)text('p',status,T('Configurez le dossier, le client OAuth et le compte Google désigné dans Render.','Configure the folder, OAuth client and designated Google account in Render.'));
+      connect.hidden=data.mode!=='oauth'||!data.configured;connect.disabled=data.running;
+      connect.textContent=data.connected?T('Reconnecter Google Drive','Reconnect Google Drive'):T('Connecter Google Drive','Connect Google Drive');
+      disconnect.hidden=data.mode!=='oauth'||!data.connected;disconnect.disabled=data.running;
+      sync.disabled=!data.connected||data.running;
       if(data.running&&panel.style.display!=='none')setTimeout(()=>{if(revision===adminRevision&&panel.style.display!=='none'&&location.hash==='#/admin')refresh();},3000);
     }catch{if(revision===adminRevision)status.textContent=T('Statut indisponible.','Status unavailable.');}
   }
