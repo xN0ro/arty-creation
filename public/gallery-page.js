@@ -2,12 +2,12 @@
 'use strict';
 const T=(fr,en)=>I18n.language()==='en'?en:fr;
 const root=()=>document.getElementById('galleryPageContent');
-let route, photos=[], group='', visible=[], count=24, dialog, focusReturn, current=0;
+let route, pollTimer, photos=[], group='', visible=[], count=24, dialog, focusReturn, current=0;
 const label=cat=>T(cat?.fr||'Photos',cat?.en||'Photos');
 const text=(tag,parent,value,cls)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!=null)n.textContent=value;parent.append(n);return n;};
 const button=(parent,label,fn,cls)=>{const n=text('button',parent,label,cls);n.type='button';n.addEventListener('click',fn);return n;};
 const imgUrl=url=>typeof url==='string'&&/^\/api\/gallery\/image\/[a-f0-9]{32}\/[a-f0-9]{32}\/(?:thumb|large)$/.test(url);
-function leave(){route?.abort();if(dialog?.open)dialog.close();dialog=null;photos=[];visible=[];}
+function leave(){route?.abort();clearInterval(pollTimer);if(dialog?.open)dialog.close();dialog=null;photos=[];visible=[];}
 function caption(item){return label(item.category);}
 function lightbox(index,trigger){
   current=index;focusReturn=trigger;
@@ -50,7 +50,7 @@ function build(){
   };
   choose('',T('Toutes les photos','All photos'));groups.forEach(cat=>choose(cat.id,label(cat)));
   filters.hidden=!groups.length;
-  target.querySelector('[data-gallery-count]').textContent=visible.length?T(visible.length+' photos',visible.length+' photos'):'';
+  target.querySelector('[data-gallery-count]').textContent=visible.length?visible.length+' '+(visible.length===1?'photo':'photos'):'';
   for(const [index,item] of visible.slice(0,count).entries()){
     const card=button(grid,'',()=>lightbox(index,card),'arty-gallery-tile');
     card.setAttribute('aria-label',caption(item)+' · '+T('Voir la photo','View photo')+' '+(index+1));
@@ -83,17 +83,36 @@ async function show(){
   const total=text('span',toolbar,T('Chargement…','Loading…'),'arty-gallery-count');total.dataset.galleryCount='';total.setAttribute('role','status');
   const grid=text('div',shell,null,'arty-gallery-grid');grid.dataset.galleryGrid='';
   const more=button(shell,T('Afficher plus de photos','Load more photos'),()=>{count+=24;build();},'arty-gallery-more');more.dataset.galleryMore='';more.hidden=true;
-  try{
-    const response=await artyFetch('/api/gallery',{signal,cache:'no-store'});if(!response.ok)throw Error();
-    const data=await response.json();if(signal.aborted)return;
-    photos=(data.items||[]).filter(p=>p.category?.id&&imgUrl(p.thumbnail)&&imgUrl(p.image)&&p.width>0&&p.height>0);build();
-  }catch(e){
-    if(signal.aborted)return;
-    total.textContent='';
-    const empty=text('div',grid,null,'arty-gallery-empty');
-    text('p',empty,T('La galerie est temporairement indisponible.','The gallery is temporarily unavailable.'));
-    button(empty,T('Réessayer','Try again'),show,'arty-gallery-more');
+  let loading=false,initial=true;
+  async function refresh(){
+    if(signal.aborted||loading)return;
+    loading=true;
+    try{
+      const response=await artyFetch('/api/gallery',{signal,cache:'no-store'});if(!response.ok)throw Error();
+      const data=await response.json();if(signal.aborted)return;
+      const updated=(data.items||[]).filter(p=>p.category?.id&&imgUrl(p.thumbnail)&&imgUrl(p.image)&&p.width>0&&p.height>0);
+      if(!initial&&JSON.stringify(updated)===JSON.stringify(photos))return;
+      if(dialog?.open){
+        const currentPhoto=visible[current];
+        if(updated.some(photo=>photo.image===currentPhoto?.image))return;
+        dialog.close();
+      }
+      photos=updated;
+      if(group&&!photos.some(photo=>photo.category.id===group))group='';
+      build();initial=false;
+    }catch(e){
+      if(signal.aborted||!initial)return;
+      total.textContent='';grid.replaceChildren();
+      const empty=text('div',grid,null,'arty-gallery-empty');
+      text('p',empty,T('La galerie est temporairement indisponible.','The gallery is temporarily unavailable.'));
+      button(empty,T('Réessayer','Try again'),refresh,'arty-gallery-more');
+    }finally{loading=false;}
   }
+  window.addEventListener('focus',refresh,{signal});
+  window.addEventListener('storage',event=>{if(event.key==='arty-gallery-synced')void refresh();},{signal});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();},{signal});
+  pollTimer=setInterval(()=>{if(!document.hidden)void refresh();},30000);
+  await refresh();
 }
 let adminRevision=0;
 async function admin(){
@@ -141,6 +160,7 @@ async function admin(){
   text('h3',setup,T('Connexion sécurisée','Secure connection'));
   text('p',setup,T('Partagez uniquement le dossier de publication avec le compte Google désigné (Lecteur). Ne partagez jamais vos identifiants ou clés dans les messages.','Share only the publication folder with the designated Google account (Viewer). Never share credentials or keys in messages.'));
   const link=text('a',setup,'Google Drive');link.href='https://drive.google.com/';link.target='_blank';link.rel='noopener';
+  let notifiedSync='';
   async function refresh(){
     try{
       const r=await artyFetch('/api/admin/gallery',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error();
@@ -148,7 +168,31 @@ async function admin(){
       status.replaceChildren();
       text('strong',status,!data.configured?T('Configuration requise','Setup required'):!data.connected?T('Connectez Google Drive','Connect Google Drive'):data.running?T('Synchronisation en cours…','Synchronizing…'):data.error?T('Vérifiez la connexion Google Drive','Check your Google Drive connection'):data.lastSync?T('Galerie connectée','Gallery connected'):T('Prête pour la première synchronisation','Ready for first sync'));
       text('p',status,T('Photos publiées : ','Published photos: ')+data.count+' · '+T('En attente : ','Pending: ')+data.pending+' · '+T('Ignorées : ','Skipped: ')+data.skipped);
+      if(Number.isFinite(data.detected))text('p',status,T('Photos détectées dans Drive : ','Photos detected in Drive: ')+data.detected);
       if(data.lastSync)text('p',status,T('Dernière synchronisation : ','Last synchronization: ')+new Date(data.lastSync).toLocaleString(I18n.locale()));
+      if(!data.running&&data.lastSync&&notifiedSync!==data.lastSync){
+        notifiedSync=data.lastSync;try{localStorage.setItem('arty-gallery-synced',data.lastSync);}catch{}
+      }
+      if(Array.isArray(data.diagnostics)&&data.diagnostics.length){
+        const issues=text('details',status);issues.open=true;
+        text('summary',issues,T('Photos non importées','Photos not imported'));
+        const messages={
+          unsupported_image_type:T('Format non pris en charge','Unsupported image format'),
+          image_too_large:T('Fichier supérieur à 30 Mo','File exceeds 30 MB'),
+          missing_file_size:T('Taille de fichier indisponible','File size unavailable'),
+          download_not_allowed:T('Téléchargement interdit par Drive','Download restricted by Drive'),
+          missing_file_revision:T('Version de fichier indisponible','File revision unavailable'),
+          image_pixel_limit:T('Résolution supérieure à 64 mégapixels','Resolution exceeds 64 megapixels'),
+          image_format_unavailable:T('Format non décodable sur le serveur. Essayez JPG.','Format cannot be decoded on the server. Try JPG.'),
+          image_decode_failed:T('Image illisible. Essayez de réexporter en JPG.','Image could not be decoded. Try re-exporting as JPG.'),
+          image_output_too_large:T('Image optimisée trop volumineuse','Optimized image is too large'),
+          drive_access_denied:T('Accès au fichier refusé','File access denied'),
+          google_auth_failed:T('Autorisation Google expirée','Google authorization expired'),
+          drive_request_failed:T('Téléchargement temporairement impossible','Temporary download failure')
+        };
+        const list=text('ul',issues);
+        for(const issue of data.diagnostics)text('li',list,(issue.name||'Photo')+' · '+(messages[issue.code]||T('Échec de l’importation','Import failed'))+' ('+issue.code+')');
+      }
       if(data.googleEmail)text('p',status,T('Compte Google : ','Google account: ')+data.googleEmail);
       if(data.folderId)text('p',status,T('Dossier : ','Folder: ')+data.folderId);
       if(data.error)text('p',status,T('Code de diagnostic : ','Diagnostic code: ')+data.error);

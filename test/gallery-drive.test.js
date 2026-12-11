@@ -56,3 +56,32 @@ test('server startup can install the gallery and register routes with or without
  assert.equal(on.routes.get('POST /api/admin/gallery/oauth/start')[0],on.owner);
  assert(on.routes.has('GET /api/admin/gallery/oauth/callback'));
 });
+
+test('manual synchronization retries a failed photo without waiting for backoff',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'arty-gallery-retry-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const bytes=await sharp({create:{width:40,height:30,channels:3,background:'orange'}}).jpeg().toBuffer();
+ let fail=true,downloads=0;
+ const drive={folder:async()=>({id:root,mimeType:'application/vnd.google-apps.folder'}),list:async()=>[photo(pic,root,{name:'test.jpg'})],download:async()=>{downloads++;if(fail)throw Object.assign(Error(),{code:'drive_request_failed'});return bytes;}};
+ const gallery=createGallery({directory:dir,config:{folderId:root,email:'fixture@example.test'},drive,now:()=>1700000000000});
+ await gallery.sync();
+ assert.equal(gallery.status().skipped,1);
+ assert.equal(gallery.status().diagnostics[0].code,'drive_request_failed');
+ assert.equal(gallery.status().diagnostics[0].name,'test.jpg');
+ assert.equal(gallery.status().pending,0);
+ assert.equal(gallery.snapshot().items.length,0);
+ fail=false;await gallery.sync();assert.equal(downloads,1);
+ await gallery.sync({force:true});assert.equal(downloads,2);
+ assert.equal(gallery.status().count,1);assert.equal(gallery.status().skipped,0);
+ assert.equal(gallery.status().diagnostics.length,0);
+ assert(!JSON.stringify(gallery.snapshot()).includes('test.jpg'));
+});
+test('eligible image metadata reports rejected formats and accepts common JPEG aliases',async()=>{
+ const drive={folder:async()=>({id:root,mimeType:'application/vnd.google-apps.folder'}),list:async()=>[
+ photo(pic,root,{name:'pixel.jpg',mimeType:'image/pjpeg'}),
+ photo('octet-photo-1',root,{name:'test.JPG',mimeType:'application/octet-stream'}),
+ photo('large-photo-1',root,{name:'large.jpg',size:String(31*1024*1024)}),
+ photo('unsupported-photo',root,{name:'raw.tiff',mimeType:'image/tiff'})]};
+ const result=await collectFiles(drive,root);
+ assert.equal(result.items.length,2);assert.equal(result.skipped,2);
+ assert.deepEqual(result.diagnostics.map(row=>row.code),['image_too_large','unsupported_image_type']);
+});

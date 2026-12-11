@@ -62,3 +62,5 @@ images revalidate after 60 seconds. Previously downloaded public copies
 cannot be recalled. The gallery does not modify or delete anything in Drive.
 
 No credentials means an empty gallery, not an error on the rest of the site.
+
+Images are limited to 64 megapixels. Manual Sync now retries failed imports immediately. Owner-only status shows detected, published, pending and skipped photos and per-file diagnostics. Open gallery pages refresh every 30 seconds when visible and on returning to the tab.

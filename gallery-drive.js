@@ -7,12 +7,14 @@ const sharp = require('sharp');
 const galleryOAuth = require('./gallery-oauth');
 
 const FOLDER = 'application/vnd.google-apps.folder';
-const IMAGE_TYPES = new Set(['image/jpeg','image/png','image/webp','image/avif','image/heic','image/heif']);
+const IMAGE_TYPES = new Set(['image/jpeg','image/png','image/webp','image/avif','image/heic','image/heif','image/jpg','image/pjpeg','image/x-heic','image/x-heif']);
 const ID = /^[a-zA-Z0-9_-]{8,200}$/;
 const HASH = /^[a-f0-9]{32}$/;
 const INTERVAL = 5 * 60_000;
 const MAX_STALE = 30 * 60_000;
 const MAX_BYTES = 30 * 1024 * 1024;
+const MAX_PIXELS = 64_000_000;
+const IMAGE_EXTENSION = /\.(?:jpe?g|png|webp|avif|heic|heif)$/i;
 const MAX_PHOTOS = 600;
 const MAX_FOLDERS = 60;
 const MAX_NEW_PER_SYNC = 30;
@@ -122,21 +124,27 @@ async function collectFiles(drive, root) {
   const folders = direct.filter(file=>file.mimeType===FOLDER && !String(file.name||'').startsWith('.'));
   if(folders.length>MAX_FOLDERS) throw error('gallery_limit');
   const rows = new Map();
-  let skipped = 0;
+  let skipped = 0, diagnostics = [];
   function add(files, parent, group) {
     for(const file of files) {
-      if(file.trashed || !ID.test(file.id) || !file.parents?.includes(parent) || !IMAGE_TYPES.has(file.mimeType)) continue;
+      if(file.trashed || !ID.test(file.id) || !file.parents?.includes(parent)) continue;
+      const type=String(file.mimeType||'').toLowerCase(), name=clean(file.name)||'Photo';
+      const isImage=IMAGE_TYPES.has(type)||(type==='application/octet-stream'&&IMAGE_EXTENSION.test(name));
+      const reject=code=>{skipped++;if(diagnostics.length<60)diagnostics.push({name,album:group,code});};
+      if(!isImage){if(type.startsWith('image/'))reject('unsupported_image_type');continue;}
       const size=Number(file.size);
-      if(!Number.isFinite(size)||size<=0||size>MAX_BYTES||file.capabilities?.canDownload!==true){skipped++;continue;}
-      if(!file.md5Checksum&&!file.modifiedTime){skipped++;continue;}
+      if(!Number.isFinite(size)||size<=0){reject('missing_file_size');continue;}
+      if(size>MAX_BYTES){reject('image_too_large');continue;}
+      if(file.capabilities?.canDownload!==true){reject('download_not_allowed');continue;}
+      if(!file.md5Checksum&&!file.modifiedTime){reject('missing_file_revision');continue;}
       const id=digest(file.id), revision=digest([file.id,file.md5Checksum||'',file.modifiedTime||'',size]);
-      if(!rows.has(id))rows.set(id,{id,revision,sourceId:file.id,category:group,at:Date.parse(file.modifiedTime)||0});
+      if(!rows.has(id))rows.set(id,{id,revision,sourceId:file.id,name,category:group,at:Date.parse(file.modifiedTime)||0});
     }
   }
   add(direct,root,{id:'general',fr:'Moments Arty',en:'Arty moments'});
   for(const folder of folders) add(await drive.list(folder.id),folder.id,category(folder.name,folder.id));
   if(rows.size>MAX_PHOTOS) throw error('gallery_limit');
-  return {items:[...rows.values()].sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id)),skipped};
+  return {items:[...rows.values()].sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id)),skipped,diagnostics};
 }
 
 function publicItem(row) {
@@ -152,7 +160,7 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
   const connected=()=>enabled&&(!oauth||oauth.connected());
   const manifestPath=path.join(directory,'manifest.json');
   let manifest={scope,syncedAt:0,items:[],skipped:0,pending:0};
-  let running=false, lastError=configError, attemptedAt=0, revoked=false;
+  let running=false, lastError=configError, attemptedAt=0, revoked=false, diagnostics=[], detected=0;
   const retryAfter=new Map();
   const filename=(row,variant)=>path.join(directory,row.id+'-'+row.revision+'-'+variant+'.webp');
   if(enabled) {
@@ -169,7 +177,7 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
       lastSync:manifest.syncedAt?new Date(manifest.syncedAt).toISOString():null,
       lastAttempt:attemptedAt?new Date(attemptedAt).toISOString():null,
       error:lastError||null,count:active()?manifest.items.length:0,skipped:manifest.skipped||0,pending:manifest.pending||0,
-      intervalMinutes:5,stale:enabled&&!active()};
+      intervalMinutes:5,stale:enabled&&!active(),detected,diagnostics};
   }
   function findImage(id,revision,variant) {
     if(!active()||!HASH.test(id)||!HASH.test(revision)||!['thumb','large'].includes(variant))return null;
@@ -182,9 +190,21 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
     const input=await drive.download(item.sourceId);
     // Re-encode both sizes; Sharp does not retain EXIF/GPS or other metadata
     // unless explicitly requested. Do not ever store/serve the original.
-    const source=sharp(input,{limitInputPixels:50_000_000,failOn:'error'}).rotate();
-    const large=await source.clone().resize({width:1800,height:1800,fit:'inside',withoutEnlargement:true}).webp({quality:80}).toBuffer({resolveWithObject:true});
-    const thumb=await source.clone().resize({width:700,height:700,fit:'inside',withoutEnlargement:true}).webp({quality:77}).toBuffer();
+    let large,thumb;
+    try{
+      const source=sharp(input,{limitInputPixels:MAX_PIXELS,sequentialRead:true,failOn:'error'});
+      const meta=await source.metadata();
+      if(!['jpeg','png','webp','heif','avif'].includes(meta.format))throw error('image_format_unavailable');
+      if(meta.width*meta.height>MAX_PIXELS)throw error('image_pixel_limit');
+      large=await source.rotate().resize({width:1800,height:1800,fit:'inside',withoutEnlargement:true}).webp({quality:80}).toBuffer({resolveWithObject:true});
+      if(large.data.length>3*1024*1024)large=await sharp(large.data).webp({quality:65}).toBuffer({resolveWithObject:true});
+      thumb=await sharp(large.data).resize({width:700,height:700,fit:'inside',withoutEnlargement:true}).webp({quality:75}).toBuffer();
+      if(thumb.length>768*1024)thumb=await sharp(large.data).resize({width:600,height:600,fit:'inside',withoutEnlargement:true}).webp({quality:58}).toBuffer();
+    }catch(e){
+      if(['image_format_unavailable','image_pixel_limit'].includes(e.code))throw e;
+      const message=String(e.message||'');
+      throw error(/pixel limit|too many pixels/i.test(message)?'image_pixel_limit':/unsupported|heif|heic|decoder/i.test(message)?'image_format_unavailable':'image_decode_failed');
+    }
     if(large.data.length>3*1024*1024||thumb.length>768*1024)throw error('image_output_too_large');
     const row={id:item.id,revision:item.revision,category:item.category,at:item.at,width:large.info.width,height:large.info.height};
     fs.writeFileSync(filename(row,'large'),large.data);
@@ -203,12 +223,14 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
       }
     }
   }
-  async function sync() {
+  async function sync({force=false}={}) {
     if(!connected()||running)return status();
     running=true; attemptedAt=now();
+    if(force)retryAfter.clear();
     try{
       fs.mkdirSync(directory,{recursive:true,mode:0o700});
       const scan=await collectFiles(drive,config.folderId);
+      diagnostics=scan.diagnostics.slice();detected=scan.items.length+scan.skipped;
       const old=new Map(manifest.items.map(row=>[row.id,row]));
       const retained=[],fresh=[];
       for(const item of scan.items){
@@ -224,15 +246,22 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
       let budget=MAX_NEW_PER_SYNC,failed=0;
       const next=retained.slice(), currentIds=new Set(fresh.map(row=>row.revision));
       for(const rev of retryAfter.keys())if(!currentIds.has(rev))retryAfter.delete(rev);
+      const recordFailure=(item,code)=>{if(diagnostics.length<60)diagnostics.push({name:item.name,album:item.category,code});};
       for(const item of fresh){
-        if((retryAfter.get(item.revision)||0)>now()){failed++;continue;}
+        const previousFailure=retryAfter.get(item.revision);
+        if(previousFailure?.until>now()){failed++;recordFailure(item,previousFailure.code);continue;}
         if(!budget)continue;
         budget--;
         try{next.push(await render(item));retryAfter.delete(item.revision);}
-        catch{retryAfter.set(item.revision,now()+MAX_STALE);failed++;}
+        catch(e){
+          const code=['image_too_large','empty_image','image_pixel_limit','image_format_unavailable','image_decode_failed','image_output_too_large','drive_access_denied','google_auth_failed','drive_request_failed'].includes(e.code)?e.code:'image_import_failed';
+          retryAfter.set(item.revision,{until:now()+(code==='drive_request_failed'?INTERVAL:MAX_STALE),code});failed++;recordFailure(item,code);
+          console.warn('Gallery image import:',code);
+          if(code==='google_auth_failed')throw e;
+        }
       }
       next.sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
-      publish({scope,syncedAt:now(),items:next,skipped:scan.skipped+failed,pending:Math.max(0,scan.items.length-next.length)});
+      publish({scope,syncedAt:now(),items:next,skipped:scan.skipped+failed,pending:Math.max(0,scan.items.length-next.length-failed)});
     }catch(e){
       lastError=['drive_access_denied','google_auth_failed','drive_request_failed','gallery_limit','incomplete_drive_list'].includes(e.code)?e.code:'sync_failed';
       if(lastError==='drive_access_denied'||lastError==='google_auth_failed'){revoked=true;try{if(fs.existsSync(directory))publish({scope,syncedAt:0,items:[],skipped:0,pending:0});}catch{}}
@@ -246,7 +275,7 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
     const timer=setInterval(()=>void sync(),INTERVAL);timer.unref();
     listener?.once('close',()=>clearInterval(timer));
   }
-  function hide(){revoked=true;lastError='';if(fs.existsSync(directory))publish({scope,syncedAt:0,items:[],skipped:0,pending:0});}
+  function hide(){revoked=true;lastError='';diagnostics=[];detected=0;retryAfter.clear();if(fs.existsSync(directory))publish({scope,syncedAt:0,items:[],skipped:0,pending:0});}
   return {snapshot,status,findImage,sync,start,hide,oauth,oauthConfig:oauth?config:null};
 }
 function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid,env=process.env}) {
@@ -261,7 +290,7 @@ function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid,env=
   app.get('/api/admin/gallery',fullAdminOnly,(_req,res)=>res.set('Cache-Control','private, no-store').json(gallery.status()));
   app.post('/api/admin/gallery/sync',fullAdminOnly,rateLimit,(req,res)=>{
     if(!gallery.status().connected)return res.status(409).json(gallery.status());
-    void gallery.sync();
+    void gallery.sync({force:true});
     return res.status(202).set('Cache-Control','private, no-store').json(gallery.status());
   });
   app.locals.startGallerySync=listener=>gallery.start(listener);
