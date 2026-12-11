@@ -355,7 +355,7 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
         shop=kind==='product' ? {product:entity,related:productsUI.relatedKits(entity,products),categories,config} : {kits:products,categories,config};
       }
       if (kind === 'tutorial' || kind === 'tutorials') res.set('Cache-Control', 'no-cache');
-      const about = ['home','about'].includes(kind) ? aboutPage.normalizeAboutSections(db.aboutPage?.sections) : null;
+      const about = ['home','about'].includes(kind) ? aboutPage.currentAboutSections(db.aboutPage) : null;
       res.set('Content-Language', LOCALES[language]).type('html').send(pageHtml(config, kind, entity, urlPath, language, products, events, shop, query, about));
     });
   }

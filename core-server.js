@@ -3737,12 +3737,12 @@ app.post('/api/admin/product-images', adminOnly, uploadProductImage);
 app.post('/api/admin/site-content/about/photos', adminOnly, uploadProductImage);
 app.post('/api/privacy/preferences',privacyConsent.savePreferences);
 app.get('/api/site-content/about/teaser', (req, res) => {
-  const sections = about.normalizeAboutSections(readDB().aboutPage?.sections);
+  const sections = about.currentAboutSections(readDB().aboutPage);
   res.set('Cache-Control','no-cache').json({ html:about.renderTeaser(sections,req.locale) });
 });
 app.get('/api/admin/site-content/about', adminOnly, (req, res) => {
   const entry = readDB().aboutPage;
-  res.set('Cache-Control','no-store').json({sections:about.normalizeAboutSections(entry?.sections),revision:entry?.revision || null});
+  res.set('Cache-Control','no-store').json({sections:about.currentAboutSections(entry),revision:entry?.revision || null});
 });
 app.put('/api/admin/site-content/about', adminOnly, (req, res) => {
   const en = req.locale === 'en';
@@ -3764,7 +3764,11 @@ app.put('/api/admin/site-content/about', adminOnly, (req, res) => {
     };
     return res.status(400).json({error:errors[error.message],field:error.field});
   }
-  db.aboutPage = {sections,revision:crypto.randomUUID(),updatedAt:new Date().toISOString()};
+  const previous=db.aboutPage;
+  if(previous&&previous.contentVersion!==about.contentVersion&&!db.aboutPagePreviousEdition){
+    db.aboutPagePreviousEdition=previous;
+  }
+  db.aboutPage = {sections,contentVersion:about.contentVersion,revision:crypto.randomUUID(),updatedAt:new Date().toISOString()};
   writeDB(db);
   res.json({sections,revision:db.aboutPage.revision});
 });

@@ -21,7 +21,7 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
   h.seed({marketingConfig:{siteUrl:'https://test.example.test'}});
   const locales = [
     {url:'/a-propos',other:'/en/about',lang:'fr',title:'L’histoire de Création Arty',nav:'Découvrir Arty'},
-    {url:'/en/about',other:'/a-propos',lang:'en',title:'The story behind Creation Arty',nav:'Discover Arty'}
+    {url:'/en/about',other:'/a-propos',lang:'en',title:'The Story Behind Creation Arty',nav:'Discover Arty'}
   ];
   for (const locale of locales) {
     const response = await fetch(origin + locale.url);
@@ -31,13 +31,15 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
     assert.ok(html.includes('<h1>'+locale.title+'</h1>'));
     assert.ok(html.includes('class="page active" id="page-about"'));
     assert.ok(html.includes(locale.nav));
-    for (const heading of locale.lang === 'en' ? ['Our mission','Our vision','Our philosophy','Your Imagination. Your Choice. Your Creation.'] :
-      ['Notre mission','Notre vision','Notre philosophie','Votre imagination. Votre choix. Votre création.']) {
+    for (const heading of locale.lang === 'en' ? ['Our Mission','A word from Naira','Our philosophy','Your Imagination. Your Choice. Your Creation.'] :
+      ['Notre mission','Un mot de Naira','Notre philosophie','Votre imagination. Votre rythme. Votre choix. Votre création.']) {
       assert.ok(html.includes('<h2>'+heading+'</h2>'),heading);
     }
     assert.ok(html.includes('href="https://test.example.test'+locale.url+'"'));
     assert.ok(html.includes('hreflang="'+(locale.lang==='en'?'fr-CA':'en-CA')+'" href="https://test.example.test'+locale.other+'"'));
-    assert.match(html,/og:image" content="https:\/\/test\.example\.test\/about-media\/share-workshop\.webp"/);
+    assert.match(html,/og:image" content="https:\/\/test\.example\.test\//);
+    assert.match(html,/Naira Berujanyan/);
+    assert.doesNotMatch(html,/<header class="about-hero about-wrap">[\s\S]*?painting-workshop\.webp[\s\S]*?<\/header>/);
     assert.match(html,/"@type":"AboutPage"/);
     const nav = html.match(/<div class="nav-submenu" id="discoverLinks">([\s\S]*?)<\/div>/)[1];
     assert.equal([...nav.matchAll(/<a href=/g)].length,2);
@@ -113,4 +115,24 @@ test('About remains navigable without a hero or visible homepage teaser',async (
   assert.match(page,/<h2>Where the idea began<\/h2>/);
   const home=await (await fetch(origin+'/en/')).text();
   assert.doesNotMatch(home,/homeAboutTeaser|aboutTeasers|class="about-teaser"/);
+});
+
+test('founder edition replaces earlier saved copy while keeping homepage settings and subsequent edits',()=>{
+  const a=require('../about-page');
+  const old=a.normalizeAboutSections();
+  old.hero.fr.title='Old saved heading';
+  old.home.en.title='Custom homepage teaser';
+  const migrated=a.currentAboutSections({sections:old});
+  assert.equal(migrated.hero.fr.title,'L’histoire de Création Arty');
+  assert.equal(migrated.home.en.title,'Custom homepage teaser');
+  assert.equal(migrated.hero.images[0],'');
+  assert.match(migrated.story.fr.description,/C’est ainsi qu’est née Création Arty/);
+  assert.match(migrated.experiences.en.description,/We prepare the canvas and provide the materials and guidance/);
+  migrated.hero.images[0]='/uploads/naira-portrait.webp';
+  migrated.hero.en.title='Custom published heading';
+  const published=a.currentAboutSections({contentVersion:a.contentVersion,sections:migrated});
+  assert.equal(published.hero.en.title,'Custom published heading');
+  const html=a.renderAbout(published,'en');
+  assert.match(html,/class="about-portrait"/);
+  assert.match(html,/\/uploads\/naira-portrait\.webp/);
 });

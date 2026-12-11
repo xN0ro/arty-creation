@@ -5,7 +5,7 @@
   const e = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const endpoint = '/api/admin/site-content/about';
   const labels = {
-    hero:['En-tête','Hero'],story:['Notre histoire','Our story'],mission:['Notre mission','Our mission'],vision:['Notre vision','Our vision'],
+    hero:['En-tête et portrait de Naira','Hero & Naira’s portrait'],story:['Notre histoire','Our story'],mission:['Notre mission','Our mission'],vision:['Un mot de Naira','A word from Naira'],
     experiences:['L’expérience Arty','The Arty experience'],kits:['Kits de peinture','Painting kits'],
     studio:['Studio Arty','Arty Studio'],workshops:['Ateliers publics','Public workshops'],
     privateEvents:['Événements privés','Private events'],behind:['Notre philosophie','Our philosophy'],

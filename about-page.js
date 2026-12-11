@@ -1,12 +1,13 @@
 'use strict';
 
 const defaults = require('./about-content.json');
+const contentVersion='founder-story-20261211';
 
 const pathByLanguage = { fr:'/a-propos', en:'/en/about' };
 const mainSections = ['hero', 'story', 'mission', 'vision', 'experiences', 'behind', 'closing'];
 const offerings = ['kits', 'studio', 'workshops', 'privateEvents'];
 const languages = ['fr', 'en'];
-const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','"':'&#39;'}[char]));
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const local = (language, fr, en) => language === 'en' ? en : fr;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -75,6 +76,12 @@ function normalizeAboutSections(value, strict = false) {
   return sections;
 }
 
+// The requested replacement is a new edition, not a patch to possibly
+// stale saved copy. Keep the independent homepage teaser unchanged.
+function currentAboutSections(entry){
+  if(entry?.contentVersion===contentVersion)return normalizeAboutSections(entry.sections);
+  return normalizeAboutSections(entry?.sections?.home?{home:entry.sections.home}:undefined);
+}
 const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
 
 function actions(copy, className = 'about-text-link') {
@@ -96,37 +103,41 @@ function photo(section, i, lang, priority = false, sizes = '(max-width: 720px) 9
 }
 
 function renderAbout(sections, lang) {
-  const { hero, story, mission, experiences, behind, closing } = sections;
-  const title = local(lang,'À propos de nous','About us');
-  const org = title;
-  const lead = hero.visible ? '<header class="about-hero about-wrap"><div class="about-hero-copy"><p class="about-eyebrow">'+org+'</p><h1>'+
-    escape(hero[lang].title)+'</h1>'+paragraphs(hero[lang])+'</div>'+photo(hero,0,lang,true)+'</header>' :
+  const { hero, story, mission, vision, experiences, behind, closing } = sections;
+  const title = local(lang,'À propos de nous','About Us');
+  const founder=local(lang,'Fondatrice de Création Arty','Founder of Creation Arty');
+  const portrait=photo(hero,0,lang,true,'(max-width: 780px) 90vw, 42vw');
+  const signature='<div class="about-signature"><strong>Naira Berujanyan</strong><span>'+founder+'</span></div>';
+  const lead = hero.visible ? '<header class="about-hero about-wrap"><div class="about-hero-copy"><p class="about-eyebrow">'+title+'</p><h1>'+
+    escape(hero[lang].title)+'</h1>'+paragraphs(hero[lang])+signature+'</div>'+
+    (portrait?'<div class="about-portrait">'+portrait+'</div>':'')+'</header>' :
     '<h1 class="about-wrap about-short-heading">'+title+'</h1>';
-  const storyMarkup = story.visible ? '<section class="about-story about-wrap" data-about-reveal>'+photo(story,0,lang)+
-    '<div class="about-story-copy"><h2>'+escape(story[lang].title)+'</h2>'+paragraphs(story[lang])+'</div></section>' : '';
-  const values = [mission,sections.vision].filter(section => section.visible);
-  const missionMarkup = values.length ? '<section class="about-mission" data-about-reveal><div class="about-wrap">'+
-    values.map(section => '<div><h2>'+escape(section[lang].title)+'</h2>'+paragraphs(section[lang])+'</div>').join('')+
-    '</div></section>' : '';
+  const storyMarkup = story.visible ? '<section class="about-story about-wrap" data-about-reveal><div class="about-story-copy"><h2>'+
+    escape(story[lang].title)+'</h2>'+paragraphs(story[lang])+'</div>'+photo(story,0,lang)+'</section>' : '';
 
   function experiencePair(index, keys) {
     const visible = keys.filter(key=>sections[key].visible);
     if (!visible.length) return '';
     const content = visible.map(key=>{
       const copy = sections[key][lang];
-      return '<div class="about-offering"><h3>'+escape(copy.title)+'</h3>'+paragraphs(copy)+actions(copy)+'</div>';
+      return '<article class="about-offering"><h3>'+escape(copy.title)+'</h3>'+paragraphs(copy)+actions(copy)+'</article>';
     }).join('');
-    return '<div class="about-experience-pair" data-about-reveal>'+photo(experiences,index,lang)+'<div class="about-offerings">'+content+'</div></div>';
+    return '<div class="about-experience-pair">'+photo(experiences,index,lang)+'<div class="about-offerings">'+content+'</div></div>';
   }
-  const experienceMarkup = experiences.visible && offerings.some(key=>sections[key].visible) ?
-    '<section class="about-experiences about-wrap"><header><h2>'+escape(experiences[lang].title)+'</h2>'+paragraphs(experiences[lang])+
-    '</header>'+experiencePair(0,['kits','studio'])+experiencePair(1,['workshops','privateEvents'])+'</section>' : '';
+  const experienceMarkup = experiences.visible ?
+    '<section class="about-experiences about-wrap" data-about-reveal><header><h2>'+escape(experiences[lang].title)+'</h2>'+
+    paragraphs(experiences[lang])+'</header><div class="about-experience-grid">'+experiencePair(0,['kits','studio'])+
+    experiencePair(1,['workshops','privateEvents'])+'</div></section>' : '';
+  const quoteMarkup = vision.visible ? '<aside class="about-founder-quote about-wrap" data-about-reveal><h2>'+
+    escape(vision[lang].title)+'</h2><blockquote>'+paragraphs(vision[lang])+'</blockquote>'+signature+'</aside>' : '';
+  const missionMarkup = mission.visible ? '<section class="about-mission about-wrap" data-about-reveal><div class="about-mission-inner"><span class="about-mission-mark" aria-hidden="true">✦</span><div><h2>'+
+    escape(mission[lang].title)+'</h2>'+paragraphs(mission[lang])+'</div></div></section>' : '';
   const behindImages = behind.images.map((_,i)=>photo(behind,i,lang,false,'(max-width: 560px) 86vw, 30vw')).join('');
   const behindMarkup = behind.visible ? '<section class="about-behind" data-about-reveal><div class="about-wrap"><header><h2>'+
     escape(behind[lang].title)+'</h2>'+paragraphs(behind[lang])+'</header>'+(behindImages?'<div class="about-behind-images">'+behindImages+'</div>':'')+'</div></section>' : '';
-  const closingMarkup = closing.visible ? '<section class="about-closing about-wrap" data-about-reveal><div><h2>'+escape(closing[lang].title)+
-    '</h2>'+paragraphs(closing[lang])+'</div><div class="about-actions">'+actions(closing[lang],'about-button')+'</div></section>' : '';
-  return '<div class="about-page" lang="'+lang+'" translate="no">'+lead+storyMarkup+missionMarkup+experienceMarkup+behindMarkup+closingMarkup+'</div>';
+  const closingMarkup = closing.visible ? '<section class="about-closing about-wrap" data-about-reveal><div><h2>'+
+    escape(closing[lang].title)+'</h2>'+paragraphs(closing[lang])+'</div><div class="about-actions">'+actions(closing[lang],'about-button')+'</div></section>' : '';
+  return '<div class="about-page about-founder-edition" lang="'+lang+'" translate="no">'+lead+storyMarkup+experienceMarkup+quoteMarkup+missionMarkup+behindMarkup+closingMarkup+'</div>';
 }
 
 function renderTeaser(sections, lang) {
@@ -136,4 +147,4 @@ function renderTeaser(sections, lang) {
     '<section class="about-teaser"><div><h2>'+escape(content.title)+'</h2>'+paragraphs(content)+'</div>'+actions(content,'about-button')+'</section>' : '')+'</div>';
 }
 
-module.exports = { AboutContentError, normalizeAboutSections, pathByLanguage, renderAbout, renderTeaser };
+module.exports = { AboutContentError, normalizeAboutSections, currentAboutSections, contentVersion, pathByLanguage, renderAbout, renderTeaser };
