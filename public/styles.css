@@ -2316,3 +2316,10 @@ body.product-lightbox-open{overflow:hidden}
 }
 #home-cats .collection-heading h2 { margin:0; }
 #home-cats .home-collection-intro { max-width:43ch; margin:0; }
+
+/* Longer bilingual homepage headline: keep the original hero layout and colors. */
+#page-home .hero-text h1{font-size:clamp(2rem,3.25vw,3.1rem);line-height:1.12;letter-spacing:-.035em;margin-bottom:20px;overflow-wrap:anywhere}
+#page-home .hero-text .hero-desc{margin-bottom:14px}
+#page-home .hero-text .hero-tagline{line-height:1.45;margin-bottom:24px}
+@media(max-width:900px){#page-home .hero-text h1{font-size:clamp(1.95rem,5.6vw,3rem)}}
+@media(max-width:680px){#page-home .hero-text h1{font-size:clamp(1.8rem,6.8vw,2.5rem)}}

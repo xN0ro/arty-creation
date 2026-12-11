@@ -137,12 +137,16 @@ test('the public storefront serves localized content, links, and accurate struct
 
   const { html:fr } = await get('/');
   const { response:enResponse, html:en } = await get('/en/', { headers:{ 'Accept-Language':'fr-CA' } });
-  assert.match(fr, /<h1>Kits de peinture/);
-  assert.match(fr, /<title>Kits de peinture et ateliers à Ottawa–Gatineau/);
+  assert.ok(fr.includes('<h1>Kits de peinture personnalisés pour toutes vos occasions <span class="teal">et création d’événements artistiques</span></h1>'));
+  assert.ok(fr.includes('<p class="hero-desc">Créez à la maison ou vivez une expérience artistique unique lors de nos événements. Nos kits de peinture sont livrés partout au Canada.</p>'));
+  assert.ok(fr.includes('<p class="hero-tagline">Votre imagination. Votre inspiration. Votre création.</p>'));
+  assert.match(fr, /<title>Kits de peinture personnalisés et événements artistiques/);
   assert.equal(enResponse.headers.get('content-language'), 'en-CA');
   assert.match(en, /<html lang="en"/);
-  assert.match(en, /<title>DIY Painting Kits &amp; Art Workshops in Ottawa–Gatineau/);
-  assert.match(en, /DIY painting kits.*and art workshops/);
+  assert.match(en, /<title>Personalized Painting Kits &amp; Art Events/);
+  assert.ok(en.includes('<h1>Personalized painting kits for every occasion <span class="teal">and custom art events</span></h1>'));
+  assert.ok(en.includes('<p class="hero-desc">Create at home or enjoy a unique artistic experience at one of our events. Our painting kits are delivered across Canada.</p>'));
+  assert.ok(en.includes('<p class="hero-tagline">Your imagination. Your inspiration. Your creation.</p>'));
   assert.match(en, /hreflang="fr-CA" href="https:\/\/creationarty\.com\/"/);
   assert.match(fr, /hreflang="en-CA" href="https:\/\/creationarty\.com\/en\/"/);
   assert.match(en, /rel="canonical" href="https:\/\/creationarty\.com\/en\/"/);
