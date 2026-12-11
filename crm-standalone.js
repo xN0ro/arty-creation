@@ -146,11 +146,13 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     } catch { /* Use the local storefront or Arty's public site when a URL is unconfigured. */ }
     if (website.origin === req.crmConfig.origin) website.pathname = '/';
     website.search = '';
+    website.hash = '';
+    const websiteUrl=website.href;
     website.hash = '/forgot-password';
     const passwordRecoveryUrl = website.href;
     website.searchParams.set('staff', 'access');
     website.hash = '/admin';
-    return res.json({ passwordRecoveryUrl, staffAdminUrl:website.href });
+    return res.json({ websiteUrl, passwordRecoveryUrl, staffAdminUrl:website.href });
   });
 
   // Exchange a current website staff session for a separate, short-lived CRM

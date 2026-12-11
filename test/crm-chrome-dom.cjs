@@ -29,6 +29,7 @@ test('navigation chrome keeps toolbar separate, pin persists, and workspace iden
   try{
     const q=s=>w.document.querySelector(s);
     assert.equal(q('.topbar').parentElement,q('.desk-layout'));
+    assert.equal(q('.toolbar-brand img').getAttribute('src'),'/logoarty.png');
     assert.equal(q('.sidebar').parentElement,q('.desk-layout'));
     assert.equal(q('.workspace-frame').parentElement,q('.desk-layout'));
     assert.ok(q('.topbar').compareDocumentPosition(q('.sidebar'))&w.Node.DOCUMENT_POSITION_FOLLOWING);
@@ -56,6 +57,8 @@ test('search is editable in place; create, alerts and account menus retain their
     assert.equal(q('#toolbar-create-menu').hidden,true);
     q('.toolbar-account').click();
     assert.equal(q('#toolbar-account-menu').hidden,false);
+    assert.equal(q('#toolbar-account-menu a').textContent,'Back to Arty website');
+    assert.equal(new w.URL(q('#toolbar-account-menu a').href).pathname,'/');
     q('#toolbar-account-menu button[aria-label="Dark appearance"]').click();
     assert.equal(w.document.documentElement.dataset.theme,'dark');
     q('.desk-search input').focus();

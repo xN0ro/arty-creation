@@ -160,3 +160,5 @@
 .crm-login .login-form{width:min(100%,410px);padding:32px;border-radius:20px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 32px #142a4710}
 .crm-login .login-form h2,.crm-login .login-form>p{text-align:center}
 .login-official-logo{width:150px;max-height:90px;object-fit:contain;justify-self:center;background:white;border-radius:8px;padding:5px}
+
+.brand img.brand-mark,.toolbar-brand img.brand-mark{object-fit:contain;background:transparent;border-radius:0;}

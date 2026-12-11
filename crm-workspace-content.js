@@ -143,4 +143,20 @@ function preview(item) {
   return {snippet:texts['text/plain'] ? texts['text/plain'].replace(/\u0000/g,'').slice(0,18000) : plain(texts['text/html']||item.snippet), attachments:names};
 }
 
-module.exports={ mailbox,readAddresses,header,messageId,providerId,escape,rich,plain,mailing,safeDraft,salesContact,directContact,files,mime,metadata,preview };
+// Presentation only: keep the complete stored preview for forwarding and history.
+function splitQuoted(value) {
+  const original=String(value??'').replace(/\r\n?/g,'\n');
+  const patterns=[
+    /^(?:On|Le) [^\n]{0,300}(?:\n[^\n]{0,180}){0,2}?(?:wrote|a écrit)[ \t]*:[ \t]*$/gim,
+    /^(?:_{5,}|-{5,}[ \t]*(?:Original Message|Message d'origine|Message original)[ \t]*-{5,})[ \t]*\n(?:[ \t]*\n){0,2}(?:From|De)[ \t]*:/gim,
+    /^(?:From|De)[ \t]*:[^\n]+\n(?:[ \t]*\n){0,2}(?:Sent|Envoyé|Date)[ \t]*:/gim,
+    /^(?:[ \t]*>[^\n]*\n){2}/gm,
+  ];
+  let index=original.length;
+  for(const pattern of patterns)for(const match of original.matchAll(pattern)){
+    if(match.index>0&&original.slice(0,match.index).trim())index=Math.min(index,match.index);
+  }
+  return {body:original.slice(0,index).trim(),quotedText:original.slice(index).trim()};
+}
+
+module.exports={ splitQuoted,mailbox,readAddresses,header,messageId,providerId,escape,rich,plain,mailing,safeDraft,salesContact,directContact,files,mime,metadata,preview };

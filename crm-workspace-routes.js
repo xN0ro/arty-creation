@@ -46,7 +46,9 @@ function install(app,{pool,readDb,mutateDb,resolveSession,route}) {
         FROM arty_crm.workspace_thread t
         JOIN arty_crm.workspace_watch w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id
         JOIN arty_crm.sales_record o ON o.id=w.opportunity_id JOIN arty_crm.sales_record c ON c.id=w.contact_id
-        WHERE t.user_id=$1 AND t.unread AND w.active AND o.archived_at IS NULL AND c.archived_at IS NULL
+        LEFT JOIN arty_crm.workspace_thread_state s ON s.user_id=t.user_id AND s.provider_id=t.provider_id
+        WHERE NOT coalesce(s.archived,false) AND EXISTS (SELECT 1 FROM arty_crm.workspace_message received WHERE received.user_id=t.user_id AND received.thread_id=t.provider_id AND received.direction='incoming')
+          AND t.user_id=$1 AND t.unread AND w.active AND o.archived_at IS NULL AND c.archived_at IS NULL
           AND (o.contact_id=c.id OR (o.kind='contact' AND o.id=c.id)) AND c.details->>'email'=w.contact_email
           AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))`,
       [person.id,person.scope.all,[person.id,...person.scope.people.map(user=>user.id)]]);
@@ -103,6 +105,7 @@ function install(app,{pool,readDb,mutateDb,resolveSession,route}) {
         AND (o.contact_id=c.id OR (o.kind='contact' AND o.id=c.id)) AND c.details->>'email'=w.contact_email
         AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND c.owner_user_id=ANY($3::text[])))
         AND (NOT $4 OR t.unread) AND coalesce(s.archived,false)=$6
+        AND (($6 AND NOT $4) OR EXISTS (SELECT 1 FROM arty_crm.workspace_message received WHERE received.user_id=t.user_id AND received.thread_id=t.provider_id AND received.direction='incoming'))
         AND ($7='' OR strpos(lower(concat_ws(' ',t.subject,c.name,o.name,w.contact_email)),$7)>0
           OR EXISTS(SELECT 1 FROM arty_crm.workspace_message m WHERE m.user_id=t.user_id AND m.thread_id=t.provider_id AND strpos(lower(m.snippet),$7)>0))
         ORDER BY t.updated_at DESC,t.provider_id LIMIT 41 OFFSET $5`,

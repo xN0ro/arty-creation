@@ -96,7 +96,7 @@ function sync(pool,connections) {
     if(mark&&rows.length) await pool.query(`UPDATE ${threads} t SET unread=false WHERE t.user_id=$1 AND t.provider_id=$2
       AND NOT EXISTS (SELECT 1 FROM ${messages} m WHERE m.user_id=t.user_id AND m.thread_id=t.provider_id AND m.provider_date>$3)`,
     [person.id,providerId,rows[0].date]);
-    return { ...head,unread:mark?false:head.unread,messages:rows.reverse() };
+    return { ...head,unread:mark?false:head.unread,messages:rows.reverse().map(row=>({...row,...c.splitQuoted(row.snippet)})) };
   }
 
   async function archive(person,id,providerId,archived){

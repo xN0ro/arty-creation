@@ -320,6 +320,36 @@ test('customer and opportunity share one Gmail conversation without per-contact 
   assert.equal((await call(workspace+'/inbox')).threads.filter(row=>row.id===approvedThread).length,1);
 });
 
+test('outgoing-only conversations stay out of inbox and unread until a customer replies',async()=>{
+  const threadId='outgoing_'+fixture, messageId='outgoing_message_'+fixture, inboundId='incoming_message_'+fixture;
+  const direct=workspace+'/contacts/'+contact.id;
+  const baseUnread=(await call(workspace+'/status')).unread;
+  await pool.query(`INSERT INTO arty_crm.workspace_thread (user_id,provider_id,opportunity_id,subject,unread)
+    SELECT user_id,$1,opportunity_id,'Outgoing-only fixture',true FROM arty_crm.workspace_thread WHERE user_id='202' AND provider_id=$2`,[threadId,approvedThread]);
+  try{
+    await pool.query(`INSERT INTO arty_crm.workspace_message (user_id,provider_id,thread_id,direction,provider_date,headers,snippet)
+      VALUES ('202',$1,$2,'outgoing',now(),'{}'::jsonb,'Original message')`,[messageId,threadId]);
+    assert(!(await call(workspace+'/inbox')).threads.some(row=>row.id===threadId));
+    assert(!(await call(workspace+'/inbox?unread=1')).threads.some(row=>row.id===threadId));
+    assert.equal((await call(workspace+'/status')).unread,baseUnread);
+    assert((await call(direct+'/mail')).threads.some(row=>row.id===threadId));
+    await pool.query(`INSERT INTO arty_crm.workspace_message (user_id,provider_id,thread_id,direction,provider_date,headers,snippet)
+      VALUES ('202',$1,$2,'incoming',now(),'{}'::jsonb,'Customer reply')`,[inboundId,threadId]);
+    assert((await call(workspace+'/inbox')).threads.some(row=>row.id===threadId));
+    assert((await call(workspace+'/inbox?unread=1')).threads.some(row=>row.id===threadId));
+    assert.equal((await call(workspace+'/status')).unread,baseUnread+1);
+    assert.equal((await call(direct+'/threads/'+threadId)).messages.length,2);
+    await call(direct+'/threads/'+threadId+'/archive',put({archived:true}));
+    assert(!(await call(workspace+'/inbox')).threads.some(row=>row.id===threadId));
+    assert((await call(workspace+'/inbox?archived=1')).threads.some(row=>row.id===threadId));
+    assert.equal((await call(workspace+'/status')).unread,baseUnread);
+  }finally{
+    await pool.query("DELETE FROM arty_crm.workspace_thread_state WHERE user_id='202' AND provider_id=$1",[threadId]);
+    await pool.query("DELETE FROM arty_crm.workspace_message WHERE user_id='202' AND thread_id=$1",[threadId]);
+    await pool.query("DELETE FROM arty_crm.workspace_thread WHERE user_id='202' AND provider_id=$1",[threadId]);
+  }
+});
+
 test('individual Calendar events are idempotent, scoped and leave the shared connection intact',async()=>{
   const id=crypto.randomUUID();
   const startsAt=new Date(Date.now()+86400000).toISOString(),endsAt=new Date(Date.now()+88200000).toISOString();

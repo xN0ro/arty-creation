@@ -308,6 +308,13 @@
           (entry.headers?.from?.[0]||(entry.direction==='incoming'?T('Customer','Client'):T('Sent','Envoyé')))});
         element('time',header,{text:fmt(entry.date),datetime:entry.date});
         if(entry.body||entry.snippet)element('p',bubble,{text:entry.body||entry.snippet});
+        if(kind==='mail'||kind==='email'){
+          if(entry.quotedText){
+            const quoted=element('details',bubble,{class:'email-quoted-history'});
+            element('summary',quoted,{text:T('Show quoted history','Afficher l’historique cité')});
+            element('p',quoted,{text:entry.quotedText});
+          }
+        }
         if(kind==='phone'){
           const duration=entry.duration?T(' · '+entry.duration+' sec',' · '+entry.duration+' s'):'';
           element('small',bubble,{text:(stateText()[entry.status]||entry.status)+duration});
