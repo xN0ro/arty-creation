@@ -110,13 +110,13 @@ function date(value, full = false) {
 }
 
 async function api(path, method = 'GET', body, options = {}) {
-  const response = await artyFetch(path, { ...options,method, ...(body !== undefined && { headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) }) });
+  const response = await artyFetch(path, { ...options,method, ...(body !== undefined && { headers:{'Content-Type':'application/json',...options.headers}, body:JSON.stringify(body) }) });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const message = data?.error || (response.status === 401 ? T('Sign-in required or credentials invalid.','Connexion requise ou identifiants invalides.') :
       response.status === 403 ? T('You do not have access to this action.','Vous n’avez pas accès à cette action.') :
       T('Unable to complete the request.','Impossible de traiter la demande.'));
-    throw Object.assign(new Error(message), { status:response.status });
+    throw Object.assign(new Error(message), { status:response.status,operationStatus:data?.operationStatus });
   }
   return data;
 }
@@ -416,11 +416,12 @@ async function showRoute(key,params,focus=false,refresh=false) {
   const request=++pageVersion;
   // Every sales opportunity and event inquiry has a dedicated workspace.
   // Keep the inbox and contact drawers for their unrelated workflows.
-  const fullPage=detail&&(['events','pipeline','opportunity','lead','leads','quote','agreement'].includes(detail.kind)||
+  const webFullPage=detail&&['orders','support'].includes(detail.kind);
+  const fullPage=detail&&(webFullPage||['events','pipeline','opportunity','lead','leads','quote','agreement'].includes(detail.kind)||
     (detail.kind==='mail'&&['sales','quotes','operations'].includes(group)));
   if(fullPage){
     let eventRoute,routeError;
-    try{eventRoute=await window.ARTYEventWorkspace.resolveRoute(detail);}
+    try{if(!webFullPage)eventRoute=await window.ARTYEventWorkspace.resolveRoute(detail);}
     catch(error){routeError=error;}
     if(request!==pageVersion||!view.isConnected)return;
     if(eventRoute||routeError||detail.kind!=='mail'){
@@ -442,12 +443,13 @@ async function showRoute(key,params,focus=false,refresh=false) {
       const bar=element('div',page,{class:'event-page-breadcrumb'});
       button(bar,T('Back to '+routes.get(key).en,'Retour · '+routes.get(key).fr),
         ()=>closeRecordRoute(),{class:'button event-back'});
-      const title=element('h1',bar,{class:'event-page-label',text:T('Lead details','Détails du prospect')});
+      const title=element('h1',bar,{class:'event-page-label',text:webFullPage?(detail.kind==='orders'?T('Order details','Détails de la commande'):T('Service case','Demande de service')):T('Lead details','Détails du prospect')});
       const host=element('div',page,{class:'event-page-content'});
       const pending=loading(host);
       window.scrollTo(0,0);
       try{
         if(routeError)throw routeError;
+        if(webFullPage){await showDetail(host,detail);return;}
         if(!eventRoute)throw new Error(T('Request unavailable.','Demande indisponible.'));
         if(eventRoute.detail.kind==='events')await window.ARTYEventWorkspace.mount(host,eventRoute.detail,title,eventRoute.opportunity);
         else if(eventRoute.detail.kind==='lead')await window.ARTYRecord.mountLeadPage(host,eventRoute.detail,eventRoute.lead);
@@ -575,6 +577,9 @@ const taskNames = {
 };
 const statusLabel = value => ({
   'nouvelle':T('New','Nouvelle'), 'payée':T('Paid','Payée'), 'paiement prêt':T('Payment ready','Paiement prêt'),
+  'en attente de paiement':T('Awaiting payment','En attente de paiement'),'préparation':T('Preparing','Préparation'),'expédiée':T('Shipped','Expédiée'),
+  'livrée':T('Delivered','Livrée'),'annulée':T('Cancelled','Annulée'),'en cours':T('In progress','En cours'),'répondue':T('Replied','Répondue'),'fermée':T('Closed','Fermée'),
+  refund_pending:T('Refund pending','Remboursement en attente'),partial_refund:T('Partially refunded','Partiellement remboursé'),refund_needed:T('Refund required','Remboursement requis'),refunded:T('Refunded','Remboursé'),
   'remboursée':T('Refunded','Remboursée'), 'paid':T('Paid','Payé'), 'sent':T('Sent','Envoyé'), 'accepted':T('Accepted','Accepté'),
   'pending':T('Pending','En attente'), 'ready':T('Ready','Prêt'), 'confirmed':T('Confirmed','Confirmé'),
   'viewed':T('Viewed','Consulté'), 'payment_pending':T('Payment pending','Paiement en attente'),
@@ -673,7 +678,7 @@ async function websiteList(content,kind) {
   const toolbar=element('form',content,{class:'workspace-toolbar'});
   const query=field(toolbar,T('Search records','Rechercher les dossiers'),{value:routeParams.get('q')||'',attrs:{type:'search',maxlength:120}});
   const department=kind==='support'?field(toolbar,T('Department','Service'),{tag:'select'}):null;
-  const state=kind==='support'?field(toolbar,T('Status','Statut'),{tag:'select'}):null;
+  const state=['support','orders'].includes(kind)?field(toolbar,T('Status','Statut'),{tag:'select'}):null;
   if(department){
     element('option',department,{value:'',text:T('All accessible departments','Tous les services accessibles')});
     for(const [key,name] of Object.entries(serviceNames()))if(serviceAllowed(key))element('option',department,{value:key,text:name});
@@ -681,6 +686,11 @@ async function websiteList(content,kind) {
     department.onchange=()=>{page=1;updateViewParams({department:department.value,page:''});void refresh();};
     for(const [value,label] of [['open',T('Open cases','Demandes ouvertes')],['all',T('All cases','Toutes les demandes')],['nouvelle',T('New','Nouvelles')],['en cours',T('In progress','En cours')],['répondue',T('Replied','Répondues')],['fermée',T('Closed','Fermées')]])element('option',state,{value,text:label});
     state.value=routeParams.get('status')||'open';
+    state.onchange=()=>{page=1;updateViewParams({status:state.value,page:''});void refresh();};
+  }
+  if(kind==='orders'){
+    for(const value of ['all','en attente de paiement','payée','préparation','expédiée','livrée','annulée','remboursée'])element('option',state,{value,text:value==='all'?T('All orders','Toutes les commandes'):statusLabel(value)});
+    state.value=routeParams.get('status')||'all';
     state.onchange=()=>{page=1;updateViewParams({status:state.value,page:''});void refresh();};
   }
   element('button',toolbar,{type:'submit',class:'button',text:T('Search','Rechercher')});
@@ -691,19 +701,25 @@ async function websiteList(content,kind) {
     results.replaceChildren();
     const pending=loading(results);
     try{
-      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page,...(department&&{department:department.value,status:state.value})}));
+      const data=await api('/api/crm/website/'+kind+'?'+new URLSearchParams({q:query.value.trim(),page,...(department&&{department:department.value}),...(state&&{status:state.value})}));
       if(token!==epoch||!results.isConnected)return;
       const table=element('table',element('div',results,{class:'data-table-wrap sheet'}),{class:'data-table'});
       const header=element('tr',element('thead',table));
       const headings=kind==='customers'?[T('Customer','Client'),T('Email','Courriel')]:
-        [T('Record','Dossier'),T('Customer','Client'),...(kind==='support'?[T('Department','Service'),T('Assigned to','Responsable'),T('Priority','Priorité')]:[]),T('Status','Statut'),T('Date','Date')];
+        [T('Record','Dossier'),T('Customer','Client'),...(kind==='support'?[T('Department','Service'),T('Assigned to','Responsable'),T('Priority','Priorité')]:kind==='orders'?[T('Items','Articles'),T('Total','Total'),T('Payment','Paiement')]:[]),T('Status','Statut'),T('Date','Date')];
       for(const value of headings)element('th',header,{scope:'col',text:value});
       const tbody=element('tbody',table);
       for(const row of data.records){
         const tr=element('tr',tbody);
         button(element('td',tr),kind==='customers'?row.name:(row.title||row.id),()=>openRecordRoute(kind,row.id),{class:'text-button'});
-        element('td',tr,{text:kind==='customers'?row.title:row.name||'—'});
+        const customerCell=element('td',tr,{text:kind==='customers'?row.title:row.name||'—'});
+        if(kind==='orders'&&row.email&&row.email!==row.name)element('small',customerCell,{class:'dim',text:row.email});
         if(kind==='customers')continue;
+        if(kind==='orders'){
+          element('td',tr,{text:row.quantity??'—'});
+          element('td',tr,{text:row.total==null?'—':money(row.total)});
+          element('td',tr,{text:statusLabel(row.paymentStatus)||'—'});
+        }
         if(kind==='support'){
           element('td',tr,{text:serviceNames()[row.department]||row.department||'—'});
           element('td',tr,{text:row.assignedTo||T('Unassigned','Sans responsable')});

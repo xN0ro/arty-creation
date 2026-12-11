@@ -35,7 +35,7 @@ function refundView(db,target,kind,actor){
     rows.filter(row=>['creating','pending','requires_action'].includes(status(row))).reduce((sum,row)=>sum+cents(row.amount),0));
   const remaining=Math.max(0,captured-succeeded-pending);
   return {capturedCents:captured,refundedCents:succeeded,pendingCents:pending,remainingCents:remaining,
-    canRefund:refundAccess(actor,target,kind)&&remaining>0&&!pending,
+    permitted:refundAccess(actor,target,kind),canRefund:refundAccess(actor,target,kind)&&remaining>0&&!pending,
     isTest:targetMode(target,kind)==='test'||Boolean(target.isTest||target.crmTestQuote),
     paymentMode:refundMode(),
     history:rows.map(row=>({id:clean(row.id,160),amount:number(row.amount),status:status(row),createdAt:row.createdAt,

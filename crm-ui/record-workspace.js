@@ -676,6 +676,14 @@
         element('p',panel,{text:T('Choose a pipeline before preparing a quote.','Choisissez une filière avant de préparer un devis.')});
         await window.ARTYPipeline.recordPanel(panel,record,{tab:'overview',refresh:refreshWorkspace});
       }else await window.ARTYPipeline.recordPanel(panel,record,{tab:raw==='newQuote'?'newQuote':'quote',quoteId:detail.quoteId,refresh:refreshWorkspace});
+      if(raw!=='newQuote'&&record.pipeline==='product'&&allowed('orders')){
+        let quote=selectedQuote;
+        if(!quote){const list=await api(salesPath+'/records/'+encodeURIComponent(record.id)+'/quotes').catch(()=>({quotes:[]}));
+          const accepted=(list.quotes||[]).filter(row=>row.status==='accepted').slice(0,20);
+          for(const row of accepted){const paid=await api(salesPath+'/quotes/'+encodeURIComponent(row.id)).catch(()=>null);
+            if(host.isConnected&&paid?.opportunityId===record.id)window.ARTYOperations.paidQuoteOrder(body,paid);}
+        }else if(host.isConnected&&quote.opportunityId===record.id)window.ARTYOperations.paidQuoteOrder(body,quote);
+      }
       return;
     }
     if(active==='communication'){
@@ -785,6 +793,7 @@
     element('p',totals,{class:'dim',text:quote?T('Quote total','Total du devis'):T('Estimated sales value','Valeur estimée')});
     describe(totals,[[T('Payment','Paiement'),quote?.payment?.state?statusLabel(quote.payment.state)||quote.payment.state:null],[T('Revision','Révision'),quote?.revision]]);
     button(totals,T('View quotes','Voir les devis'),()=>go('project'),{class:'button event-quote-button',icon:'quotes'});
+    window.ARTYOperations.paidQuoteOrder(side,quote);
   }
 
   async function eventActivity(host,record,stage){

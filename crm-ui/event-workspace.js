@@ -272,6 +272,7 @@
       describe(owner,[[T('Assigned to','Responsable'),opportunity?.owner?.name||T('Unassigned','Sans responsable')],[T('Next follow-up','Prochain suivi'),date(opportunity?.details?.followUpOn,true)||T('View scheduled tasks','Voir les tâches planifiées')]]);
       if(opportunity&&!opportunity.archived)button(owner,T('View follow-ups','Voir les suivis'),()=>route(record,'activity'),{class:'button',icon:'tasks'});
       quoteSummary(side,record);
+      window.ARTYOperations.refundPanel(side,'event',record);
       if(opportunity&&!opportunity.archived){
         const recent=sectionBox(main,T('Recent activity','Activité récente'),'tasks');
         for(const entry of (opportunity.history||[]).slice(0,3)){
@@ -294,6 +295,7 @@
         if(record.quoteRevision)describe(form,[[T('Issued revision','Révision émise'),record.quoteRevision],[T('Issued total','Total émis'),money(record.quoteAmount)]]);
         window.ARTYProjectEditor.mount(form,record);
       }
+      window.ARTYOperations.refundPanel(body,'event',record);
       original(body,record);
     }else if(active==='communication'){
       const panel=sectionBox(body,T('Customer communication','Communication client'),'inbox');
