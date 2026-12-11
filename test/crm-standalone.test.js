@@ -169,7 +169,13 @@ test('CRM operations use canonical website records with optimistic conflict chec
   }});
   assert.equal(order.status,200);
   assert.equal(readDB().orders[0].tracking.number,'REVIEW-1');
-  assert.equal((await request('/api/admin/orders/fixture-order/refund',{cookie:owner,body:{}})).status,401);
+  assert.equal((await request('/api/admin/orders/fixture-order/refund',{cookie:owner,body:{}})).status,409);
+  assert.equal((await request('/api/admin/orders/fixture-order/refund',{cookie:manager,body:{}})).status,403);
+  assert.equal((await request('/api/admin/orders/fixture-order/refund',{cookie:owner,body:{},from:'https://untrusted.example.test'})).status,401);
+  const fullOrder=await (await request('/api/crm/website/orders/fixture-order',{cookie:owner})).json();
+  assert.equal(fullOrder.email,'shopper@example.test');
+  assert.equal(fullOrder.refund.canRefund,false);
+  assert.equal(fullOrder.refund.refundedCents,200);
   const event=await request('/api/admin/event-requests/1',{method:'PATCH',cookie:owner,
     body:{expectedUpdatedAt:'',status:'contactée',adminNote:'Synthetic event note'}});
   assert.equal(event.status,200);

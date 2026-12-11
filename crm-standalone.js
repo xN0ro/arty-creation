@@ -10,6 +10,7 @@ const { ownsMailbox } = require('./account-ownership');
 const projects=require('./crm-projects');
 const requests=require('./crm-request-board');
 const departmentMail=require('./crm-department-mail');
+const commerce=require('./crm-commerce-operations');
 
 const cookie = 'arty_crm_session';
 const directory = path.join(__dirname, 'crm-ui');
@@ -19,7 +20,8 @@ const cookieRoute = /^\/api\/crm(?:\/|$)/i;
 const webOperations = {
   PATCH: [/^\/api\/admin\/support-requests\/[^/]+$/i, /^\/api\/admin\/event-requests\/\d+$/i],
   PUT: [/^\/api\/admin\/orders\/[^/]+\/status$/i],
-  POST: [/^\/api\/admin\/support-requests\/[^/]+\/(?:note|reply)$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
+  POST: [/^\/api\/admin\/support-requests\/[^/]+\/(?:note|reply)$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i,
+    /^\/api\/admin\/orders\/[^/]+\/(?:contact|refund)$/i, /^\/api\/admin\/event-requests\/\d+\/refund$/i],
 };
 
 function settings(req) {
@@ -332,7 +334,10 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       });
       rows = rows.map(row => ({ id: row.email, name: row.name, title: row.email }));
     } else if (kind === 'orders' && access.has(actor, 'orders')) {
-      rows = (db.orders || []).map(row => ({ id: row.id, title: row.id, name: row.customer?.name, date: row.createdAt, status: row.paymentStatus }));
+      const state=String(req.query.status||'all');
+      const states=['all','en attente de paiement','payée','préparation','expédiée','livrée','annulée','remboursée'];
+      if(!states.includes(state))return res.sendStatus(400);
+      rows = (db.orders || []).filter(row=>state==='all'||row.status===state).map(row => ({ id: row.id, title: row.id,name:row.customer?.name||commerce.orderEmail(row),email:commerce.orderEmail(row),date:row.createdAt,status:row.status||row.paymentStatus,paymentStatus:row.paymentStatus,total:row.total,quantity:(row.items||[]).reduce((sum,item)=>sum+(Number(item.qty)||0),0) }));
     } else if (kind === 'support' && departmentMail.canEnter(actor)) {
       const selected=String(req.query.department||'');
       if(selected&&!departmentMail.departments.includes(selected))return res.sendStatus(400);
@@ -344,7 +349,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         status: row.status,priority:row.priority,department:departmentMail.department(row),assignedTo:row.assignedTo||'' }));
     } else return res.sendStatus(403);
     const query = String(req.query.q || '').trim().toLowerCase().slice(0, 120);
-    const result=rows.filter(row => !query || [row.id, row.name, row.title,row.reference].some(item => String(item || '').toLowerCase().includes(query)))
+    const result=rows.filter(row => !query || [row.id, row.name, row.title,row.reference,row.email].some(item => String(item || '').toLowerCase().includes(query)))
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     if (req.query.page===undefined) return res.json(result.slice(0,100));
     const page=Number(req.query.page);
@@ -450,7 +455,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
         project:projects.draft(db,row),projectLocked:projects.locked(row),detailsLocked:projects.requestDetailsLocked(row),pendingRequestDetails:row.crmRequestDetailsDraft||null,issuedItems:projects.issuedItems(row,req.locale),
         originalRequest:{name:row.name,email:row.email,phone:row.phone,eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,...row.crmOriginalRequestDetails,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity,image:typeof x.image==='string'?x.image.slice(0,1200):''})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
-        ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote,quoteEmailStatus:row.quoteEmailDelivery?.status||'not_sent' }) });
+        ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote,quoteEmailStatus:row.quoteEmailDelivery?.status||'not_sent',refund:commerce.refundView(db,row,'event',actor) }) });
     }
     if (kind === 'customers' && access.has(actor, 'customers')) {
       const key = access.emailKey(id);
@@ -467,12 +472,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     }
     if (kind === 'orders' && access.has(actor, 'orders')) {
       const row = byId('orders');
-      if (row) {
-        const { customer, status, paymentStatus, total, refundedTotal, createdAt, updatedAt, tracking, refunds, statusHistory } = row;
-        return res.json({ id, name: customer?.name, status, paymentStatus, total, refundedTotal, createdAt, updatedAt,
-          tracking, refunds:(refunds||[]).map(({id,amount,status,providerStatus,createdAt})=>({id,amount,status:providerStatus||status,createdAt})),
-          history:(statusHistory||[]).slice(-50).map(({to,at})=>({to,at})) });
-      }
+      if (row) return res.json(commerce.orderDetail(db,row,actor,supportMessages));
     }
     if (kind === 'support' && departmentMail.canEnter(actor)) {
       const row = byId('supportRequests');
@@ -481,6 +481,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         return res.json({ id, name: customer?.name || name,email:customer?.email||'', title: subject || topic, status, priority, createdAt, updatedAt,
           department:departmentMail.department(row),sender:departmentMail.address(departmentMail.channel(row)),assignedTo:row.assignedTo||'',
           canWork:departmentMail.canWork(actor,row),
+          linkedOrder:(row.orderId&&departmentMail.department(row)!=='review'?(db.orders||[]).filter(order=>String(order.id)===String(row.orderId)&&commerce.orderEmail(order)===departmentMail.emailKey(customer?.email)).map(order=>({id:order.id,total:order.total,status:order.status,paymentStatus:order.paymentStatus,items:commerce.orderItems(order)}))[0]:null)||null,
           messages:supportMessages(row).slice(-80).map(({id,role,body,at,by,delivery,recipient,attachments})=>({id,role,body,at,by,delivery,recipient,attachments})),
           notes:(internalNotes||[]).slice(-50).map(({id,body,at,by})=>({id,body,at,by})) });
       }

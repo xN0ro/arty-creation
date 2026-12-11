@@ -44,6 +44,7 @@ const marketingOptIn = require('./marketing-opt-in');
 const { ensureState: ensureTutorialState, makeIndex: makeTutorialIndex, suppressLegacyPlayback } = require('./tutorial-catalog');
 const { installTutorialRoutes } = require('./tutorial-routes');
 const crmStandalone = require('./crm-standalone');
+const crmCommerce=require('./crm-commerce-operations');
 const crmAccess = require('./crm-access');
 const crmAudit = require('./crm-audit');
 const { createCheckout: createQuoteCheckout, isMatchingQuoteIntent } = require('./crm-quote-checkout');
@@ -3492,6 +3493,17 @@ app.post('/api/admin/support-requests/:id/note',adminOnly,(req,res)=>{
   request.history=Array.isArray(request.history)?request.history:[];request.history.push({type:'internal_note',from:'',to:'',at:note.at,by:note.by});
   writeDB(db);res.json({success:true,request:req.session.audience==='crm'?{id:request.id,updatedAt:request.updatedAt}:supportAdminView(db,request)});
 });
+app.post('/api/admin/orders/:id/contact',adminOnly,async(req,res)=>{
+  const db=readDB(),order=(db.orders||[]).find(row=>String(row.id)===String(req.params.id));
+  if(!order)return res.sendStatus(404);
+  if(!departmentMail.routingEnabled())return res.status(503).json({error:'Department email routing is not enabled.'});
+  const outcome=crmCommerce.makeOrderContact(db,order,req.session,{body:req.body.message,requestKey:req.body.requestKey,expectedUpdatedAt:req.body.expectedUpdatedAt});
+  if(outcome.error)return res.sendStatus(outcome.error);
+  if(outcome.replay)return res.json({success:true,ticketId:outcome.ticket.id,emailStatus:outcome.message.delivery||'pending',replayed:true});
+  writeDB(db);
+  const delivery=await deliverDepartmentReply(outcome.ticket,outcome.message.id,req.session);
+  res.json({success:true,ticketId:outcome.ticket.id,emailStatus:delivery.status});
+});
 app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
   const db = readDB();
   const id = String(req.params.id || '');
@@ -5222,7 +5234,9 @@ async function listStripeRefunds(reference) {
 }
 
 function hasRefundPermission(session, kind) {
-  return !!session && (session.role === 'admin' || (session.permissions || []).includes(kind === 'order' ? 'orders' : 'events'));
+  // CRM financial writes are owner-only. Keep existing website-admin access
+  // unchanged until explicit finance roles are separately approved.
+  return !!session && (session.role === 'admin' || session.audience!=='crm'&&(session.permissions || []).includes(kind === 'order' ? 'orders' : 'events'));
 }
 
 function refundableTarget(target, kind) {
@@ -5266,6 +5280,8 @@ async function refundPayment(kind, req, res) {
   if (!target) return translateError(404,'Demande non trouvée');
   if (!refundableTarget(target,kind)) return translateError(409,'Aucun paiement Stripe confirmé n’a été encaissé pour cette commande. Aucun remboursement n’est nécessaire.');
   if (!isStripeEnabled()) return translateError(503,'Stripe n’est pas configuré');
+  if(req.session.audience==='crm'&&!crmCommerce.refundAccess(req.session,target,kind))
+    return translateError(403,'Les remboursements CRM ne sont pas autorisés dans cet environnement.');
   const requested = req.body.amount == null || req.body.amount === '' ? null : stripeState.cents(req.body.amount);
   if (requested !== null && (!validPrice(req.body.amount) || !Number.isSafeInteger(requested) || requested <= 0)) return translateError(400,'Montant de remboursement invalide','rejected');
   const reason = String(req.body.reason || I18n.t('Demande client')).trim().slice(0,450);
@@ -5278,6 +5294,8 @@ async function refundPayment(kind, req, res) {
     const session = getSession(req);
     if (!hasRefundPermission(session,kind)) return translateError(session ? 403 : 401,'Permission insuffisante');
     const db = readDB(), current = paymentTarget(db,kind,req.params.id);
+    if(session.audience==='crm'&&(!current||!crmCommerce.refundAccess(session,current,kind)))
+      return translateError(403,'Les remboursements CRM ne sont pas autorisés dans cet environnement.');
     if (!refundableTarget(current,kind) || current.paymentReference !== target.paymentReference || intent.status !== 'succeeded' ||
       !(kind === 'order' ? orderMatchesIntent(current,intent) : eventMatchesIntent(current,intent))) return translateError(409,'Stripe ne confirme aucun paiement réussi pour cette commande.');
     for (const remote of remoteRefunds) if (!applyStripeRefund(db,remote)) return translateError(502,'Impossible de vérifier le remboursement Stripe.');
