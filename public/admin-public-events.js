@@ -59,7 +59,7 @@ function saved(id){dirty=false;saving=false;mode='list';if(id&&adminGuestEventId
 function manualForm(host){
   if(!adminGuestEventId)return;
   const event=adminEvents.find(e=>String(e.id)===String(adminGuestEventId));
-  if(!event||event.status==='cancelled')return;
+  if(!event||!matchesEvent(event,'upcoming'))return;
   const details=add('details',host,null,'arty-event-manual');
   add('summary',details,T('Inscription manuelle (virement reçu)','Manual registration (payment received)'));
   add('p',details,T('Utilisez ce formulaire uniquement après avoir confirmé le paiement. Les billets seront envoyés par courriel.','Use this form only after confirming payment. Tickets will be emailed.'));

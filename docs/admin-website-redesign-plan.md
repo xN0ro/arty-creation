@@ -1,6 +1,6 @@
 # Website Admin / CRM separation
 
-Status: Phase 6 CRM integration implementation committed; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
+Status: Phase 7 validation started on the test branch. Automated and staging checks must pass before merging to main. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
 
 ## Ownership
 
@@ -58,3 +58,6 @@ Marketing now opens Analytics, Campaign links, Promotions and codes, Bundle deal
 
 ## Phase 6 implementation notes
 When standalone CRM is available, Website Admin exposes seven website-only groups; legacy operations remain available in explicit rollback mode (ARTY_WEBSITE_ADMIN_LEGACY_OPERATIONS=1), or when CRM is unavailable according to server configuration. Old Admin deep links open the relevant CRM area. Legacy implementation is retained until Phase 7 parity and regression checks. CRM includes public booking sales, recorded refund history, owner-only monthly financial receipts and native owner-only staff grants using the original invitation and audit handlers. Orders retain fulfillment, communication, tracking, per-order test classification and existing Stripe refund controls. Bulk test marking is deliberately not exposed in the new CRM UI; legacy owner-only route retained for rollback. Public ticket sales and Interac reconciliation are visible in CRM; attendance and manual ticket issuance stay in Website Admin. Manual bank refunds are not automated, and unrecorded transactions are not included in the receipts report. Both web and CRM refund writes require owner permissions; live Stripe and transactional email environment gates are unchanged. Existing assignments are preserved. Phase 7 must verify order-only launch, staff invitation, refund permissions, reports, notifications, bilingual layouts and feature parity before production. No data migration or environment changes.
+
+## Phase 7 validation gate
+Existing GitHub Test workflow now runs on feature/admin-website-redesign pushes. It checks browser/server syntax, full regression, CRM DOM and isolated PostgreSQL suites. The new synthetic HTTP regression covers confirmed manual Interac registrations, duplicate references, seat limits, draft/past event rejection, check-in, signed Stripe payment and replay without duplicate seats or stock deductions. Additional CRM route tests check owner-only finance/refund/team reads. Manual registration now uses the same event availability predicate as checkout. The production Stripe configuration, data and customer email delivery are not used for testing. Merge only after green CI and isolated staging review, including the bilingual Admin, mobile ticket/check-in and payment/refund paths. A passing synthetic Stripe test is not a live processor verification.

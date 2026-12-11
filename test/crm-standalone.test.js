@@ -399,3 +399,16 @@ test('an issued unsigned private-event quote can be revised using the original l
   writeDB(paid);
   assert.equal((await request(path+'/details',{cookie:owner,method:'PUT',body:{...revised,guests:20,expectedUpdatedAt:record.updatedAt}})).status,409);
 });
+
+
+test('redesign business APIs require a CRM session and owner-only finance/team access',async()=>{
+ const owner=await login('owner'),manager=await login('manager');
+ for(const path of ['/api/crm/business/team','/api/crm/business/refunds','/api/crm/business/finance']){
+   assert.equal((await request(path)).status,401);
+   assert.equal((await request(path,{cookie:manager})).status,403);
+   const response=await request(path,{cookie:owner});assert.equal(response.status,200,path);
+   const data=await response.json();assert.doesNotMatch(JSON.stringify(data),/inviteTokenHash|stripeRefundId|paymentReference/);
+ }
+ assert.equal((await request('/api/crm/business/bookings',{cookie:manager})).status,403);
+ assert.equal((await request('/api/crm/business/bookings',{cookie:owner})).status,200);
+});

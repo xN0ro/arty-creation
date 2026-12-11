@@ -1,6 +1,7 @@
 'use strict';
 // Reuse core ticket generation, check-in and transactional email templates.
 const crypto=require('crypto');
+const {eventCanAcceptBookings}=require('./event-lifecycle');
 function install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBookingTickets}){
   app.post('/api/admin/bookings/manual',adminOnly,async(req,res)=>{
     const raw=req.body||{},eventId=Number(raw.eventId),guests=Number(raw.guests);
@@ -15,6 +16,7 @@ function install({app,adminOnly,readDB,writeDB,ensureBookingTickets,deliverBooki
     const db=readDB();
     const event=(db.events||[]).find(e=>Number(e.id)===eventId);
     if(!event||event.status==='cancelled')return res.status(404).json({error:'Événement introuvable ou annulé.'});
+    if(!eventCanAcceptBookings(event))return res.status(409).json({error:req.locale==='en'?'This event is not published or has ended.':'Cet événement n’est pas publié ou est terminé.'});
     const already=(db.bookings||[]).some(b=>b.paymentMethod==='e_transfer'&&String(b.paymentReference||'').toLowerCase()===reference.toLowerCase());
     if(already)return res.status(409).json({error:'Cette référence de virement a déjà été utilisée.'});
     const capacity=Math.max(0,Number(event.maxSpots)||0);

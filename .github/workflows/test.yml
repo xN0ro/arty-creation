@@ -7,6 +7,7 @@ on:
       - main
       - security/bandwidth-hardening
       - feature/arty-crm-standalone
+      - feature/admin-website-redesign
 
 jobs:
   security-validation:
@@ -62,6 +63,9 @@ jobs:
         with:
           node-version-file: .node-version
       - run: npm ci --no-audit --no-fund
+      - name: Redesigned workspace syntax checks
+        run: |
+          for file in crm-business-workspace.js crm-standalone.js crm-ui/business-workspace.js crm-ui/shell.js crm-ui/routes.js crm-ui/operations.js admin-public-events.js admin-marketing-workspace.js manual-tickets.js public/admin-shell.js public/admin-catalog.js public/admin-public-events.js public/admin-content-workspace.js public/admin-access-control.js public/admin-notifications.js public/marketing-client.js public/arty-insights.js; do node --check "$file"; done
       - name: Regression suite
         run: npm test
 
