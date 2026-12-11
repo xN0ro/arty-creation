@@ -50,7 +50,7 @@
   const words=()=>({
     connected:T('Connected','Connecté'),reconnect:T('Reconnect required','Reconnexion requise'),
     disconnected:T('Disconnected','Déconnecté'),revoking:T('Revoking access','Révocation de l’accès'),
-    pending:T('Pending','En attente'),healthy:T('Up to date','À jour'),ambiguous:T('Several opportunities share this contact','Plusieurs opportunités partagent ce contact'),
+    pending:T('Pending','En attente'),healthy:T('Up to date','À jour'),ambiguous:T('Review duplicate customer emails','Vérifiez les courriels clients en double'),
     attention:T('Needs attention','À vérifier'),paused:T('Paused','En pause'),synced:T('Synced','Synchronisé'),
     draft:T('Draft','Brouillon'),queued:T('Scheduled','Planifié'),sending:T('Sending','Envoi en cours'),sent:T('Accepted by Gmail','Accepté par Gmail'),
     failed:T('Rejected · can retry','Refusé · réessai possible'),uncertain:T('Check Gmail Sent before any retry','Vérifiez les messages envoyés dans Gmail avant tout réessai'),
@@ -143,7 +143,7 @@
     const settings=el('details',state.profile,{open:account.status==='disconnected'||account.status==='reconnect'});
     el('summary',settings,{textContent:T('Connection permissions','Autorisations de connexion')});
     const available=[['send',T('Send through Gmail','Envoyer via Gmail')],['calendar',T('Sync CRM events to my Calendar','Synchroniser mes événements CRM au calendrier')]];
-    if(account.syncAllowed)available.push(['sync',T('Read selected Gmail conversations','Lire les conversations Gmail sélectionnées')]);
+    if(account.syncAllowed)available.push(['sync',T('Automatically sync emails with CRM contacts','Synchroniser automatiquement les courriels des contacts CRM')]);
     const choices=available.map(([key,title])=>[key,field(settings,title,{type:'checkbox',
       checked:account.features?.includes(key)||(!account.features?.length&&key!=='sync')})]);
     button(settings,account.status==='disconnected'?T('Connect my Google account','Connecter mon compte Google'):T('Reconnect Google','Reconnecter Google'),event=>{
@@ -281,16 +281,18 @@
     const body=el('div',host,{className:'crm-workspace-columns'});
     if(data.watch){
     const inbox=el('section',body);
-    el('h4',inbox,{textContent:T('Tracked conversations','Conversations suivies')});
-    el('p',inbox,{textContent:[label(data.watch.state),human(data.watch.lastSyncedAt)].filter(Boolean).join(' · ')});
-    if(state.account.status==='connected'&&state.account.features.includes('sync')){
+    el('h4',inbox,{textContent:T('Conversations','Conversations')});
+    const syncEnabled=state.account.status==='connected'&&state.account.syncAllowed&&state.account.features.includes('sync');
+    if(syncEnabled){
       const row=el('div',inbox,{className:'crm-workspace-actions'});
-      button(row,data.watch.active?T('Pause tracking','Suspendre le suivi'):T('Track this contact','Suivre ce contact'),event=>act(event.currentTarget,async()=>{
-        await api(opportunityPath()+'/watch','PUT',{active:!data.watch.active});await refreshRecord();
-      }));
-      if(data.watch.active)button(row,T('Sync now','Synchroniser maintenant'),event=>act(event.currentTarget,async()=>{
+      el('small',row,{className:'crm-workspace-email',textContent:[T('Automatic sync','Synchronisation automatique'),label(data.watch.state),human(data.watch.lastSyncedAt)].filter(Boolean).join(' · ')});
+      button(row,T('Sync now','Synchroniser maintenant'),event=>act(event.currentTarget,async()=>{
         await api(opportunityPath()+'/sync','POST',{});feedback(T('Synchronization queued.','Synchronisation en file d’attente.'));
       }));
+      if(!data.threads.length)el('p',inbox,{className:'crm-workspace-email',textContent:T('Customer emails will appear here automatically.','Les courriels du client apparaîtront ici automatiquement.')});
+    }else if(state.account.status==='connected'){
+      el('p',inbox,{textContent:T('Enable Gmail reading in Settings to automatically receive customer replies.','Activez la lecture Gmail dans les paramètres pour recevoir automatiquement les réponses des clients.')});
+      settingsLink(inbox);
     }
     for(const item of data.threads){
       button(inbox,(item.unread?'● ':'')+(item.subject||T('Conversation','Conversation')),event=>act(event.currentTarget,()=>thread(editor,data,item)))

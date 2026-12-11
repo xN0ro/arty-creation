@@ -228,6 +228,10 @@ test('drafts and templates are private, scheduled sends use the verified identit
   const date=new Date(Date.now()+3600000).toISOString();
   await Promise.all([1,2].map(()=>call(pathFor(item.id)+'/send',post({revision:item.revision,sendAt:date},202))));
   await tick();
+  // Existing customer mail is discovered even before anyone opens a record.
+  const automatic=await call(workspace+'/contacts/'+contact.id+'/mail');
+  assert(automatic.watch.active);
+  assert(automatic.threads.some(row=>row.id===approvedThread));
   assert.equal(sendCount,0);
   assert.equal((await call(pipelinePath)).pipelineStage,'prospecting');
   await pool.query('UPDATE arty_crm.workspace_draft SET send_at=now() WHERE id=$1',[item.id]);
@@ -244,8 +248,8 @@ test('drafts and templates are private, scheduled sends use the verified identit
   assert.equal(refreshes,1);
 });
 
-test('tracking imports only related messages, deduplicates replies and builds Gmail threads',async()=>{
-  await call(recordPath()+'/watch',put({active:true}));
+test('automatic contact sync imports only related messages without a tracking action and supports linked deals',async()=>{
+  await call(recordPath()+'/sync',post({},202));
   await tick();
   let view=await call(recordPath()+'/mail');
   assert.equal(view.threads.length,1);
@@ -270,8 +274,9 @@ test('tracking imports only related messages, deduplicates replies and builds Gm
   const count=discovered;
   await call(recordPath()+'/sync',post({},202));
   await tick();
-  assert.equal((await call(recordPath()+'/mail')).watch.state,'ambiguous');
-  assert.equal(discovered,count);
+  assert.equal((await call(recordPath()+'/mail')).watch.state,'healthy');
+  assert(discovered>count);
+  assert((await call(workspace+'/opportunities/'+second.id+'/mail')).threads.some(row=>row.id===approvedThread));
   await call(sales+'/records/'+second.id+'/archive',{method:'PATCH',body:{revision:second.revision,archived:true}});
 });
 
@@ -295,11 +300,9 @@ test('explicit provider rejection is retryable and uncertain sends reconcile wit
   assert.equal(sendCount,afterSend);
 });
 
-test('direct contact tracking keeps Gmail replies in the Inbox and archives only the mailbox view',async()=>{
+test('customer and opportunity share one Gmail conversation without per-contact tracking',async()=>{
   const direct=workspace+'/contacts/'+contact.id, thread='/threads/'+approvedThread;
-  await call(direct+'/watch',put({active:true},409));
-  await call(recordPath()+'/watch',put({active:false}));
-  await call(direct+'/watch',put({active:true}));
+  await call(direct+'/watch',put({active:false},409));
   const view=await call(direct+'/mail');
   assert(view.threads.some(row=>row.id===approvedThread));
   const details=await call(direct+thread);
@@ -313,9 +316,8 @@ test('direct contact tracking keeps Gmail replies in the Inbox and archives only
   assert.equal(archived.contactId,contact.id);
   assert.equal(archived.opportunityId,null);
   await call(direct+thread+'/archive',put({archived:false}));
-  await call(direct+'/watch',put({active:false}));
-  await call(recordPath()+'/watch',put({active:true}));
   assert((await call(recordPath()+'/mail')).threads.some(row=>row.id===approvedThread));
+  assert.equal((await call(workspace+'/inbox')).threads.filter(row=>row.id===approvedThread).length,1);
 });
 
 test('individual Calendar events are idempotent, scoped and leave the shared connection intact',async()=>{

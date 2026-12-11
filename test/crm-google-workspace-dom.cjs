@@ -103,6 +103,9 @@ test('embedded communication hides all connection settings and duplicate record 
   assert(!button(w,'Calendar'));
   assert(!w.document.querySelector('.arty-workspace-hint'));
   assert(button(w,'New email'));
+  assert(!button(w,'Track this contact'));
+  assert(!button(w,'Pause tracking'));
+  assert(host.textContent.includes('Automatic sync'));
   host.replaceChildren();
   await w.ARTYWorkspace.mount(host,{integration:true});
   assert(w.document.querySelector('.crm-workspace-profile'));

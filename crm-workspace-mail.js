@@ -33,10 +33,9 @@ function mail(pool,connections) {
       f.conflict('This contact is marked do not contact.', 'Ce contact est marqué comme ne pas contacter.');
   }
 
-  async function fromMessage(client,person,opportunityId,anchor) {
-    const { rows:[message] }=await client.query(`SELECT m.*,t.subject FROM ${messages} m JOIN ${threads} t
-      ON t.user_id=m.user_id AND t.provider_id=m.thread_id JOIN ${watches} w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id
-      WHERE m.user_id=$1 AND m.provider_id=$2 AND t.opportunity_id=$3 AND w.active`,[person.id,anchor,opportunityId]);
+  async function fromMessage(client,person,context,anchor) {
+    await connections.linked(person.id,'sync',client);
+    const { rows:[message] }=await client.query('SELECT m.*,t.subject FROM '+messages+' m JOIN '+threads+' t ON t.user_id=m.user_id AND t.provider_id=m.thread_id JOIN '+watches+' w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id JOIN arty_crm.sales_record r ON r.id=w.opportunity_id WHERE m.user_id=$1 AND m.provider_id=$2 AND w.contact_id=$3 AND w.contact_email=$4 AND w.active AND r.archived_at IS NULL AND (r.id=$3 OR r.contact_id=$3) AND ($5 OR r.owner_user_id=ANY($6::text[]))',[person.id,anchor,context.contact.id,context.email,person.scope.all,[person.id,...person.scope.people.map(p=>p.id)]]);
     if(!message)f.missing();
     return message;
   }
@@ -56,7 +55,7 @@ function mail(pool,connections) {
         existing.contact_id!==context.contact.id||existing.contact_email!==context.email))busy();
       if(!existing&&input.revision!==0)busy();
       if(draft.mode!=='new'){
-        const allowed=await fromMessage(client,current,opportunityId||contactId,draft.anchor);
+        const allowed=await fromMessage(client,current,context,draft.anchor);
         const h=allowed.headers;
         if(draft.mode==='forward'){
           const quote='<blockquote>'+content.escape(allowed.snippet).replace(/\n/g,'<br>')+'</blockquote>';
@@ -137,8 +136,10 @@ function mail(pool,connections) {
       await writeHistory(client,{actorId:saved.user_id},saved.opportunity_id||saved.contact_id,'workspaceMailSent');
       const d=saved.content;
       if(d.mode!=='forward'||d.to.includes(saved.contact_email))await client.query(`INSERT INTO ${threads} (user_id,provider_id,opportunity_id,subject)
-        SELECT user_id,$3,opportunity_id,$4 FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2 AND contact_email=$5 AND active
-        ON CONFLICT(user_id,provider_id) DO NOTHING`,[saved.user_id,saved.opportunity_id||saved.contact_id,result.threadId,d.subject,saved.contact_email]);
+        SELECT user_id,$3,opportunity_id,$4 FROM ${watches} WHERE user_id=$1 AND opportunity_id IN ($2,$6) AND contact_id=$6 AND contact_email=$5 AND active
+        ORDER BY (opportunity_id=$2) DESC LIMIT 1
+        ON CONFLICT(user_id,provider_id) DO NOTHING`,[saved.user_id,saved.opportunity_id||saved.contact_id,result.threadId,d.subject,saved.contact_email,saved.contact_id]);
+      await client.query(`UPDATE ${watches} SET next_sync_at=now() WHERE user_id=$1 AND opportunity_id=$2 AND contact_email=$3 AND active`,[saved.user_id,saved.contact_id,saved.contact_email]);
     });
   }
 
