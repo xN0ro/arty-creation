@@ -3,7 +3,7 @@ const {randomBytes}=require('node:crypto');
 const {isFullAdmin}=require('./admin-identity');
 const {staffGrantFor,ownsMailbox}=require('./account-ownership');
 const permissions=['support','support_technical','support_billing'];
-const departments=['info','support','technical','billing','orders','events'];
+const departments=['info','support','technical','billing','orders','events','review'];
 const names={info:'Arty Information',support:'Arty Customer Service',billing:'Arty Billing',orders:'Arty Orders',events:'Arty Events',marketing:'Arty Marketing',noreply:'Arty Security'};
 const emailKey=value=>String(value||'').trim().toLowerCase();
 const validEmail=value=>typeof value==='string'&&/^[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,24}$/i.test(value);
@@ -31,9 +31,9 @@ function department(ticket={}){
   return 'support';
 }
 const channel=ticket=>canonical(department(ticket));
-const permission=dep=>dep==='technical'?'support_technical':dep==='billing'?'support_billing':'support';
+const permission=dep=>dep==='review'?'owner':dep==='technical'?'support_technical':dep==='billing'?'support_billing':'support';
 const canEnter=actor=>actor?.role==='admin'||actor?.role==='staff'&&permissions.some(p=>actor.permissions?.includes(p));
-const canSee=(actor,ticket)=>actor?.role==='admin'||actor?.role==='staff'&&(
+const canSee=(actor,ticket)=>actor?.role==='admin'||actor?.role==='staff'&&department(ticket)!=='review'&&(
   actor.permissions?.includes(permission(department(ticket)))||
   !routingEnabled()&&!ticket.department&&actor.permissions?.includes('support')
 );
@@ -41,7 +41,7 @@ const canWork=(actor,ticket)=>canSee(actor,ticket)&&(actor.role==='admin'||!tick
 function assignees(db,dep){
   if(!departments.includes(dep))return [];
   return (db.users||[]).filter(user=>!user.accountDisabledAt&&ownsMailbox(user)&&
-    (isFullAdmin(db,user)||staffGrantFor(db,user)?.permissions?.includes(permission(dep))||!routingEnabled()&&staffGrantFor(db,user)?.permissions?.includes('support')))
+    (isFullAdmin(db,user)||dep!=='review'&&(staffGrantFor(db,user)?.permissions?.includes(permission(dep))||!routingEnabled()&&staffGrantFor(db,user)?.permissions?.includes('support'))))
     .map(user=>({email:emailKey(user.email),name:user.name||user.email}));
 }
 function outbound({sender,replyTo='info',legacyFrom,legacyReplyTo}){
@@ -52,8 +52,8 @@ function outbound({sender,replyTo='info',legacyFrom,legacyReplyTo}){
 }
 function settings(){
   return {mailbox:mailbox(),enabled:routingEnabled(),ingest:ingestEnabled(),mailDisabled:process.env.ARTY_CRM_MAIL_DISABLED==='1',
-    routes:departments.concat(['marketing','noreply']).map(purpose=>{
-      const key=canonical(purpose),replyTo=key==='noreply'?'support':key==='marketing'?'events':key;
+    routes:departments.filter(dep=>dep!=='review').concat(['marketing','noreply']).map(purpose=>{
+      const key=canonical(purpose),replyTo=key==='noreply'?'support':key==='marketing'?'info':key;
       return {purpose,from:address(key),replyTo:address(replyTo)};
     })};
 }
@@ -63,10 +63,29 @@ function ensureReference(ticket){
 }
 function replySubject(ticket,subject){
   const text=String(subject||ticket.subject||'Customer service').replace(/[\r\n]/g,' ').slice(0,180);
-  return text+' [ARTY-'+ensureReference(ticket)+']';
+  return (ticket.source==='gmail'&&!/^re:/i.test(text)?'Re: ':'')+text+' [ARTY-'+ensureReference(ticket)+']';
 }
 function replyHeaders(ticket){
   const message=(ticket.messages||[]).filter(row=>row.role==='customer'&&/^<[A-Za-z0-9._+%=-]{1,200}@[A-Za-z0-9.-]{1,200}>$/.test(row.rfcMessageId||'')).at(-1);
   return message?{'In-Reply-To':message.rfcMessageId,References:message.rfcMessageId}:undefined;
 }
-module.exports={permissions,departments,routingEnabled,ingestEnabled,mailbox,address,department,channel,permission,canEnter,canSee,canWork,assignees,outbound,settings,ensureReference,replySubject,replyHeaders,canonical,domain,validEmail,emailKey};
+function aliases(){
+  const map=new Map();
+  for(const name of ['info','support','billing','orders','events','marketing','noreply'])map.set(address(name),name);
+  // Preserve the previous public contact address if mail is still forwarded.
+  map.set('contact@'+domain(),'info');
+  return map;
+}
+function classify(recipient,subject){
+  if(recipient==='marketing'||recipient==='noreply')return 'review';
+  if(!['info','support'].includes(recipient))return recipient;
+  const normalized=String(subject||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+  const hints=[
+    ['technical',/\b(?:technical|technique|login|connexion|password|mot de passe|bug|website error|site web|erreur informatique|account access)\b/],
+    ['billing',/\b(?:invoice|facture|facturation|refund|remboursement|payment|paiement|billing|double charge)\b/],
+    ['orders',/\b(?:order|commande|shipping|delivery|livraison|tracking|colis)\b/],
+    ['events',/\b(?:event|evenement|atelier|workshop|team building)\b/],
+  ].filter(([,rule])=>rule.test(normalized)).map(([key])=>key);
+  return hints.length>1?'review':hints[0]||recipient;
+}
+module.exports={permissions,departments,routingEnabled,ingestEnabled,mailbox,address,department,channel,permission,canEnter,canSee,canWork,assignees,outbound,settings,ensureReference,replySubject,replyHeaders,canonical,domain,validEmail,emailKey,aliases,classify};

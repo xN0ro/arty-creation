@@ -19,7 +19,7 @@ const cookieRoute = /^\/api\/crm(?:\/|$)/i;
 const webOperations = {
   PATCH: [/^\/api\/admin\/support-requests\/[^/]+$/i, /^\/api\/admin\/event-requests\/\d+$/i],
   PUT: [/^\/api\/admin\/orders\/[^/]+\/status$/i],
-  POST: [/^\/api\/admin\/support-requests\/[^/]+\/note$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
+  POST: [/^\/api\/admin\/support-requests\/[^/]+\/(?:note|reply)$/i, /^\/api\/admin\/event-requests\/\d+\/agreement-confirmation$/i],
 };
 
 function settings(req) {
@@ -213,7 +213,8 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
   });
   app.get('/api/crm/email-routing',context,member,(req,res)=>{
     if(req.crmActor.role!=='admin')return res.sendStatus(403);
-    res.json(departmentMail.settings());
+    const state=readDb().crmDepartmentInbox||{};
+    res.json({...departmentMail.settings(),lastSyncAt:state.lastSyncAt||'',syncAttention:state.lastError==='attention'});
   });
   app.get('/api/crm/overview', context, member, (req, res) => {
     const db = readDb();
@@ -480,7 +481,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         return res.json({ id, name: customer?.name || name,email:customer?.email||'', title: subject || topic, status, priority, createdAt, updatedAt,
           department:departmentMail.department(row),sender:departmentMail.address(departmentMail.channel(row)),assignedTo:row.assignedTo||'',
           canWork:departmentMail.canWork(actor,row),
-          messages:supportMessages(row).slice(-80).map(({id,role,body,at,by})=>({id,role,body,at,by})),
+          messages:supportMessages(row).slice(-80).map(({id,role,body,at,by,delivery,recipient,attachments})=>({id,role,body,at,by,delivery,recipient,attachments})),
           notes:(internalNotes||[]).slice(-50).map(({id,body,at,by})=>({id,body,at,by})) });
       }
     }

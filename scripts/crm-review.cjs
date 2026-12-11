@@ -139,7 +139,8 @@ function seedWebsite(dataDir,password) {
       guests:18,location:'Montréal, QC',quoteAddress:{province:'QC',country:'Canada'},createdAt:stamp,
       crm:{status:'new',owner:admin,ownerUserId:'1'}}],
     supportRequests:[{id:'REVIEW-SUPPORT',userId:3,subject:'Workshop material delivery',status:'nouvelle',priority:'normal',
-      message:'Could you confirm the delivery timing?',customer:{name:'Jules Nguyen',email:'jules@example.test'},createdAt:stamp}],
+      department:'orders',message:'Could you confirm the delivery timing?',customer:{name:'Jules Nguyen',email:'jules@example.test'},createdAt:stamp},
+      ...[['INFO','info','Painting kit information'],['TECH','technical','Cannot sign in to my account'],['BILL','billing','Question about an invoice'],['EVENT','events','Private workshop information'],['REVIEW','review','Message sent to several departments']].map(([key,department,subject])=>({id:'REVIEW-'+key,source:'gmail',department,subject,status:'nouvelle',priority:'normal',message:'Synthetic review conversation. No real customer or email delivery.',customer:{name:'Sample customer',email:key.toLowerCase()+'@example.test'},createdAt:stamp,updatedAt:stamp}))],
     kits:[],events:[],bookings:[],crmCustomers:{},
   }),{flag:'wx',mode:0o600});
 }
@@ -149,7 +150,7 @@ function configureReview(dataDir,config) {
     ARTY_DB_PATH:'',ARTY_DATA_DIR:dataDir,ARTY_CRM_ENABLED:'1',ARTY_CRM_ORIGIN:config.origin,
     ARTY_PUBLIC_URL:config.origin,ARTY_CRM_SALES_DATABASE_URL:config.url.href,ARTY_CRM_SALES_DATABASE_NAME:config.name,
     ARTY_CRM_MAIL_DISABLED:'1',ARTY_CRM_TRANSACTIONAL_EMAIL:'0',ARTY_CRM_QUOTE_PAYMENTS:'0',ARTY_CRM_LIVE_PAYMENTS_APPROVED:'0',ARTY_CRM_AUTOMATION_ENABLED:'0',
-    ARTY_CRM_SYNTHETIC_REVIEW:'1',
+    ARTY_CRM_SYNTHETIC_REVIEW:'1',ARTY_DEPARTMENT_EMAIL_ENABLED:'1',ARTY_DEPARTMENT_INGEST_ENABLED:'0',
     ARTY_CRM_DRAFT_MODEL_URL:'',ARTY_CRM_DRAFT_MODEL:'',
     PAYMENT_PROVIDER:'',STRIPE_SECRET_KEY:'',STRIPE_PUBLISHABLE_KEY:'',STRIPE_WEBHOOK_SECRET:'',RESEND_API_KEY:'',
     ARTY_WORKSPACE_CLIENT_ID:'',ARTY_WORKSPACE_CLIENT_SECRET:'',ARTY_WORKSPACE_REUSE_CALENDAR_CLIENT:'0',ARTY_WORKSPACE_SEND_ENABLED:'0',ARTY_WORKSPACE_ALLOW_GMAIL_SYNC:'0',

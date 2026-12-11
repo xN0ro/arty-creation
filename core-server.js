@@ -872,6 +872,8 @@ app.post('/api/users/google', async (req, res) => {
       return res.status(409).json({ error:I18n.t('Récupérez votre compte par courriel si nécessaire. Connectez-vous avec votre mot de passe, puis sélectionnez « Associer Google » dans les paramètres.') });
     }
     const isNewAccount = !user;
+    if(!user&&g.email==='naira.berujanyan@creationarty.com'&&db.users.some(row=>row.email==='info@creationarty.com'&&isFullAdmin(db,row)))
+      return res.status(409).json({error:'Sign in to the existing Arty account and link the renamed Google identity in your profile first.'});
     if (!user) {
       user = { id:nextUserId(db), name:g.name, email:g.email, password:'', role:'user', provider:'google', picture:g.picture, phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString() };
       db.users.push(user);
@@ -1451,7 +1453,7 @@ app.post('/api/orders', optionalAuth, async (req, res) => {
         to:customerEmail,subject:legal.t(acceptance.language,'Contrat de commande Arty','Arty order agreement'),
         text:legal.t(acceptance.language,'Votre commande est enregistrée. Le paiement reste à faire. Votre contrat est joint.',
           'Your order was recorded. Payment is still due. Your agreement is attached.'),
-        attachments:await contractAttachments(order.agreement),idempotencyKey:'order-agreement-'+order.id,replyTo:'orders'
+        attachments:await contractAttachments(order.agreement),idempotencyKey:'order-agreement-'+order.id,replyTo:departmentMail.routingEnabled()?'billing':'orders',sender:'billing'
       });
     }catch(error){console.error('Order agreement delivery failed:',error.name);}
   }
@@ -1485,7 +1487,10 @@ const SUPPORT_PRIORITIES = ['low','normal','high','urgent'];
 function supportMessages(request) {
   if (Array.isArray(request.messages) && request.messages.length) return request.messages.map(message=>({
     id:String(message.id||''),role:['customer','staff'].includes(message.role)?message.role:'customer',
-    body:String(message.body||'').slice(0,3000),at:message.at||request.createdAt||'',by:String(message.by||'')
+    body:String(message.body||'').slice(0,message.gmailKey?18000:3000),at:message.at||request.createdAt||'',by:String(message.by||''),
+    ...(message.delivery&&{delivery:String(message.delivery)}),
+    ...(message.recipient&&{recipient:String(message.recipient)}),
+    ...(Array.isArray(message.attachments)&&{attachments:message.attachments.slice(0,15).map(file=>({name:String(file.name||'').slice(0,160),type:String(file.type||'').slice(0,120)}))})
   })).filter(message=>message.body);
   const messages=[{id:`${request.id}-customer-1`,role:'customer',body:String(request.message||''),at:request.createdAt||'',by:request.customer?.email||''}];
   if(request.adminReply)messages.push({id:`${request.id}-staff-legacy`,role:'staff',body:String(request.adminReply),at:request.repliedAt||request.updatedAt||'',by:request.assignedTo||'ARTY'});
@@ -2310,14 +2315,14 @@ function supportEmailChannel(request) {
   if (String(request?.topic || '').toLowerCase() === 'événement') return 'events';
   return 'support';
 }
-function sendSupportReplyEmail(request) {
+function sendSupportReplyEmail(request,messageId) {
   return withLocale(request.locale, () => {
 
   return sendTransactionalEmail({
     to:request.customer?.email,
     subject:departmentMail.routingEnabled()?departmentMail.replySubject(request):I18n.msg`Réponse ARTY — ${request.subject}`,
     headers:departmentMail.replyHeaders(request),
-    idempotencyKey:`support-reply-${request.id}-${hashToken(request.adminReply || '').slice(0,16)}`,
+    idempotencyKey:`support-reply-${request.id}-${hashToken(messageId||request.adminReply||'').slice(0,16)}`,
     replyTo:supportEmailChannel(request),
     html:emailShell({
       title:I18n.t('Notre équipe vous a répondu'),
@@ -3399,6 +3404,21 @@ app.get('/api/admin/support/team',adminOnly,(req,res)=>{
     for(const person of departmentMail.assignees(db,dep))team.set(person.email,person);
   res.json([...team.values()].sort((a,b)=>a.name.localeCompare(b.name)));
 });
+async function deliverDepartmentReply(request,messageId,session){
+  let result;
+  try{result=crmEmailAllowed(session)?await sendSupportReplyEmail(request,messageId):{status:'disabled'};}
+  catch{result={status:'failed',deliveryUncertain:true};}
+  mutateDB(db=>{
+    const ticket=(db.supportRequests||[]).find(row=>row.id===request.id);
+    const message=ticket?.messages?.find(row=>row.id===messageId);
+    if(!message)return false;
+    message.delivery=result.deliveryUncertain?'attention':result.status;
+    message.deliveryAt=new Date().toISOString();
+    if(result.id)message.resendId=String(result.id).slice(0,200);
+    return true;
+  });
+  return result;
+}
 app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
   const db = readDB();
   const request = (db.supportRequests || []).find(item => String(item.id) === String(req.params.id));
@@ -3418,7 +3438,7 @@ app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
   if (!SUPPORT_STATUSES.includes(status)) return res.status(400).json({ error: I18n.t('Statut invalide') });
   if (!SUPPORT_PRIORITIES.includes(priority)) return res.status(400).json({ error: I18n.t('Priorité invalide') });
   const hasReply=adminReply&&adminReply!==previousReply;
-  if(hasReply&&nextDepartment!==oldDepartment)return res.status(400).json({error:'Transfer the case before replying.'});
+  if(hasReply&&(nextDepartment!==oldDepartment||nextDepartment==='review'))return res.status(400).json({error:'Assign the correct department before replying.'});
   if(hasReply&&!assignedTo)assignedTo=req.session.email;
   if(assignedTo&&!departmentMail.assignees(db,nextDepartment).some(row=>row.email===assignedTo))
     return res.status(400).json({error:I18n.t('Responsable support invalide')});
@@ -3430,32 +3450,37 @@ app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
   if(oldDepartment!==nextDepartment)request.history.push({type:'department',from:oldDepartment,to:nextDepartment,at:now,by:req.session.email||'admin'});
   if(previousAssignedTo!==assignedTo)request.history.push({type:'assignment',from:previousAssignedTo,to:assignedTo,at:now,by:req.session.email||'admin'});
   if(status==='fermée')request.closedAt=request.closedAt||now;else request.closedAt='';
-  if(adminReply&&adminReply!==previousReply){
+  let replyId;
+  if(hasReply){
     request.repliedAt=now;request.firstResponseAt=request.firstResponseAt||now;
-    request.messages.push({id:`MSG-${Date.now().toString(36).toUpperCase()}-S`,role:'staff',body:adminReply,at:now,by:req.session.email||'ARTY'});
+    replyId='MSG-'+crypto.randomUUID();
+    request.messages.push({id:replyId,role:'staff',body:adminReply,at:now,by:req.session.email||'ARTY',delivery:'pending'});
     request.history.push({type:'staff_reply',from:previousStatus,to:status,at:now,by:req.session.email||'admin'});
   }
   writeDB(db);
-  const emailResult = adminReply && adminReply !== previousReply ?
-    crmEmailAllowed(req.session)?await sendSupportReplyEmail(request):{status:'disabled'} : { status:'not_needed' };
-  res.json({ success:true, request:req.session.audience==='crm'?customerSupportView(request):supportAdminView(db,request), emailStatus:emailResult.status });
+  const emailResult=replyId?await deliverDepartmentReply(request,replyId,req.session):{status:'not_needed'};
+  const latestDb=readDB(),latest=(latestDb.supportRequests||[]).find(row=>row.id===request.id)||request;
+  res.json({ success:true, request:req.session.audience==='crm'?customerSupportView(latest):supportAdminView(latestDb,latest), emailStatus:emailResult.status });
 });
 app.post('/api/admin/support-requests/:id/reply',adminOnly,async(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
   if(!request||!departmentMail.canSee(req.session,request))return res.status(404).json({error:I18n.t('Demande non trouvée')});
   if(!departmentMail.canWork(req.session,request)||crmEditConflict(req,request))return res.sendStatus(409);
+  if(departmentMail.department(request)==='review')return res.status(400).json({error:'Assign the correct department before replying.'});
   departmentMail.ensureReference(request);
   if(!request.assignedTo)request.assignedTo=req.session.email;
   const message=String(req.body.message||'').trim().slice(0,2400);if(message.length<2)return res.status(400).json({error:I18n.t('Ajoutez une réponse')});
   const now=new Date().toISOString(),previous=request.status||'nouvelle',previousReply=String(request.adminReply||'');
   request.messages=Array.isArray(request.messages)?request.messages:supportMessages({...request,adminReply:previousReply});
   request.adminReply=message;
-  request.messages.push({id:`MSG-${Date.now().toString(36).toUpperCase()}-S`,role:'staff',body:message,at:now,by:req.session.email||'ARTY'});
+  const replyId='MSG-'+crypto.randomUUID();
+  request.messages.push({id:replyId,role:'staff',body:message,at:now,by:req.session.email||'ARTY',delivery:'pending'});
   request.status=SUPPORT_STATUSES.includes(String(req.body.status||''))?String(req.body.status):'répondue';
   request.repliedAt=now;request.firstResponseAt=request.firstResponseAt||now;request.updatedAt=now;
   request.history=Array.isArray(request.history)?request.history:[];request.history.push({type:'staff_reply',from:previous,to:request.status,at:now,by:req.session.email||'admin'});
-  writeDB(db);const emailResult=crmEmailAllowed(req.session)?await sendSupportReplyEmail(request):{status:'disabled'};
-  res.json({success:true,request:supportAdminView(db,request),emailStatus:emailResult.status});
+  writeDB(db);const emailResult=await deliverDepartmentReply(request,replyId,req.session);
+  const latestDb=readDB(),latest=(latestDb.supportRequests||[]).find(row=>row.id===request.id)||request;
+  res.json({success:true,request:req.session.audience==='crm'?customerSupportView(latest):supportAdminView(latestDb,latest),emailStatus:emailResult.status});
 });
 app.post('/api/admin/support-requests/:id/note',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
@@ -5645,7 +5670,7 @@ const postEventReviews = createPostEventReviews({
     publicUrl: normalizePublicUrl(), contact: businessEmailAddress('events'),
     storageSafe: storageHealth.ok, mailConfigured: transactionalEmailIsConfigured()
   }),
-  deliver: message => sendTransactionalEmail({ ...message, replyTo: 'events',sender:'marketing' }),
+  deliver: message => sendTransactionalEmail({ ...message, replyTo: departmentMail.routingEnabled()?'info':'events',sender:'marketing' }),
   pace: () => new Promise(resolve => setTimeout(resolve, 600))
 });
 require('./post-event-routes').install({

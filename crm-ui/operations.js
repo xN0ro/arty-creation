@@ -259,7 +259,12 @@
         const copy=element('div',row,{class:'row-main'});
         element('strong',copy,{text:message.role==='staff'?(message.by||T('Arty team','Équipe Arty')):T('Customer','Client')});
         element('small',copy,{text:date(message.at)});
-        element('p',copy,{class:'operation-text',text:message.body});
+        const lines=String(message.body||'').split(/\r?\n/);
+        const boundary=lines.findIndex((line,index)=>index>0&&(/^(?:On |Le ).{1,300}(?:wrote|a écrit)\s*:/i.test(line)||/^_{5,}$/.test(line)||/^-----Original Message-----$/i.test(line)));
+        element('p',copy,{class:'operation-text',text:boundary>0?lines.slice(0,boundary).join('\n').trim():message.body});
+        if(boundary>0){const quote=element('details',copy);element('summary',quote,{text:T('Show quoted history','Afficher l’historique cité')});element('p',quote,{class:'operation-text',text:lines.slice(boundary).join('\n')});}
+        if(message.recipient)element('small',copy,{text:T('Received via ','Reçu via ')+message.recipient});
+        for(const file of message.attachments||[])element('small',copy,{text:T('Attachment (in Gmail): ','Pièce jointe (dans Gmail) : ')+file.name});
         if(message.delivery)element('small',copy,{text:({sent:T('Email sent','Courriel envoyé'),disabled:T('Email not sent (staging)','Courriel non envoyé (préproduction)'),pending:T('Delivery pending','Envoi en attente'),failed:T('Email failed — review before retrying','Échec d’envoi — vérifier avant de réessayer'),not_configured:T('Email not configured','Courriel non configuré')})[message.delivery]||message.delivery});
       }
       for(const row of data.notes||[])describe(parent,[[date(row.at)||T('Private note','Note privée'),row.body]]);
@@ -295,7 +300,7 @@
       const save=button(actions,T('Save update','Enregistrer'),()=>submit(save,result,async()=>{
         const message=reply.value.trim();
         if(!ownersReady)throw new Error(T('Wait for the assignee list to load.','Attendez le chargement des responsables.'));
-        if(message&&department&&department.value!==data.department)throw new Error(T('Save the department change before replying.','Enregistrez le changement de service avant de répondre.'));
+        if(message&&(data.department==='review'||department&&department.value!==data.department))throw new Error(T('Save the department change before replying.','Enregistrez le changement de service avant de répondre.'));
         if(message&&!confirm(T('Send this reply from ','Envoyer cette réponse depuis ')+data.sender+'?'))return;
         const updated=await api('/api/admin/support-requests/'+encodeURIComponent(data.id),'PATCH',{
           expectedUpdatedAt:data.updatedAt||'',status:message&&status.value==='nouvelle'?'répondue':status.value,

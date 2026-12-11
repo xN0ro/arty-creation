@@ -1,0 +1,13 @@
+# Arty departmental email rollout (staging first)
+
+No production activation is authorized by this branch. Staging uses synthetic records and must keep ARTY_CRM_MAIL_DISABLED=1, ARTY_DEPARTMENT_INGEST_ENABLED=0 and live credentials disabled.
+
+## Activation after review
+- Back up the website and CRM data before migrating the verified owner identity. Keep the existing CRM user ID. If the renamed Google identity is not already linked, sign in to the original Arty account and link the new identity from its profile. Resolve any duplicate account manually; do not delete either account or disconnect the Google connection first.
+- Verify the Resend sending domain and every approved sender. Enable ARTY_DEPARTMENT_EMAIL_ENABLED=1 only after approval. Existing sender configuration remains the fallback while disabled. Gmail sales messages continue to use the verified personal account.
+- Connect the designated administrator's Google account with Gmail read permission. Set ARTY_DEPARTMENT_MAILBOX_EMAIL=naira.berujanyan@creationarty.com, ARTY_DEPARTMENT_EMAIL_DOMAIN=creationarty.com and ARTY_DEPARTMENT_INGEST_ENABLED=1 only after explicit production approval and provider verification. The worker reads only department-addressed mail; it never marks Gmail messages read, deletes them or sends automatic responses.
+- Default import starts at activation; optionally set ARTY_DEPARTMENT_IMPORT_FROM to an approved UTC timestamp up to 14 days earlier before the first import. Do not reset the import checkpoint casually.
+- Department aliases are not separate Google accounts. New messages become unassigned cases. Replies are associated by verified mailbox context, customer address and thread/reference; ambiguous cases are admin-only until classified. Attachments are listed but remain in Gmail. Gmail messages sent outside the CRM and attachments downloads are not synchronized into the service ticket history.
+- Employee permissions are explicit. Sales uses leads only, general support uses support, IT uses support_technical, billing uses support_billing. Review existing grants before activation. The owner has all departments and may transfer cases. 
+- Production transactional sending from CRM still requires ARTY_CRM_TRANSACTIONAL_EMAIL=1. Never enable it in synthetic review. Check the delivery record after a reply; ambiguous provider delivery must be reviewed rather than blindly retried.
+- Verify actual Gmail delivery, provider authorization, alias sender configuration, account rename, permission boundaries, reply correlation, and Resend delivery before production deployment. The branch is not a tested release.
