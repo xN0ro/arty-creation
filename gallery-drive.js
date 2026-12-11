@@ -249,8 +249,8 @@ function createGallery({directory, env=process.env, drive:injectedDrive, config:
   function hide(){revoked=true;lastError='';if(fs.existsSync(directory))publish({scope,syncedAt:0,items:[],skipped:0,pending:0});}
   return {snapshot,status,findImage,sync,start,hide,oauth,oauthConfig:oauth?config:null};
 }
-function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid}) {
-  const gallery=createGallery({directory});
+function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid,env=process.env}) {
+  const gallery=createGallery({directory,env});
   galleryOAuth.installOAuth(app,{config:gallery.oauthConfig,oauth:gallery.oauth,gallery,fullAdminOnly,rateLimit,sessionValid});
   app.get('/api/gallery',(_req,res)=>res.set('Cache-Control','no-store').json(gallery.snapshot()));
   app.get('/api/gallery/image/:id/:revision/:variant',(req,res)=>{
@@ -267,4 +267,4 @@ function installGallery(app,{directory,fullAdminOnly,rateLimit,sessionValid}) {
   app.locals.startGallerySync=listener=>gallery.start(listener);
   return gallery;
 }
-module.exports={createGallery,createDrive,collectFiles,configuration,publicItem};
+module.exports={installGallery,createGallery,createDrive,collectFiles,configuration,publicItem};

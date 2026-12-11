@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),sharp=require('sharp');
-const {createGallery,collectFiles,publicItem,configuration}=require('../gallery-drive');
+const {installGallery,createGallery,collectFiles,publicItem,configuration}=require('../gallery-drive');
 const root='root-folder-1',album='album-folder-1',pic='photo-valid-1';
 const folder=(id,parent,name='Art Brunch')=>({id,mimeType:'application/vnd.google-apps.folder',parents:[parent],name});
 const photo=(id,parent,extra={})=>({id,mimeType:'image/jpeg',parents:[parent],size:'1000',modifiedTime:'2026-12-01T12:00:00Z',md5Checksum:'abc',capabilities:{canDownload:true},...extra});
@@ -33,4 +33,26 @@ test('unconfigured gallery does not expose cached data',()=>{
  assert.equal(configuration({}),null);
  const gallery=createGallery({directory:os.tmpdir(),env:{}});assert.deepEqual(gallery.snapshot(),{items:[]});
  assert.equal(gallery.status().configured,false);
+});
+
+test('server startup can install the gallery and register routes with or without OAuth configuration',()=>{
+ const register=env=>{
+   const routes=new Map();
+   const app={locals:{},get:(url,...handlers)=>routes.set('GET '+url,handlers),post:(url,...handlers)=>routes.set('POST '+url,handlers)};
+   const owner=()=>{},limit=()=>{};
+   const gallery=installGallery(app,{directory:path.join(os.tmpdir(),'arty-gallery-startup-fixture'),env,fullAdminOnly:owner,rateLimit:limit,sessionValid:()=>true});
+   assert.equal(typeof app.locals.startGallerySync,'function');
+   assert(routes.has('GET /api/gallery'));
+   assert(routes.has('GET /api/gallery/image/:id/:revision/:variant'));
+   assert.equal(routes.get('GET /api/admin/gallery')[0],owner);
+   assert.equal(routes.get('POST /api/admin/gallery/sync')[0],owner);
+   return {gallery,routes,owner};
+ };
+ const off=register({});
+ assert.equal(off.gallery.status().configured,false);
+ const on=register({ARTY_GALLERY_FOLDER_ID:root,ARTY_GALLERY_CLIENT_ID:'fixture.apps.googleusercontent.com',ARTY_GALLERY_CLIENT_SECRET:'fixture-secret',ARTY_GALLERY_GOOGLE_EMAIL:'gallery@example.test'});
+ assert.equal(on.gallery.status().configured,true);
+ assert.equal(on.gallery.status().mode,'oauth');
+ assert.equal(on.routes.get('POST /api/admin/gallery/oauth/start')[0],on.owner);
+ assert(on.routes.has('GET /api/admin/gallery/oauth/callback'));
 });
