@@ -21,7 +21,7 @@ async function setup({mobile=false,lang='en',role='admin',permissions=[],eventRo
   };
   w.ARTYRecord={create:(kind,options)=>created.push({kind,options})};
   w.ARTYInbox={mount:async host=>host.textContent='Inbox content'};
-  w.eval(source('routes')+'\n'+source('shell')+'\n'+source('desk')+'\n'+(eventRoutes?source('event-workspace'):'')+'\nwindow.ARTYDesk.home=async host=>{host.textContent="Home content";};');
+  w.eval(source('routes')+'\n'+source('shell')+'\n'+source('desk')+'\n'+source('business-workspace')+'\n'+(eventRoutes?source('event-workspace'):'')+'\nwindow.ARTYDesk.home=async host=>{host.textContent="Home content";};');
   await wait();return {w,calls,created};
 }
 test('navigation chrome keeps toolbar separate, pin persists, and workspace identity follows routing',async()=>{
@@ -163,4 +163,31 @@ test('website admin CRM button bypasses late legacy navigation wrappers',async()
    assert.equal(button.disabled,false);
    assert.equal(w.document.getElementById('adminCrmOverviewPanel').style.display,'none');
  }finally{w.close();}
+});
+
+
+test('owner can open redesigned business workspaces; orders staff only see public sales',async()=>{
+ const {w}=await setup();
+ const fetch=w.fetch;
+ w.fetch=async(url,options)=>{
+   if(url.startsWith('/api/crm/business/')){
+     let value=[];
+     if(url.includes('/bookings?'))value={records:[{id:'BKG-FIXTURE',eventTitle:'Synthetic workshop',name:'Fixture',email:'fixture@example.test',guests:2,method:'interac',paymentStatus:'paid',totalCents:4000,date:'2026-12-11T16:00:00Z'}],more:false};
+     if(url.includes('/refunds?'))value={records:[{reference:'ORDER-FIXTURE',recordId:'ORDER-FIXTURE',kind:'order',name:'Fixture',amountCents:500,status:'succeeded',date:'2026-12-11T16:00:00Z'}],more:false};
+     if(url.includes('/finance?'))value={capturedCents:4000,refundedCents:500,pendingCents:0,netCents:3500,groups:{orders:{count:0,capturedCents:0},privateEvents:{count:0,capturedCents:0},interac:{count:1,capturedCents:4000}}};
+     if(url.endsWith('/team'))value=[{id:'fixture',name:'Fixture employee',email:'fixture@example.test',active:true,emailVerifiedAt:'2026-12-11',permissions:['orders']}];
+     return {ok:true,status:200,json:async()=>value};
+   }
+   return fetch(url,options);
+ };
+ try{
+   for(const [key,expected] of [['publicBookings','BKG-FIXTURE'],['refunds','ORDER-FIXTURE'],['finance','Net receipts'],['team','Fixture employee']]){
+     await w.ARTYCRM.section(key);assert.ok(w.document.querySelector('main').textContent.includes(expected),key+': '+w.document.querySelector('main').textContent);
+   }
+ }finally{w.close();}
+ const staff=await setup({role:'staff',permissions:['orders'],lang:'fr',mobile:true});
+ try{
+   assert.equal(staff.w.ARTYCRM.canOpen('publicBookings'),true);
+   for(const key of ['refunds','finance','team','events'])assert.equal(staff.w.ARTYCRM.canOpen(key),false,key);
+ }finally{staff.w.close();}
 });

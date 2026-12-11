@@ -144,9 +144,12 @@ test('the public storefront serves localized content, links, and accurate struct
   assert.equal(enResponse.headers.get('content-language'), 'en-CA');
   assert.match(en, /<html lang="en"/);
   assert.match(en, /<title>Personalized Painting Kits &amp; Art Events/);
-  assert.ok(en.includes('<h1>Personalized painting kits for every occasion <span class="teal">and custom art events</span></h1>'));
-  assert.ok(en.includes('<p class="hero-desc">Create at home or enjoy a unique artistic experience at one of our events. Our painting kits are delivered across Canada.</p>'));
-  assert.ok(en.includes('<p class="hero-tagline">Your imagination. Your inspiration. Your creation.</p>'));
+  // SSR stores the authored French text in comments for client-side language switching.
+  assert.match(en,/<!--arty-i18n:/);
+  const visibleEn=en.replace(/<!--arty-i18n:[^>]*-->/g,'').replace(/ data-i18n-source-[\w-]+="[^"]*"/g,'');
+  assert.ok(visibleEn.includes('<h1>Personalized painting kits for every occasion <span class="teal">and custom art events</span></h1>'));
+  assert.ok(visibleEn.includes('<p class="hero-desc">Create at home or enjoy a unique artistic experience at one of our events. Our painting kits are delivered across Canada.</p>'));
+  assert.ok(visibleEn.includes('<p class="hero-tagline">Your imagination. Your inspiration. Your creation.</p>'));
   assert.match(en, /hreflang="fr-CA" href="https:\/\/creationarty\.com\/"/);
   assert.match(fr, /hreflang="en-CA" href="https:\/\/creationarty\.com\/en\/"/);
   assert.match(en, /rel="canonical" href="https:\/\/creationarty\.com\/en\/"/);

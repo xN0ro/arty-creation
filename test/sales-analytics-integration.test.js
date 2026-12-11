@@ -14,8 +14,10 @@ const calc=new Function('salesReporting','money','I18n','enrichPublicKit','isDis
 );
 const mstart=marketing.indexOf('function summary(db,days){'),mend=marketing.indexOf('function install(app,',mstart);
 assert.ok(mstart>=0&&mend>mstart);
-const marketingCalc=new Function('salesReporting','read','dayNow','since',marketing.slice(mstart,mend)+'\nreturn summary;')(
- reporting,()=>({}),()=>new Date().toISOString().slice(0,10),(iso,cutoff)=>{const n=Date.parse(iso||'');return Number.isFinite(n)&&n>=cutoff}
+const marketingCalc=new Function('salesReporting','read','dayNow','since','require',marketing.slice(mstart,mend)+'\nreturn summary;')(
+ reporting,()=>({}),()=>new Date().toISOString().slice(0,10),(iso,cutoff)=>{const n=Date.parse(iso||'');return Number.isFinite(n)&&n>=cutoff},specifier=>{
+   assert.equal(specifier,'./admin-marketing-workspace');return require('../admin-marketing-workspace');
+ }
 );
 function data(){
  const now=new Date().toISOString();
