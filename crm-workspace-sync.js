@@ -22,62 +22,63 @@ function sync(pool,connections) {
     return context;
   }
 
-  async function detail(person,context) {
-    const {rows:[row]}=await pool.query(`SELECT * FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2`,[person.id,context.opportunity.id]);
-    if(!matches(row,context))return { watch:status(null),threads:[] };
-    const link=await connections.status(person.id);
-    if(!row.active||!link.syncAllowed||!link.features.includes('sync')||link.status!=='connected'){
-      return { watch:status(row),threads:[] };
-    }
-    const {rows}=await pool.query(`SELECT provider_id AS id,subject,unread,updated_at AS "updatedAt" FROM ${threads}
-      WHERE user_id=$1 AND opportunity_id=$2 ORDER BY updated_at DESC,provider_id LIMIT 60`,[person.id,context.opportunity.id]);
-    return {watch:status(row),threads:rows};
-  }
-
-  async function setWatch(person,id,input) {
-    if(typeof input.active!=='boolean')f.invalid();
-    if(input.active)await connections.linked(person.id,'sync');
+  const people=person=>[person.id,...person.scope.people.map(p=>p.id)];
+  // Create one automatic watch per accessible customer. Keep the original
+  // association of existing opportunity threads, rather than moving history.
+  async function ensureContact(person,id,soon=false){
     return transaction(pool,async client=>{
-      const context=await c.salesContact(client,connections.checkMember(person.id),id,true);
-      if(input.active){
-        await client.query('SELECT pg_advisory_xact_lock(hashtext($1),4513)',[person.id+':'+context.contact.id]);
-        const {rows:[competing]}=await client.query(`SELECT w.opportunity_id,r.kind FROM ${watches} w JOIN arty_crm.sales_record r ON r.id=w.opportunity_id
-          WHERE w.user_id=$1 AND w.contact_id=$2 AND w.active AND w.opportunity_id<>$3 AND r.archived_at IS NULL AND ($4 OR r.kind='contact') LIMIT 1`,
-        [person.id,context.contact.id,id,Boolean(context.direct)]);
-        if(competing)f.conflict('This contact is already tracked from another record. Pause that connection first.',
-          'Ce contact est déjà suivi dans un autre dossier. Suspendez ce suivi d’abord.');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),4421)',[person.id]);
+      const current=(await connections.linked(person.id,'sync',client)).person;
+      const context=await c.directContact(client,current,id);
+      if(context.email===current.email)f.conflict('A contact cannot use your own mailbox.','Un contact ne peut pas utiliser votre propre boîte.');
+      const {rows:[duplicate]}=await client.query("SELECT id FROM arty_crm.sales_record WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 AND id<>$2 LIMIT 1",[context.email,id]);
+      if(duplicate)f.conflict('Duplicate customer email. Review the contact records.','Courriel client en double. Vérifiez les dossiers.');
+      const {rows:[old]}=await client.query('SELECT * FROM '+watches+' WHERE user_id=$1 AND opportunity_id=$2 FOR UPDATE',[current.id,id]);
+      if(old&&!matches(old,context)){
+        await client.query('DELETE FROM '+messages+' m USING '+threads+' t WHERE m.user_id=t.user_id AND m.thread_id=t.provider_id AND t.user_id=$1 AND t.opportunity_id=$2',[current.id,id]);
+        await client.query('DELETE FROM '+threads+' WHERE user_id=$1 AND opportunity_id=$2',[current.id,id]);
       }
-      const {rows:[old]}=await client.query(`SELECT * FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2 FOR UPDATE`,[person.id,id]);
-      if(old&&!matches(old,context)) {
-        await client.query(`DELETE FROM ${messages} m USING ${threads} t WHERE m.user_id=t.user_id AND m.thread_id=t.provider_id
-          AND t.user_id=$1 AND t.opportunity_id=$2`,[person.id,id]);
-        await client.query(`DELETE FROM ${threads} WHERE user_id=$1 AND opportunity_id=$2`,[person.id,id]);
+      const {rows:[row]}=await client.query("INSERT INTO "+watches+" (user_id,opportunity_id,contact_id,contact_email,active,sync_state) VALUES ($1,$2,$2,$3,true,'pending') ON CONFLICT(user_id,opportunity_id) DO UPDATE SET contact_id=excluded.contact_id,contact_email=excluded.contact_email,active=true,sync_state='pending',next_sync_at=now(),lease_until=NULL,lease_token=NULL WHERE NOT "+watches+".active OR "+watches+".contact_email<>excluded.contact_email RETURNING *",[current.id,id,context.email]);
+      await client.query("UPDATE "+watches+" w SET active=true,sync_state='healthy',lease_until=NULL,lease_token=NULL FROM arty_crm.sales_record r WHERE w.user_id=$1 AND w.contact_id=$2 AND w.contact_email=$3 AND w.opportunity_id=r.id AND r.kind='opportunity' AND r.contact_id=$2 AND r.archived_at IS NULL AND NOT w.active AND ($4 OR r.owner_user_id=ANY($5::text[])) AND EXISTS(SELECT 1 FROM "+threads+" t WHERE t.user_id=w.user_id AND t.opportunity_id=w.opportunity_id)",[current.id,id,context.email,current.scope.all,people(current)]);
+      if(soon){
+        const {rows:[next]}=await client.query('UPDATE '+watches+' SET next_sync_at=now() WHERE user_id=$1 AND opportunity_id=$2 RETURNING *',[current.id,id]);
+        return status(next);
       }
-      const {rows:[saved]}=await client.query(`INSERT INTO ${watches} (user_id,opportunity_id,contact_id,contact_email,active,sync_state)
-        VALUES ($1,$2,$3,$4,$5,$6)
-        ON CONFLICT(user_id,opportunity_id) DO UPDATE SET contact_id=excluded.contact_id,contact_email=excluded.contact_email,
-          active=excluded.active,sync_state=excluded.sync_state,next_sync_at=now(),lease_until=NULL,lease_token=NULL RETURNING *`,
-      [person.id,id,context.contact.id,context.email,input.active,input.active?'pending':'paused']);
-      if(input.active){
-        const people=[person.id,...person.scope.people.map(p=>p.id)];
-        await client.query(`UPDATE ${threads} t SET opportunity_id=$2 FROM ${watches} w
-          JOIN arty_crm.sales_record r ON r.id=w.opportunity_id
-          WHERE t.user_id=w.user_id AND t.opportunity_id=w.opportunity_id AND w.user_id=$1 AND w.opportunity_id<>$2
-          AND w.contact_id=$3 AND w.contact_email=$4 AND NOT w.active
-          AND (r.kind='contact' OR $5) AND ($6 OR r.owner_user_id=ANY($7::text[]))`,
-        [person.id,id,context.contact.id,context.email,Boolean(context.direct),person.scope.all,people]);
-      }
-      return status(saved);
+      return status(row||old);
     });
   }
 
-  async function runSoon(person,id) {
+  async function provision(){
+    const {rows:accounts}=await pool.query("SELECT user_id FROM arty_crm.workspace_connection WHERE status='connected' AND 'sync'=ANY(features) ORDER BY user_id");
+    for(const account of accounts){
+      let person;
+      try{person=(await connections.linked(account.user_id,'sync')).person;}catch{continue;}
+      // Bounded discovery; no access to unrelated mail or unassigned records.
+      const {rows}=await pool.query("SELECT c.id,c.details->>'email' AS email FROM arty_crm.sales_record c LEFT JOIN "+watches+" w ON w.user_id=$1 AND w.opportunity_id=c.id WHERE c.kind='contact' AND c.archived_at IS NULL AND ($2 OR c.owner_user_id=ANY($3::text[])) AND c.details->>'email'<>$4 AND coalesce(c.details->>'email','')<>'' AND NOT EXISTS(SELECT 1 FROM arty_crm.sales_record dup WHERE dup.kind='contact' AND dup.archived_at IS NULL AND dup.details->>'email'=c.details->>'email' AND dup.id<>c.id) AND (w.user_id IS NULL OR NOT w.active OR w.contact_email<>c.details->>'email') ORDER BY c.updated_at DESC,c.id LIMIT 16",[person.id,person.scope.all,people(person),person.email]);
+      for(const row of rows){
+        try{c.mailbox(row.email);await ensureContact(person,row.id);}catch(error){if(!(error instanceof f.SalesError))throw error;}
+      }
+    }
+  }
+
+  async function detail(person,context){
+    const link=await connections.status(person.id);
+    if(link.status!=='connected'||!link.syncAllowed||!link.features.includes('sync'))return {watch:status(null),threads:[]};
+    const {rows:[row]}=await pool.query('SELECT * FROM '+watches+' WHERE user_id=$1 AND opportunity_id=$2',[person.id,context.contact.id]);
+    const {rows}=await pool.query('SELECT t.provider_id AS id,t.subject,t.unread,t.updated_at AS "updatedAt" FROM '+threads+' t JOIN '+watches+' w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id JOIN arty_crm.sales_record r ON r.id=w.opportunity_id WHERE t.user_id=$1 AND w.contact_id=$2 AND w.contact_email=$3 AND w.active AND r.archived_at IS NULL AND (r.id=$2 OR r.contact_id=$2) AND ($4 OR r.owner_user_id=ANY($5::text[])) ORDER BY t.updated_at DESC,t.provider_id LIMIT 60',[person.id,context.contact.id,context.email,person.scope.all,people(person)]);
+    return {watch:matches(row,context)&&row.active?status(row):{active:true,state:'pending',lastSyncedAt:null},threads:rows};
+  }
+
+  async function setWatch(person,id,input){
+    if(typeof input.active!=='boolean')f.invalid();
+    if(!input.active)f.conflict('Manage Gmail synchronization in Google Workspace settings.','Gérez la synchronisation dans les paramètres Google Workspace.');
+    return runSoon(person,id);
+  }
+
+  async function runSoon(person,id){
     await connections.linked(person.id,'sync');
     const context=await c.salesContact(pool,person,id,true);
-    const {rows:[row]}=await pool.query(`UPDATE ${watches} SET next_sync_at=now() WHERE user_id=$1 AND opportunity_id=$2
-      AND active AND contact_email=$3 AND contact_id=$4 RETURNING *`,[person.id,id,context.email,context.contact.id]);
-    if(!row)f.missing();
-    return status(row);
+    return ensureContact(person,context.contact.id,true);
   }
 
   async function conversation(person,id,providerId,mark=false) {
@@ -85,8 +86,10 @@ function sync(pool,connections) {
     await connections.linked(person.id,'sync');
     const context=await c.salesContact(pool,person,id,true);
     const filter=`FROM ${threads} t JOIN ${watches} w ON t.user_id=w.user_id AND t.opportunity_id=w.opportunity_id
-      WHERE t.user_id=$1 AND t.opportunity_id=$2 AND t.provider_id=$3 AND w.active AND w.contact_email=$4 AND w.contact_id=$5`;
-    const {rows:[head]}=await pool.query('SELECT t.subject,t.unread '+filter,[person.id,id,providerId,context.email,context.contact.id]);
+      JOIN arty_crm.sales_record r ON r.id=w.opportunity_id
+      WHERE t.user_id=$1 AND t.provider_id=$2 AND w.active AND w.contact_email=$3 AND w.contact_id=$4
+      AND r.archived_at IS NULL AND (r.id=$4 OR r.contact_id=$4) AND ($5 OR r.owner_user_id=ANY($6::text[]))`;
+    const {rows:[head]}=await pool.query('SELECT t.subject,t.unread '+filter,[person.id,providerId,context.email,context.contact.id,person.scope.all,people(person)]);
     if(!head)f.missing();
     const {rows}=await pool.query(`SELECT provider_id AS id,direction,provider_date AS date,headers,snippet,attachments FROM ${messages}
       WHERE user_id=$1 AND thread_id=$2 ORDER BY provider_date DESC,provider_id LIMIT 80`,[person.id,providerId]);
@@ -104,16 +107,6 @@ function sync(pool,connections) {
     return {archived};
   }
 
-  async function ambiguous(person,email) {
-    const users=[person.id,...person.scope.people.map(p=>p.id)];
-    const {rows:[{count}]}=await pool.query(`SELECT count(*)::int AS count FROM arty_crm.sales_record o
-      JOIN arty_crm.sales_record p ON p.id=o.contact_id
-      WHERE o.kind='opportunity' AND o.archived_at IS NULL AND p.kind='contact' AND p.archived_at IS NULL
-        AND p.details->>'email'=$1 AND ($2 OR (o.owner_user_id=ANY($3::text[]) AND p.owner_user_id=ANY($3::text[])))`,
-    [email,person.scope.all,users]);
-    return count!==1;
-  }
-
   function chooseMessages(item,owner,contact) {
     return (item.messages||[]).map(c.metadata).filter(Boolean).filter(meta=>{
       const h=meta.headers;
@@ -124,6 +117,10 @@ function sync(pool,connections) {
   }
 
   async function refreshThread(watch,person,id) {
+    const {rows:[existing]}=await pool.query('SELECT t.opportunity_id,w.contact_id,w.contact_email,w.active,r.archived_at,r.owner_user_id,r.contact_id AS linked_contact FROM '+threads+' t JOIN '+watches+' w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id JOIN arty_crm.sales_record r ON r.id=w.opportunity_id WHERE t.user_id=$1 AND t.provider_id=$2',[person.id,id]);
+    if(existing&&(!matches(existing,{contact:{id:watch.contact_id},email:watch.contact_email})||!existing.active||existing.archived_at||
+      (existing.opportunity_id!==watch.contact_id&&existing.linked_contact!==watch.contact_id)||!person.scope.owns({ownerUserId:existing.owner_user_id})))return;
+    const recordId=existing?.opportunity_id||watch.opportunity_id;
     const options={guard:user=>active(watch,user)};
     const params=new URLSearchParams([['format','metadata'],...['From','To','Cc','Subject','Message-ID','References'].map(value=>['metadataHeaders',value])]);
     let result;
@@ -146,10 +143,12 @@ function sync(pool,connections) {
       const {rows:[locked]}=await client.query(`SELECT * FROM ${watches} WHERE user_id=$1 AND opportunity_id=$2 AND active FOR UPDATE`,
         [person.id,watch.opportunity_id]);
       if(!locked||locked.contact_email!==watch.contact_email||locked.lease_token!==watch.lease_token)return;
+      const context=await c.salesContact(client,connections.checkMember(person.id),recordId,true);
+      if(context.contact.id!==watch.contact_id||context.email!==watch.contact_email)return;
       const {rowCount}=await client.query(`INSERT INTO ${threads} (user_id,provider_id,opportunity_id,subject,updated_at,last_synced_at)
         VALUES ($1,$2,$3,$4,$5,now()) ON CONFLICT(user_id,provider_id) DO UPDATE
         SET subject=excluded.subject,updated_at=greatest(${threads}.updated_at,excluded.updated_at),last_synced_at=now()
-        WHERE ${threads}.opportunity_id=excluded.opportunity_id`,[person.id,id,watch.opportunity_id,selected[0].headers.subject,selected[0].date]);
+        WHERE ${threads}.opportunity_id=excluded.opportunity_id`,[person.id,id,recordId,selected[0].headers.subject,selected[0].date]);
       if(!rowCount)return;
       let reply=false;
       for(const msg of fresh){
@@ -160,16 +159,17 @@ function sync(pool,connections) {
       }
       if(reply){
         await client.query(`UPDATE ${threads} SET unread=true WHERE user_id=$1 AND provider_id=$2`,[person.id,id]);
-        await writeHistory(client,{actorId:person.id},watch.opportunity_id,'workspaceReply');
+        await writeHistory(client,{actorId:person.id},recordId,'workspaceReply');
       }
     });
   }
 
   async function process() {
     if(!google.config()?.syncAllowed)return;
+    await provision();
     const {rows:[watch]}=await pool.query(`WITH candidate AS (SELECT w.user_id,w.opportunity_id FROM ${watches} w
       JOIN arty_crm.workspace_connection c ON c.user_id=w.user_id
-      WHERE w.active AND w.next_sync_at<=now() AND (w.lease_until IS NULL OR w.lease_until<now()) AND c.status='connected' AND 'sync'=ANY(c.features)
+      WHERE w.active AND w.opportunity_id=w.contact_id AND w.next_sync_at<=now() AND (w.lease_until IS NULL OR w.lease_until<now()) AND c.status='connected' AND 'sync'=ANY(c.features)
       ORDER BY w.next_sync_at FOR UPDATE OF w SKIP LOCKED LIMIT 1)
       UPDATE ${watches} w SET lease_until=now()+interval '8 minutes',lease_token=gen_random_uuid() FROM candidate
       WHERE w.user_id=candidate.user_id AND w.opportunity_id=candidate.opportunity_id RETURNING w.*`);
@@ -177,18 +177,17 @@ function sync(pool,connections) {
     let state='healthy';
     try {
       const person=connections.checkMember(watch.user_id);
-      const context=await active(watch,person);
-      const {rows}=await pool.query(`SELECT provider_id FROM ${threads} WHERE user_id=$1 AND opportunity_id=$2
-        ORDER BY last_synced_at ASC NULLS FIRST LIMIT 4`,[person.id,watch.opportunity_id]);
-      const ids=new Set(rows.map(row=>row.provider_id));
-      if(!context.direct&&await ambiguous(person,watch.contact_email)) state='ambiguous';
-      else {
+      await active(watch,person);
+      const {rows:[duplicate]}=await pool.query("SELECT id FROM arty_crm.sales_record WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 AND id<>$2 LIMIT 1",[watch.contact_email,watch.contact_id]);
+      if(duplicate){state='ambiguous';}
+      else{
+        const {rows}=await pool.query('SELECT t.provider_id FROM '+threads+' t JOIN '+watches+' w ON w.user_id=t.user_id AND w.opportunity_id=t.opportunity_id JOIN arty_crm.sales_record r ON r.id=w.opportunity_id WHERE t.user_id=$1 AND w.contact_id=$2 AND w.contact_email=$3 AND w.active AND r.archived_at IS NULL AND (r.id=$2 OR r.contact_id=$2) AND ($4 OR r.owner_user_id=ANY($5::text[])) ORDER BY t.last_synced_at ASC NULLS FIRST LIMIT 4',[person.id,watch.contact_id,watch.contact_email,person.scope.all,people(person)]);
+        const ids=new Set(rows.map(row=>row.provider_id));
         const query='newer_than:14d {from:'+watch.contact_email+' to:'+watch.contact_email+'}';
-        const found=await connections.request(person.id,'sync','/threads?'+new URLSearchParams({q:query,maxResults:'6',includeSpamTrash:'false'}),
-          {guard:user=>active(watch,user)});
+        const found=await connections.request(person.id,'sync','/threads?'+new URLSearchParams({q:query,maxResults:'6',includeSpamTrash:'false'}),{guard:user=>active(watch,user)});
         for(const item of (found.threads||[]).slice(0,6))if(c.providerId.test(item.id||''))ids.add(item.id);
+        for(const id of ids)await refreshThread(watch,person,id);
       }
-      for(const id of ids)await refreshThread(watch,person,id);
     } catch(error) { state=error instanceof f.SalesError&&error.status===404?'paused':'attention'; }
     await pool.query(`UPDATE ${watches} SET sync_state=$4,last_synced_at=CASE WHEN $4 IN ('healthy','ambiguous') THEN now() ELSE last_synced_at END,
       active=CASE WHEN $4='paused' THEN false ELSE active END,lease_until=NULL,lease_token=NULL,next_sync_at=now()+interval '10 minutes'
