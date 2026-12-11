@@ -7,7 +7,7 @@
 
   function productCategoryIds(kit = {}) {
     const ids = uniqueNumericIds(kit.categoryIds);
-    const primary = Number(kit.categoryId);
+    const primary = kit.categoryId==null||kit.categoryId===''?NaN:Number(kit.categoryId);
     if (Number.isFinite(primary) && !ids.includes(primary)) ids.unshift(primary);
     return ids;
   }
@@ -199,6 +199,6 @@
     }
   }
 
-  if (document.readyState === 'complete') install();
-  else window.addEventListener('load', install);
+  // The Admin adapters now load synchronously after app.js and i18n-admin.js.
+  install();
 })();

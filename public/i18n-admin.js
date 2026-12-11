@@ -90,23 +90,4 @@ collectAdminProductRows=function(){
   }
   return result;
 };
-/* Load admin enhancements in a deterministic order. */
-(() => {
-  const queue=[
-    ['product-admin-enhancements.js?v=20261205-catalog-copy','artyProductAdminEnhancements'],
-    ['studio-admin.js?v=20260924-studio-2','artyStudioAdminEnhancements'],
-    ['commerce-client.js?v=20261205-publish','artyCommerceEnhancements'],
-    ['commerce-profile-fix.js','artyCommerceProfileEnhancement'],
-    ['admin-management-enhancements.js?v=20260918-admin-scale-3','artyAdminManagementEnhancements'],
-    ['discount-enhancements.js?v=20261204-agreements','artyDiscountExperience'],
-    ['admin-access-control.js?v=20261210-admin-launch-v2','artyStaffAccessControl']
-  ];
-  const next=()=>{
-    const item=queue.shift();if(!item)return;
-    const [src,dataKey]=item;
-    if(document.querySelector(`script[data-${dataKey.replace(/[A-Z]/g,m=>'-'+m.toLowerCase())}]`)){next();return}
-    const script=document.createElement('script');
-    script.src=src;script.async=false;script.dataset[dataKey]='true';script.onload=next;script.onerror=next;document.head.append(script);
-  };
-  next();
-})();
+// Enhancement scripts are loaded explicitly by index.html before the Admin shell.

@@ -105,8 +105,13 @@ function installExtensionRoutes(app){
   if(app.__artyExtensionsInstalled)return;app.__artyExtensionsInstalled=true;
   marketingInsights.install(app,{adminOnly,readDb});
   app.get('/api/studio-config',(req,res)=>res.json(getStudioConfig()));
-  app.get('/api/admin/studio-config',adminOnly,(req,res)=>res.json(getStudioConfig()));
-  app.put('/api/admin/studio-config',adminOnly,(req,res)=>{const db=readDb(),config=normalizeStudioConfig(req.body||{});db.studioConfig=config;writeDb(db);res.json({success:true,config})});
+  const studioVersion=config=>require('node:crypto').createHash('sha256').update(JSON.stringify(config)).digest('hex');
+  app.get('/api/admin/studio-config',adminOnly,(req,res)=>{const config=getStudioConfig();res.set('Cache-Control','no-store');res.json({...config,revision:studioVersion(config)});});
+  app.put('/api/admin/studio-config',adminOnly,(req,res)=>{
+    const db=readDb(),previous=normalizeStudioConfig(db.studioConfig||DEFAULT_STUDIO_CONFIG);
+    if(req.body?.expectedRevision!==undefined&&req.body.expectedRevision!==studioVersion(previous))return res.status(409).json({error:requestLanguage(req)==='fr'?'Configuration modifiée. Rechargez le Studio.':'Configuration changed. Reload Studio.'});
+    const config=normalizeStudioConfig(req.body||{});db.studioConfig=config;writeDb(db);res.json({success:true,config,revision:studioVersion(config)});
+  });
   app.get('/api/commerce-config',(req,res)=>res.json(getCommerceConfig()));
   app.get('/api/admin/commerce-config',adminOnly,(req,res)=>res.json(getCommerceConfig()));
   app.put('/api/admin/commerce-config',adminOnly,(req,res)=>{const db=readDb(),config=commerceCore.normalizeCommerceConfig(req.body||{});db.commerceConfig=config;writeDb(db);res.json({success:true,config})});

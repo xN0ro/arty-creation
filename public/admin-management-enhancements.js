@@ -339,15 +339,16 @@
   }
 
   const originalRenderKits=window.renderAdminKits;
-  if(typeof originalRenderKits==='function')window.renderAdminKits=function(...args){const result=originalRenderKits.apply(this,args);enhanceProducts();return result};
+  if(typeof originalRenderKits==='function')window.renderAdminKits=function(...args){const result=originalRenderKits.apply(this,args);if(!window.ARTYAdminCatalog)enhanceProducts();return result};
   const originalInventory=window.renderAdminInventory;
-  if(typeof originalInventory==='function')window.renderAdminInventory=function(...args){const result=originalInventory.apply(this,args);enhanceInventory();return result};
+  if(typeof originalInventory==='function')window.renderAdminInventory=function(...args){const result=originalInventory.apply(this,args);if(!window.ARTYAdminCatalog)enhanceInventory();return result};
   const originalOrders=window.renderAdminOrders;
   if(typeof originalOrders==='function')window.renderAdminOrders=function(...args){const result=originalOrders.apply(this,args);enhanceOrders();return result};
   const originalEditKit=window.editKit;
   if(typeof originalEditKit==='function')window.editKit=function(id,...args){
     productEditorOpen=true;
     const result=originalEditKit.call(this,id,...args);
+    if(window.ARTYAdminCatalog)return result;
     const editor=document.getElementById('adminProductEditor')||document.querySelector('#adminKitsPanel .admin-product-editor');
     if(editor){editor.hidden=false;setTimeout(()=>editor.scrollIntoView({behavior:'smooth',block:'start'}),20)}
     const cancel=document.getElementById('cancelKit');if(cancel){cancel.style.display='inline-flex';cancel.textContent=tr('Fermer','Close');cancel.onclick=window.closeAdminProductEditor}

@@ -1,6 +1,6 @@
 # Website Admin / CRM separation
 
-Status: Phase 2 shell implementation committed; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
+Status: Phase 3 catalog and inventory implementation committed; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
 
 ## Ownership
 
@@ -46,3 +46,6 @@ Existing Render service arty-crm-staging-y704 is suspended and tracks feature/ar
 
 ## Phase 2 implementation notes
 The responsive Admin shell and bilingual navigation registry are in public/admin-shell.js and public/admin-shell.css. Existing panel IDs and specialized editors are retained as compatibility adapters; legacy Orders, Support and Team access are grouped under Transition tools. Public event requests are still retained within the existing events panel until phase 4. The shipping/tax screen is a read-only preview until phase 5; Studio is listed only when its existing adapter is available. The new website-overview endpoint returns counts and bounded public event/stock-alert projections, not orders or customer data. Main and Render production are not changed. Complete authorization migration, live visual testing, analytics overview refinement and removal of obsolete adapters remain for later phases.
+
+## Phase 3 implementation notes
+Dedicated product editing mode preserves all existing product field IDs, options, translations, bulk previews and shared templates. Categories use searchable cards and the existing bilingual editor. Stock workspace reads a bounded projection and existing movement history; adjustments use the original stock write endpoint with explicit expected-state checks, integer quantities and reasons. No stock migration or changes to checkout/restock behavior. Studio retains stable option IDs and inactive options, saves a draft only on explicit confirmation, and checks the revision from its existing config endpoint. Deterministic loading fixes the previous asynchronous adapter order and restores the existing shipping/tax editor. Remaining: run full regression and browser/role tests; move featured-products ownership to Website in phase 5; complete public-event and CRM separation in later phases.

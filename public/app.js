@@ -1423,7 +1423,7 @@ async function uploadCategoryImage(input){
     const response=await artyFetch('/api/admin/product-images',{method:'POST',headers:authH(),body:JSON.stringify({fileName:file.name,dataUrl})});
     const data=await response.json().catch(()=>({}));if(!active())return;
     if(!response.ok||typeof data.url!=='string')throw new Error(data.error||I18n.t('Téléversement impossible'));
-    document.getElementById('aCatImg').value=data.url;refreshCategoryImagePreview();
+    document.getElementById('aCatImg').value=data.url;refreshCategoryImagePreview();window.ARTYAdminCatalog?.markDirty();
     status.textContent=I18n.t('Image ajoutée. Cliquez sur Sauvegarder pour enregistrer la catégorie.');
   }catch(error){if(active()){status.textContent='';showToast(error.message||I18n.t('Téléversement impossible'),'error');}}
   finally{if(active()){input.disabled=false;input.value='';save.disabled=false;}}
@@ -1449,7 +1449,7 @@ function resetCatForm(){
   if(categorySaving)return;cancelCategoryImageUpload();['editCatId','aCatName','aCatImg'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('catFormTitle').textContent=I18n.t('Ajouter une Catégorie');document.getElementById('cancelCat').style.display='none';refreshCategoryImagePreview();
 }
-async function deleteCat(id){if(!confirm(I18n.t('Supprimer?')))return;await artyFetch(`/api/admin/categories/${id}`,{method:'DELETE',headers:authH()});showToast(I18n.t('Supprimé'),'success');await loadCategories();loadAdminData()}
+async function deleteCat(id){if(!confirm(I18n.t('Supprimer?')))return;try{const r=await artyFetch(`/api/admin/categories/${encodeURIComponent(id)}`,{method:'DELETE',headers:authH()});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||I18n.t('Erreur'));showToast(I18n.t('Supprimé'),'success');await loadAdminData()}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}}
 
 
 function renderAdminEvents(){
@@ -1572,8 +1572,8 @@ async function loadAdminDiscounts(){try{adminDiscounts=await(await artyFetch('/a
 async function loadAdminBundleDeals(){try{adminBundleDealRules=await(await artyFetch('/api/admin/bundle-deals',{headers:authH()})).json();bundleDealRules=adminBundleDealRules}catch{adminBundleDealRules=[]}}
 async function loadAdminRefunds(){try{adminRefunds=await(await artyFetch('/api/admin/refunds',{headers:authH()})).json()}catch{adminRefunds=[]}}
 async function loadAdminAnnouncement(){try{siteAnnouncement=await(await artyFetch('/api/admin/announcement',{headers:authH()})).json();renderSiteAnnouncement()}catch{siteAnnouncement={enabled:false,message:''}}}
-async function loadAdminKits(){try{const r=await artyFetch('/api/admin/kits',{headers:authH()});if(!r.ok)throw new Error();allKits=await r.json()}catch{await loadKits()}}
-async function loadAdminProductTemplates(){try{const r=await artyFetch('/api/admin/product-templates',{headers:authH()});if(!r.ok)throw new Error();adminProductTemplates=await r.json()}catch{adminProductTemplates=[]}}
+async function loadAdminKits(strict=false){try{const r=await artyFetch('/api/admin/kits',{headers:authH(),cache:'no-store'});if(!r.ok)throw new Error('Catalog unavailable');const rows=await r.json();if(!Array.isArray(rows))throw new Error('Invalid catalog');allKits=rows}catch(error){if(strict)throw error;await loadKits()}}
+async function loadAdminProductTemplates(strict=false){try{const r=await artyFetch('/api/admin/product-templates',{headers:authH(),cache:'no-store'});if(!r.ok)throw new Error('Templates unavailable');const rows=await r.json();if(!Array.isArray(rows))throw new Error('Invalid templates');adminProductTemplates=rows}catch(error){if(strict)throw error;adminProductTemplates=[]}}
 
 async function loadAdminData(){
   try{
@@ -1940,11 +1940,17 @@ async function uploadAdminProductImage(file){
 }
 async function uploadAdminProductImages(input){
   const files=Array.from(input.files||[]),status=document.getElementById('aKitUploadStatus');if(!files.length)return;
+  const editor=input.closest('.admin-product-editor');
+  const editId=document.getElementById('editKitId')?.value;
+  const active=()=>input.isConnected&&editor&&!editor.hidden&&document.getElementById('editKitId')?.value===editId;
+
   if(files.some(file=>file.size>10*1024*1024)){showToast(I18n.t('Chaque image doit faire moins de 10 Mo'),'error');input.value='';return}
   input.disabled=true;if(status)status.textContent=I18n.msg`Téléversement de ${files.length} image${files.length>1?'s':''}...`;
   try{
     for(const file of files){
       const d=await uploadAdminProductImage(file);
+      if(!active())return;
+      window.ARTYAdminCatalog?.markDirty();
       const empty=Array.from(document.querySelectorAll('.aKitImageUrl')).find(field=>!field.value.trim());
       if(empty){empty.value=d.url;refreshAdminImagePreview(empty)}else addAdminProductRow('images',{url:d.url});
     }
@@ -2015,7 +2021,11 @@ function renderAdminKits(){
   ArtyProductAdmin.mount(panel);
   ArtyProductAdmin.updateEditor();
 }
+let adminProductSaving=false;
 async function saveKit(){
+  if(adminProductSaving)return;
+  const editor=document.querySelector('#adminKitsPanel .admin-product-editor');
+  if(editor?.querySelector('#aKitImageUpload:disabled'))return showToast(I18n.t('Téléversement en cours...'),'error');
   const eid=document.getElementById('editKitId').value,details=collectAdminProductRows();
   const canInventory=currentUser?.role==='admin'||(Array.isArray(currentUser?.permissions)&&currentUser.permissions.includes('inventory'));
   const p={name:document.getElementById('aKitName').value.trim(),price:document.getElementById('aKitPrice').value,compareAtPrice:document.getElementById('aKitCompare').value,description:document.getElementById('aKitDesc').value,shortDesc:document.getElementById('aKitShortDesc').value,categoryId:parseInt(document.getElementById('aKitCat').value),images:details.images,includedItems:details.includedItems,sizeOptions:details.sizeOptions,addOns:details.addOns,featured:document.getElementById('aKitFeatured').checked};
@@ -2027,7 +2037,10 @@ async function saveKit(){
   p.defaultSizeId=document.getElementById('aKitDefaultSize')?.value||'';
   if(canInventory)Object.assign(p,{stockQty:document.getElementById('aKitStockQty')?.value??'',lowStockThreshold:document.getElementById('aKitLowStock')?.value??'',inStock:document.getElementById('aKitStock')?.checked!==false});
   if(!p.name||!p.price)return showToast(I18n.t('Nom et prix requis'),'error');
-  try{const r=await artyFetch(eid?`/api/admin/kits/${eid}`:'/api/admin/kits',{method:eid?'PUT':'POST',headers:authH(),body:JSON.stringify(p)});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');showToast(eid?I18n.t('Produit modifié!'):I18n.t('Produit ajouté!'),'success');await loadAdminData()}catch{showToast(I18n.t('Erreur'),'error')}
+  adminProductSaving=true;
+  const controls=[...editor.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)')];
+  controls.forEach(node=>node.disabled=true);
+  try{const r=await artyFetch(eid?`/api/admin/kits/${eid}`:'/api/admin/kits',{method:eid?'PUT':'POST',headers:authH(),body:JSON.stringify(p)});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');window.ARTYAdminCatalog?.markSaved();showToast(eid?I18n.t('Produit modifié!'):I18n.t('Produit ajouté!'),'success');await loadAdminData()}catch{showToast(I18n.t('Erreur'),'error')}finally{adminProductSaving=false;controls.forEach(node=>node.disabled=false)}
 }
 function editKit(id){
   const k=allKits.find(x=>String(x.id)===String(id));if(!k)return;
@@ -3219,14 +3232,14 @@ async function loadWebsiteAdminSection(tab){
     }
     case 'kits':
       requirePermission('products');
-      await Promise.all([loadAdminKits(),loadAdminProductTemplates(),loadCategories()]);
+      await Promise.all([loadAdminKits(true),loadAdminProductTemplates(true),window.ARTYAdminCatalog.loadCategories()]);
       renderAdminKits();break;
     case 'inventory':
       requirePermission('inventory');
-      await loadAdminKits();renderAdminInventory();break;
+      await window.ARTYAdminCatalog.loadInventory();break;
     case 'categories':
       requirePermission('categories');
-      await loadCategories();renderAdminCategories();break;
+      await window.ARTYAdminCatalog.loadCategories();renderAdminCategories();break;
     case 'discounts':
       requirePermission('promotions');
       await Promise.all([loadAdminDiscounts(),loadAdminKits(),loadCategories()]);renderAdminDiscounts();break;
@@ -3248,9 +3261,8 @@ async function loadWebsiteAdminSection(tab){
       await loadAdminAnnouncement();renderAdminAnnouncement();break;
     case 'commerce':{
       requirePermission('settings');
-      const response=await artyFetch('/api/admin/commerce-config',{headers:authH(),cache:'no-store'});
-      if(!response.ok)throw Error('Store settings unavailable');
-      window.ARTYWebsiteAdmin.renderCommerce(await response.json());break;
+      if(!window.ARTYCommerceAdmin)throw Error('Store settings editor unavailable');
+      await window.ARTYCommerceAdmin.load();break;
     }
     case 'orders':
       requirePermission('orders');
@@ -3259,7 +3271,11 @@ async function loadWebsiteAdminSection(tab){
       if(!Array.isArray(adminRefunds))adminRefunds=[];
       renderAdminOrders();break;
     // Specialized editors retain their existing permission-checked activation loaders.
-    case 'support':case 'marketing':case 'tutorials':case 'legal':case 'reviews':case 'access':case 'studio':case 'crm':break;
+    case 'studio':
+      requirePermission('products');
+      if(!window.ARTYStudioAdmin)throw Error('Studio editor unavailable');
+      await window.ARTYStudioAdmin.load();break;
+    case 'support':case 'marketing':case 'tutorials':case 'legal':case 'reviews':case 'access':case 'crm':break;
   }
 }
 async function loadAdminData(){

@@ -13,7 +13,7 @@
 
   let artyStudioConfig = JSON.parse(JSON.stringify(FALLBACK_CONFIG));
   let studioAdminEditingId = 'canvas';
-  let studioConfigLoaded = false;
+  let studioConfigLoaded = false, studioRevision='', studioSaving=false, studioDraft=null;
   const studioTemplateImages = new Map();
 
   const moneyNumber = value => Math.max(0, Number(value) || 0);
@@ -34,7 +34,7 @@
     return (product?.options || []).filter(option => option.active !== false && selected.includes(String(option.id)));
   }
   function normalizeClientConfig(config) {
-    if (!config || !Array.isArray(config.products) || !config.products.length) return clone(FALLBACK_CONFIG);
+    if (!config || !Array.isArray(config.products)) return clone(FALLBACK_CONFIG);
     return config;
   }
   function syncLegacyStudioValues() {
@@ -56,16 +56,19 @@
       if (!Array.isArray(designStudioState.studioOptions)) designStudioState.studioOptions = [];
     }
   }
-  async function loadStudioConfig(admin = false) {
+  async function loadStudioConfig(admin = false,strict=false) {
     try {
       const response = await artyFetch(admin ? '/api/admin/studio-config' : '/api/studio-config', {headers: admin ? authH() : undefined});
       if (!response.ok) throw new Error('Studio configuration unavailable');
-      artyStudioConfig = normalizeClientConfig(await response.json());
+      const data=await response.json();
+      if(admin){studioRevision=String(data.revision||'');studioDraft=null;}
+      artyStudioConfig = normalizeClientConfig(data);
       studioConfigLoaded = true;
       syncLegacyStudioValues();
       if ((location.hash || '').startsWith('#/studio') && typeof renderDesignStudioPage === 'function') renderDesignStudioPage();
       return artyStudioConfig;
     } catch (error) {
+      if(strict)throw error;
       console.warn('ARTY Studio configuration:', error.message || error);
       artyStudioConfig = normalizeClientConfig(artyStudioConfig);
       syncLegacyStudioValues();
@@ -150,7 +153,7 @@
     return (artyStudioConfig.products || []).map(product => `<option value="${safeAttr(product.id)}" ${String(product.id)===String(selected)?'selected':''}>${safeText(product.nameFr || product.id)}${product.active===false?' — '+safeText(I18n.t('Inactif')):''}</option>`).join('');
   }
   function studioAdminSizeRow(size={}) {
-    return `<div class="studio-admin-repeat-row" data-studio-size>
+    return `<div class="studio-admin-repeat-row" data-studio-size data-row-id="${safeAttr(size.id||'')}">
       <input data-size-fr placeholder="Format FR, ex: 12 oz" value="${safeAttr(size.labelFr||'')}">
       <input data-size-en placeholder="Size EN, e.g. 12 oz" value="${safeAttr(size.labelEn||'')}">
       <div class="admin-price-input"><span>$</span><input data-size-price type="number" min="0" step="0.01" value="${safeAttr(size.price??'')}"></div>
@@ -158,11 +161,11 @@
     </div>`;
   }
   function studioAdminOptionRow(option={}) {
-    return `<div class="studio-admin-repeat-row" data-studio-option>
+    return `<div class="studio-admin-repeat-row" data-studio-option data-row-id="${safeAttr(option.id||'')}">
       <input data-option-fr placeholder="Option FR" value="${safeAttr(option.labelFr||'')}">
       <input data-option-en placeholder="Option EN" value="${safeAttr(option.labelEn||'')}">
       <div class="admin-price-input"><span>+$</span><input data-option-price type="number" min="0" step="0.01" value="${safeAttr(option.priceDelta??0)}"></div>
-      <button type="button" onclick="this.closest('[data-studio-option]').remove()">×</button>
+      <label class="studio-option-active"><input type="checkbox" data-option-active ${option.active!==false?'checked':''}> ${safeText(I18n.t('Actif'))}</label><button type="button" aria-label="${safeAttr(I18n.t('Retirer'))}" onclick="this.closest('[data-studio-option]').remove()">×</button>
     </div>`;
   }
   function studioAdminPreview(product) {
@@ -173,8 +176,8 @@
     if(!canManageStudioAdmin())return;
     ensureStudioAdminScaffold();
     const panel = document.getElementById('adminStudioPanel'); if(!panel)return;
-    let product = (artyStudioConfig.products || []).find(item=>String(item.id)===String(studioAdminEditingId)) || artyStudioConfig.products?.[0];
-    if (!product) { artyStudioConfig = clone(FALLBACK_CONFIG); product=artyStudioConfig.products[0]; }
+    let product = studioDraft || (artyStudioConfig.products || []).find(item=>String(item.id)===String(studioAdminEditingId)) || artyStudioConfig.products?.[0];
+    if(!product){panel.innerHTML=I18n.html`<div class="admin-form-card"><h3>Aucun modèle</h3><button type="button" class="btn btn-orange" onclick="newAdminStudioProduct()">+ Nouveau modèle</button></div>`;return;}
     studioAdminEditingId = product.id;
     const productCards = (artyStudioConfig.products || []).map(item => `<button type="button" class="studio-admin-product-card ${String(item.id)===String(product.id)?'active':''}" onclick="editAdminStudioProduct('${safeAttr(item.id)}')"><span>${studioAdminPreview(item)}</span><div><strong>${safeText(item.nameFr||item.id)}</strong><small>${safeText(item.nameEn||'')} · ${item.active===false?I18n.t('Inactif'):I18n.t('Actif')}</small></div></button>`).join('');
     panel.innerHTML=I18n.html`<div class="studio-admin-heading"><div><span>Studio ARTY</span><h3>Produits et modèles personnalisables</h3><p>Gérez les prix, formats, options et gabarits proposés aux clients dans le Studio.</p></div><button class="btn btn-orange" type="button" onclick="newAdminStudioProduct()">+ Nouveau modèle</button></div>
@@ -191,11 +194,12 @@
         <div class="admin-product-savebar"><div><strong>Configuration Studio</strong><span>Les changements seront utilisés par le Studio client dès l’enregistrement.</span></div><div>${product.id!=='canvas'&&product.id!=='bag'?`<button class="btn btn-ghost" type="button" onclick="deleteAdminStudioProduct()">Supprimer</button>`:''}<button class="btn btn-orange" type="button" onclick="saveAdminStudioProduct()">Enregistrer</button></div></div>
       </section></div>`;
   };
-  window.editAdminStudioProduct = function(id){studioAdminEditingId=id;renderAdminStudio();};
+  window.editAdminStudioProduct = function(id){if(studioSaving||!window.ARTYAdminCatalog?.canLeave())return;studioDraft=null;studioAdminEditingId=id;renderAdminStudio();};
   window.newAdminStudioProduct = function(){
+    if(studioSaving||!window.ARTYAdminCatalog?.canLeave())return;
     const id=`template-${Date.now()}`;
-    artyStudioConfig.products.push({id,type:'template',active:true,nameFr:'Nouveau produit',nameEn:'New product',descriptionFr:'',descriptionEn:'',templateImage:'',basePrice:29.99,extraImagePrice:0,sizes:[{id:'standard',labelFr:'Standard',labelEn:'Standard',price:29.99}],options:[],printArea:{x:25,y:25,w:50,h:50}});
-    studioAdminEditingId=id;renderAdminStudio();
+    studioDraft={id,type:'template',active:true,nameFr:'Nouveau produit',nameEn:'New product',descriptionFr:'',descriptionEn:'',templateImage:'',basePrice:29.99,extraImagePrice:0,sizes:[{id:'standard',labelFr:'Standard',labelEn:'Standard',price:29.99}],options:[],printArea:{x:25,y:25,w:50,h:50}};
+    studioAdminEditingId=id;renderAdminStudio();window.ARTYAdminCatalog?.markDirty();
   };
   window.addAdminStudioSize = function(){document.getElementById('studioSizesList')?.insertAdjacentHTML('beforeend',studioAdminSizeRow({labelFr:'',labelEn:'',price:0}));};
   window.addAdminStudioOption = function(){document.getElementById('studioOptionsList')?.insertAdjacentHTML('beforeend',studioAdminOptionRow({labelFr:'',labelEn:'',priceDelta:0}));};
@@ -207,21 +211,43 @@
   };
   window.removeStudioTemplateImage=function(){const field=document.getElementById('studioTemplateImage');if(field)field.value='';const preview=document.getElementById('studioTemplatePreview');if(preview)preview.innerHTML='<div class="studio-admin-template-placeholder">Template</div>';};
   function readStudioAdminRows(){
-    const sizes=Array.from(document.querySelectorAll('#studioSizesList [data-studio-size]')).map((row,index)=>({id:slug(row.querySelector('[data-size-fr]')?.value||row.querySelector('[data-size-en]')?.value)||`size-${index+1}`,labelFr:row.querySelector('[data-size-fr]')?.value.trim()||'',labelEn:row.querySelector('[data-size-en]')?.value.trim()||'',price:moneyNumber(row.querySelector('[data-size-price]')?.value)})).filter(size=>size.labelFr||size.labelEn);
-    const options=Array.from(document.querySelectorAll('#studioOptionsList [data-studio-option]')).map((row,index)=>({id:slug(row.querySelector('[data-option-fr]')?.value||row.querySelector('[data-option-en]')?.value)||`option-${index+1}`,labelFr:row.querySelector('[data-option-fr]')?.value.trim()||'',labelEn:row.querySelector('[data-option-en]')?.value.trim()||'',priceDelta:moneyNumber(row.querySelector('[data-option-price]')?.value),active:true})).filter(option=>option.labelFr||option.labelEn);
+    const sizes=Array.from(document.querySelectorAll('#studioSizesList [data-studio-size]')).map((row,index)=>({id:row.dataset.rowId||('size-'+crypto.randomUUID().slice(0,12)),labelFr:row.querySelector('[data-size-fr]')?.value.trim()||'',labelEn:row.querySelector('[data-size-en]')?.value.trim()||'',price:moneyNumber(row.querySelector('[data-size-price]')?.value)})).filter(size=>size.labelFr||size.labelEn);
+    const options=Array.from(document.querySelectorAll('#studioOptionsList [data-studio-option]')).map((row,index)=>({id:row.dataset.rowId||('option-'+crypto.randomUUID().slice(0,12)),labelFr:row.querySelector('[data-option-fr]')?.value.trim()||'',labelEn:row.querySelector('[data-option-en]')?.value.trim()||'',priceDelta:moneyNumber(row.querySelector('[data-option-price]')?.value),active:row.querySelector('[data-option-active]')?.checked!==false})).filter(option=>option.labelFr||option.labelEn);
     return {sizes,options};
   }
   window.saveAdminStudioProduct=async function(){
-    const id=document.getElementById('studioProductId')?.value||studioAdminEditingId,product=(artyStudioConfig.products||[]).find(item=>String(item.id)===String(id));if(!product)return;
+    if(studioSaving||!studioRevision||document.querySelector('#adminStudioPanel input[type=file]:disabled'))return;
+    const id=document.getElementById('studioProductId')?.value||studioAdminEditingId;
+    const current=studioDraft||(artyStudioConfig.products||[]).find(item=>String(item.id)===String(id));if(!current)return;
+    const product=clone(current);
     const nameFr=document.getElementById('studioProductNameFr')?.value.trim()||'',nameEn=document.getElementById('studioProductNameEn')?.value.trim()||'';if(!nameFr||!nameEn)return showToast(I18n.t('Ajoutez le nom français et anglais'),'error');
     const rows=readStudioAdminRows();if(!rows.sizes.length)return showToast(I18n.t('Ajoutez au moins un format avec son prix'),'error');
     Object.assign(product,{active:document.getElementById('studioProductActive')?.checked!==false,nameFr,nameEn,descriptionFr:document.getElementById('studioProductDescFr')?.value.trim()||'',descriptionEn:document.getElementById('studioProductDescEn')?.value.trim()||'',type:product.id==='canvas'?'canvas':product.id==='bag'?'bag':document.getElementById('studioProductType')?.value||'template',templateImage:document.getElementById('studioTemplateImage')?.value.trim()||'',basePrice:moneyNumber(document.getElementById('studioProductBasePrice')?.value),extraImagePrice:moneyNumber(document.getElementById('studioProductExtraImage')?.value),sizes:rows.sizes,options:rows.options,printArea:{x:Number(document.getElementById('studioPrintX')?.value)||0,y:Number(document.getElementById('studioPrintY')?.value)||0,w:Number(document.getElementById('studioPrintW')?.value)||50,h:Number(document.getElementById('studioPrintH')?.value)||50}});
-    try{const response=await artyFetch('/api/admin/studio-config',{method:'PUT',headers:authH(),body:JSON.stringify(artyStudioConfig)});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Erreur'));artyStudioConfig=normalizeClientConfig(data.config||artyStudioConfig);syncLegacyStudioValues();renderAdminStudio();showToast(I18n.t('Studio sauvegardé'),'success')}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}
+    if(rows.sizes.length>20||rows.options.length>30)return showToast(I18n.t('Erreur'),'error');
+    const next=clone(artyStudioConfig);next.products=next.products.filter(item=>item.id!==product.id);
+    const index=artyStudioConfig.products.findIndex(item=>item.id===product.id);
+    next.products.splice(index<0?next.products.length:index,0,product);
+    if(next.products.length>40)return showToast(I18n.t('Erreur'),'error');
+    await saveConfig(next,product.id);
   };
+  async function saveConfig(next,selected){
+    if(studioSaving||!studioRevision)return;studioSaving=true;
+    const controls=[...document.querySelectorAll('#adminStudioPanel button:not(:disabled),#adminStudioPanel input:not(:disabled),#adminStudioPanel textarea:not(:disabled),#adminStudioPanel select:not(:disabled)')];controls.forEach(node=>node.disabled=true);
+    try{
+      const response=await artyFetch('/api/admin/studio-config',{method:'PUT',headers:authH(),body:JSON.stringify({...next,expectedRevision:studioRevision})});
+      const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||I18n.t('Erreur'));
+      artyStudioConfig=normalizeClientConfig(data.config);studioRevision=String(data.revision||'');studioDraft=null;studioAdminEditingId=selected;
+      window.ARTYAdminCatalog?.markSaved();syncLegacyStudioValues();renderAdminStudio();showToast(I18n.t('Studio sauvegardé'),'success');
+    }catch(error){showToast(error.message||I18n.t('Erreur'),'error');}
+    finally{studioSaving=false;controls.forEach(node=>node.disabled=false);}
+  }
   window.deleteAdminStudioProduct=async function(){
-    const product=(artyStudioConfig.products||[]).find(item=>String(item.id)===String(studioAdminEditingId));if(!product||['canvas','bag'].includes(product.id))return;if(!confirm(I18n.msg`Supprimer le modèle « ${product.nameFr} »?`))return;
-    artyStudioConfig.products=artyStudioConfig.products.filter(item=>String(item.id)!==String(product.id));studioAdminEditingId=artyStudioConfig.products[0]?.id||'canvas';
-    try{const response=await artyFetch('/api/admin/studio-config',{method:'PUT',headers:authH(),body:JSON.stringify(artyStudioConfig)});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Erreur'));artyStudioConfig=normalizeClientConfig(data.config||artyStudioConfig);renderAdminStudio();showToast(I18n.t('Modèle supprimé'),'success')}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}
+    if(studioSaving)return;
+    if(studioDraft){if(!window.ARTYAdminCatalog?.canLeave())return;studioDraft=null;renderAdminStudio();return;}
+    const product=(artyStudioConfig.products||[]).find(item=>String(item.id)===String(studioAdminEditingId));if(!product||['canvas','bag'].includes(product.id))return;
+    if(!confirm(I18n.msg`Supprimer le modèle « ${product.nameFr} »?`))return;
+    const next=clone(artyStudioConfig);next.products=next.products.filter(item=>item.id!==product.id);
+    await saveConfig(next,next.products[0]?.id||'');
   };
 
   // ---------- Customer Studio: make products dynamic ----------
@@ -299,7 +325,7 @@
   if(originalSwitchAdminTab)switchAdminTab=function(tab,button){ensureStudioAdminScaffold();const studioPanel=document.getElementById('adminStudioPanel');if(tab==='studio'){if(!canManageStudioAdmin())return;closeAdminOrderDetail?.();document.querySelectorAll('.admin-tab').forEach(item=>item.classList.remove('active'));button?.classList.add('active');document.querySelectorAll('[id^="admin"][id$="Panel"]').forEach(panel=>panel.style.display='none');if(studioPanel)studioPanel.style.display='block';renderAdminStudio();return}const result=originalSwitchAdminTab.call(this,tab,button);if(studioPanel)studioPanel.style.display='none';return result};
 
   const originalLoadAdminData=typeof loadAdminData==='function'?loadAdminData:null;
-  if(originalLoadAdminData)loadAdminData=async function(...args){const result=await originalLoadAdminData.apply(this,args);ensureStudioAdminScaffold();if(canManageStudioAdmin()){await loadStudioConfig(true);renderAdminStudio()}enhanceEventImageUploader();return result};
+  if(originalLoadAdminData)loadAdminData=async function(...args){const result=await originalLoadAdminData.apply(this,args);ensureStudioAdminScaffold();if(!window.ARTYWebsiteAdmin&&canManageStudioAdmin()){await loadStudioConfig(true);renderAdminStudio()}enhanceEventImageUploader();return result};
 
   function injectStudioAdminStyles(){
     if(document.getElementById('artyStudioAdminStyles'))return;const style=document.createElement('style');style.id='artyStudioAdminStyles';style.textContent=`
@@ -315,6 +341,7 @@
   injectStudioAdminStyles();
   ensureStudioAdminScaffold();
   syncLegacyStudioValues();
-  const boot=()=>loadStudioConfig(canManageStudioAdmin()).then(()=>{ensureStudioAdminScaffold();if(canManageStudioAdmin())renderAdminStudio();enhanceEventImageUploader()});
+  window.ARTYStudioAdmin={load:async()=>{if(!canManageStudioAdmin())throw Error('Forbidden');await loadStudioConfig(true,true);ensureStudioAdminScaffold();},saving:()=>studioSaving};
+  const boot=()=>{ensureStudioAdminScaffold();enhanceEventImageUploader();if(!window.ARTYWebsiteAdmin||location.hash!=='#/admin')return loadStudioConfig(false);};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
 })();

@@ -3596,6 +3596,18 @@ app.get('/api/admin/analytics', adminOnly, (req, res) => {
   res.json(computeAdminAnalytics(readDB()));
 });
 
+app.get('/api/admin/inventory/workspace',adminOnly,(req,res)=>{
+  const db=readDB();res.set('Cache-Control','no-store');
+  res.json(require('./admin-inventory-workspace').projectInventory(db,kit=>enrichPublicKit(kit,db)));
+});
+app.get('/api/admin/inventory/history',adminOnly,(req,res)=>{
+  const id=String(req.query.kitId||'');
+  if(!/^\d{1,16}$/.test(id))return res.sendStatus(400);
+  const db=readDB();
+  if(!(db.kits||[]).some(kit=>String(kit.id)===id))return res.sendStatus(404);
+  res.set('Cache-Control','no-store');
+  res.json(require('./admin-inventory-workspace').projectHistory(db,id));
+});
 app.get('/api/admin/inventory', adminOnly, (req, res) => {
   const db = readDB();
   res.json((db.kits || []).map(k => enrichPublicKit(k, db)).sort((a,b) => Number(a.stockQty ?? 999999) - Number(b.stockQty ?? 999999)));
@@ -3607,6 +3619,10 @@ app.post('/api/admin/kits/:id/inventory', adminOnly, (req, res) => {
   const kit = (db.kits || []).find(k => k.id === kitId);
   if (!kit) return res.status(404).json({ error: I18n.t('Kit non trouvé') });
   const mode = String(req.body.mode || 'adjust');
+  if(req.body.expectedStock!==undefined){
+    const check=require('./admin-inventory-workspace').validateAdjustment(kit,getStockQty(kit),req.body);
+    if(check.status)return res.status(check.status).json({error:check.error});
+  }
   const qty = parseInt(req.body.quantity);
   if (!Number.isFinite(qty)) return res.status(400).json({ error: I18n.t('Quantité invalide') });
   const before = Number.isFinite(Number(kit.stockQty)) ? Number(kit.stockQty) : 0;
@@ -3615,7 +3631,7 @@ app.post('/api/admin/kits/:id/inventory', adminOnly, (req, res) => {
   kit.inStock = after > 0;
   kit.updatedAt = new Date().toISOString();
   db.inventoryMovements = db.inventoryMovements || [];
-  db.inventoryMovements.push({ id: Date.now(), kitId, kitName: kit.name, type: mode, quantity: mode === 'set' ? after - before : qty, before, after, reason: String(req.body.reason || I18n.t('Ajustement admin')), createdAt: new Date().toISOString(), by: req.session.email || 'admin' });
+  db.inventoryMovements.push({ id: Date.now(), kitId, kitName: kit.name, type: mode, quantity: after - before, before, after, reason: String(req.body.reason || I18n.t('Ajustement admin')).slice(0,300), createdAt: new Date().toISOString(), by: req.session.email || 'admin' });
   writeDB(db);
   res.json({ success: true, kit: enrichPublicKit(kit, db) });
 });

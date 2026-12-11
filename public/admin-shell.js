@@ -27,7 +27,7 @@ const icons={home:'M3 10l9-7 9 7v10h-6v-6H9v6H3z',grid:'M3 3h7v7H3zM14 3h7v7h-7z
 function icon(name,parent){const ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','1.7');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');const p=document.createElementNS(ns,'path');p.setAttribute('d',icons[name]||icons.arrow);s.append(p);parent.append(s);}
 function button(parent,label,action,{cls='',glyph,active=false}={}){const node=el('button',parent,{cls});if(glyph)icon(glyph,node);el('span',node,{text:label});if(active)node.setAttribute('aria-current','page');node.addEventListener('click',action);return node;}
 function legacyButton(key){return [...root.querySelectorAll('.admin-tabs .admin-tab')].find(node=>node.dataset.adminTabKey===key||String(node.getAttribute('onclick')||'').match(/switchAdminTab\(['"]([^'"]+)/)?.[1]===key);}
-const available=key=>key!=='studio'||Boolean(legacyButton(key));
+const available=key=>key!=='studio'||Boolean(window.ARTYStudioAdmin);
 let selected='',overview=null,busy=false,failed='',entered=false,revision=0;
 const queryKey=()=>{const q=new URLSearchParams(location.search);return q.get('staff')==='access'?'access':q.get('adminTab')||'';};
 function activeKey(){return resolve(actor(),selected||queryKey(),available);}
@@ -105,12 +105,14 @@ async function load(key){
 }
 async function refresh(){
   const key=activeKey();selected=key;const marker=++revision;
+  if(!key){if(entered){hidePanels();paint();notice();}return;}
   const ok=await load(key);
   if(marker!==revision)return;
   if(entered){paint();if(!ok){hidePanels();notice(T('Impossible de charger cette section. Réessayez.','Unable to load this section. Please try again.'),true);}}
 }
 async function activate(key,skipLoad=false){
   if(!allowed(key)||busy||location.hash!=='#/admin')return;
+  if(!skipLoad&&key!==selected&&window.ARTYAdminCatalog&&!window.ARTYAdminCatalog.canLeave())return;
   if(key==='crm')return window.ARTYCRM?.openAdmin();
   selected=key;urlFor(key);closeMenu();busy=true;paint();notice(T('Chargement…','Loading…'));const marker=++revision;
   try{
@@ -119,6 +121,7 @@ async function activate(key,skipLoad=false){
     if(!ok){hidePanels();notice(T('Impossible de charger cette section. Réessayez.','Unable to load this section. Please try again.'),true);return;}
     const node=legacyButton(key);
     if(!node){hidePanels();notice(T('Section indisponible.','Section unavailable.'),true);return;}
+    hidePanels();
     await Promise.resolve(originalSwitch.call(window,key,node));
     if(key==='dashboard')renderOverview();
     if(registry.get(key).group.id==='transition')notice(T('Outil conservé temporairement pendant le transfert vers le CRM.','This tool is temporarily retained during the CRM migration.'));
@@ -128,7 +131,7 @@ async function activate(key,skipLoad=false){
   finally{busy=false;paint();}
 }
 async function enter(){entered=true;const key=activeKey();if(!key){hidePanels();paint();notice();return;}await activate(key,true);}
-function leave(){if(!entered&&!selected)return;entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
+function leave(){if(!entered&&!selected)return;window.ARTYAdminCatalog?.reset();entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
 window.switchAdminTab=function(key,button,...args){
   if(key==='crm')return originalSwitch.call(this,key,button,...args);
   if(registry.has(key))return activate(key);

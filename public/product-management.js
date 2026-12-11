@@ -63,9 +63,9 @@
       const optionCount = ArtyProducts.options(kit.addOns,'addon').length;
       const link = kit.optionTemplateName && `${kit.optionTemplateName}${kit.optionOverrides?.length ? ' · '+tr('Personnalisé','Overrides') : ''}`;
       return `<tr>
-        <td class="pm-check"><input type="checkbox" value="${Number(kit.id)}" data-pick${selected.has(kit.id) ? ' checked' : ''} aria-label="${attr(tr('Sélectionner','Select')+' '+name)}"></td>
+        <td class="pm-check"><input type="checkbox" value="${Number(kit.id)}" data-pick${selected.has(Number(kit.id)) ? ' checked' : ''} aria-label="${attr(tr('Sélectionner','Select')+' '+name)}"></td>
         <td class="pm-product"><div class="pm-product-wrap"><img src="${attr(productImageList(kit)[0])}" width="46" height="46" alt="" loading="lazy">
-          <div><strong>${h(name)}</strong>${link ? `<small>${h(link)}</small>` : ''}</div></div></td>
+          <div><button type="button" class="pm-product-name" data-edit="${Number(kit.id)}">${h(name)}</button>${link ? `<small>${h(link)}</small>` : ''}</div></div></td>
         <td class="pm-categories">${h(categories.join(', ') || tr('Sans catégorie','Uncategorized'))}</td>
         <td class="pm-config">${sizes.length ? `<span>${h(sizes.join(' · '))}</span>` : ''}
           <small>${h(optionCount === 1 ? tr('1 option','1 option') : `${optionCount} ${tr('options','options')}`)}</small></td>
@@ -448,9 +448,9 @@
   function mount(panel) {
     workspace = panel.querySelector('[data-product-workspace]');
     if (!workspace) return;
-    const currentIds = new Set(catalog().map(kit => kit.id));
+    const currentIds = new Set(catalog().map(kit => Number(kit.id)));
     for (const id of selected) if (!currentIds.has(id)) selected.delete(id);
-    workspace.innerHTML = `<header class="pm-heading"><h3>${tr('Produits','Products')}</h3>
+    workspace.innerHTML = `<header class="pm-heading"><div><h3>${tr('Catalogue de produits','Product catalog')}</h3><p class="pm-catalog-count">${catalog().length} ${tr('produits au catalogue','products in catalog')}</p></div>
       <div class="pm-controls"><button type="button" class="pm-button" data-templates>${tr('Modèles d’options','Option templates')}</button>
       <button type="button" class="pm-button pm-primary" data-new>${tr('Ajouter un produit','Add product')}</button></div></header>
       <div class="pm-filters">
@@ -466,12 +466,12 @@
         <button type="button" class="pm-button" data-clear>${tr('Effacer la sélection','Clear selection')}</button>
         <button type="button" class="pm-button pm-primary" data-bulk>${tr('Modifier en groupe','Bulk edit')}</button>
       </div></details>
-      <table class="pm-table"><thead><tr>
+      <div class="pm-table-scroll"><table class="pm-table"><thead><tr>
         <th scope="col"><input type="checkbox" data-pick-page aria-label="${tr('Sélectionner cette page','Select this page')}"></th>
         <th scope="col">${tr('Produit','Product')}</th><th scope="col">${tr('Catégorie','Category')}</th>
         <th scope="col">${tr('Configuration','Configuration')}</th><th scope="col">${tr('Prix','Price')}</th>
         <th scope="col">${tr('Statut','Status')}</th><th scope="col"><span class="pm-sr-only">${tr('Actions','Actions')}</span></th>
-      </tr></thead><tbody></tbody></table>
+      </tr></thead><tbody></tbody></table></div>
       <footer class="pm-pagination"><span data-results aria-live="polite"></span><div>
         <button type="button" class="pm-button" data-prev aria-label="${tr('Page précédente','Previous page')}">‹</button>
         <span data-page></span><button type="button" class="pm-button" data-next aria-label="${tr('Page suivante','Next page')}">›</button></div></footer>`;
@@ -504,8 +504,8 @@
       if (!button) return;
       if (button.matches('[data-prev]')) settings.page -= 1;
       else if (button.matches('[data-next]')) settings.page += 1;
-      else if (button.matches('[data-select-filtered]')) matchingProducts().forEach(kit => selected.add(kit.id));
-      else if (button.matches('[data-select-all]')) catalog().forEach(kit => selected.add(kit.id));
+      else if (button.matches('[data-select-filtered]')) matchingProducts().forEach(kit => selected.add(Number(kit.id)));
+      else if (button.matches('[data-select-all]')) catalog().forEach(kit => selected.add(Number(kit.id)));
       else if (button.matches('[data-clear]')) selected.clear();
       else if (button.matches('[data-edit]')) { editKit(Number(button.dataset.edit)); return; }
       else if (button.matches('[data-duplicate]')) { openDuplicate(catalog().find(kit => kit.id === Number(button.dataset.duplicate))); return; }
@@ -592,6 +592,7 @@
   function showEditor() {
     const editor = document.querySelector('#adminKitsPanel .admin-product-editor');
     if (!editor) return;
+    if(window.ARTYAdminCatalog)return window.ARTYAdminCatalog.openProduct(editor);
     editor.hidden = false;
     editor.scrollIntoView({block:'start'});
     editor.querySelector('#aKitName')?.focus({preventScroll:true});
@@ -599,6 +600,7 @@
 
   function hideEditor() {
     const editor = document.querySelector('#adminKitsPanel .admin-product-editor');
+    if(window.ARTYAdminCatalog)return window.ARTYAdminCatalog.closeProduct(editor);
     if (editor) editor.hidden = true;
   }
 

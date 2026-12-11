@@ -18,12 +18,12 @@
       taxes:{...FALLBACK.taxes,...(value.taxes||{})}
     };
   }
-  async function loadCommerceConfig(admin=false){
+  async function loadCommerceConfig(admin=false,strict=false){
     try{
       const response=await artyFetch(admin?'/api/admin/commerce-config':'/api/commerce-config',{headers:admin?authH():undefined});
       if(!response.ok)throw new Error('Commerce configuration unavailable');
       commerceConfig=normalizeConfig(await response.json());
-    }catch(error){console.warn('ARTY commerce configuration:',error.message||error);commerceConfig=normalizeConfig(commerceConfig)}
+    }catch(error){if(strict)throw error;console.warn('ARTY commerce configuration:',error.message||error);commerceConfig=normalizeConfig(commerceConfig)}
     return commerceConfig;
   }
 
@@ -181,7 +181,7 @@
     const result=originalSwitch.call(this,tab,button);const panel=document.getElementById('adminCommercePanel');if(panel)panel.style.display='none';return result;
   };
   const originalLoadAdminData=window.loadAdminData;
-  if(typeof originalLoadAdminData==='function')window.loadAdminData=async function(...args){const result=await originalLoadAdminData.apply(this,args);ensureCommerceAdminScaffold();if(canManageCommerceAdmin())await loadCommerceConfig(true);return result};
+  if(typeof originalLoadAdminData==='function')window.loadAdminData=async function(...args){const result=await originalLoadAdminData.apply(this,args);ensureCommerceAdminScaffold();if(!window.ARTYWebsiteAdmin&&canManageCommerceAdmin())await loadCommerceConfig(true);return result};
   const originalRenderCart=window.renderCartItems;
   if(typeof originalRenderCart==='function')window.renderCartItems=function(...args){const result=originalRenderCart.apply(this,args);updateCartShipping();return result};
   const originalRenderCheckout=window.renderCheckoutPage;
@@ -191,6 +191,7 @@
   const originalAdminOrder=window.openAdminOrderDetail;
   if(typeof originalAdminOrder==='function')window.openAdminOrderDetail=function(orderId,...args){const result=originalAdminOrder.call(this,orderId,...args),order=(adminOrders||[]).find(item=>String(item.id)===String(orderId));if(order)setTimeout(()=>addOrderCommerceRows(order,'.admin-order-detail-totals'),0);return result};
 
+  window.ARTYCommerceAdmin={load:async()=>{if(!canManageCommerceAdmin())throw Error('Forbidden');await loadCommerceConfig(true,true);}};
   injectCommerceStyles();ensureCommerceAdminScaffold();
   if((location.hash||'')==='#/checkout')loadCommerceConfig(false).then(mountCheckoutCommerce);
   if(document.getElementById('cartSidebar')?.classList.contains('open'))updateCartShipping();
