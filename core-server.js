@@ -69,7 +69,7 @@ app.use(createRequestSizeGuard({
   defaultMaxBytes: 2 * 1024 * 1024,
   largeMaxBytes: 30 * 1024 * 1024,
   routeLimits: [{pattern:/^\/api\/admin\/crm\/sales\/records\/[a-f0-9-]{36}\/attachments\/?$/i,maxBytes:3*1024*1024}],
-  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/site-content/about/photos', '/api/admin/tutorials/thumbnail', '/api/orders', '/api/checkout/agreement', '/api/checkout/agreement/pdf']
+  largeRoutes: ['/api/stripe/webhook', '/api/event-requests', '/api/admin/product-images', '/api/admin/tutorials/thumbnail', '/api/orders', '/api/checkout/agreement', '/api/checkout/agreement/pdf']
 }));
 
 // Compress HTML, CSS, JavaScript, JSON and other text responses before Render
@@ -3734,44 +3734,13 @@ async function uploadProductImage(req, res) {
   }
 }
 app.post('/api/admin/product-images', adminOnly, uploadProductImage);
-app.post('/api/admin/site-content/about/photos', adminOnly, uploadProductImage);
 app.post('/api/privacy/preferences',privacyConsent.savePreferences);
 app.get('/api/site-content/about/teaser', (req, res) => {
-  const sections = about.currentAboutSections(readDB().aboutPage);
+  const sections = about.staticAboutSections();
   res.set('Cache-Control','no-cache').json({ html:about.renderTeaser(sections,req.locale) });
 });
-app.get('/api/admin/site-content/about', adminOnly, (req, res) => {
-  const entry = readDB().aboutPage;
-  res.set('Cache-Control','no-store').json({sections:about.currentAboutSections(entry),revision:entry?.revision || null});
-});
-app.put('/api/admin/site-content/about', adminOnly, (req, res) => {
-  const en = req.locale === 'en';
-  const db = readDB();
-  if (req.body?.revision !== (db.aboutPage?.revision || null)) {
-    return res.status(409).json({error:en ? 'This page was updated in another session. Reload it before saving.' :
-      'La page a été modifiée dans une autre session. Rechargez-la avant de sauvegarder.'});
-  }
-  let sections;
-  try {
-    sections = about.normalizeAboutSections(req.body?.sections,true);
-  } catch (error) {
-    if (!(error instanceof about.AboutContentError)) throw error;
-    const errors = {
-      invalidUrl:en ? 'Enter a valid local link or an HTTPS address.' : 'Entrez un lien local valide ou une adresse HTTPS.',
-      invalidText:en ? 'Fill in both languages and check the field length.' : 'Remplissez les deux langues et vérifiez la longueur du texte.',
-      invalidVisibility:en ? 'Select a visibility setting for each section.' : 'Choisissez la visibilité de chaque section.',
-      noSections:en ? 'Keep at least one About section visible.' : 'Gardez au moins une section À propos visible.'
-    };
-    return res.status(400).json({error:errors[error.message],field:error.field});
-  }
-  const previous=db.aboutPage;
-  if(previous&&previous.contentVersion!==about.contentVersion&&!db.aboutPagePreviousEdition){
-    db.aboutPagePreviousEdition=previous;
-  }
-  db.aboutPage = {sections,contentVersion:about.contentVersion,revision:crypto.randomUUID(),updatedAt:new Date().toISOString()};
-  writeDB(db);
-  res.json({sections,revision:db.aboutPage.revision});
-});
+// Retired editor: return 404 rather than the generic storefront HTML fallback.
+app.use('/api/admin/site-content/about', (req,res)=>res.sendStatus(404));
 installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
 
 function productOptionError(fr, en) {

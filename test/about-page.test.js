@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
 const { once } = require('node:events');
-const sharp = require('sharp');
 const { harness } = require('./helpers/phase-one');
 const h = harness();
 
@@ -15,7 +14,6 @@ before(async () => {
   origin = 'http://127.0.0.1:' + listener.address().port;
 });
 after(() => new Promise((resolve,reject)=>listener.close(error=>error ? reject(error) : resolve())));
-const admin = (url = '', options = {}) => h.api('/admin/site-content/about' + url,{token:h.ownerToken,...options});
 
 test('About has localized server-rendered routes, navigation, SEO, and a footer link on the homepage',async () => {
   h.seed({marketingConfig:{siteUrl:'https://test.example.test'}});
@@ -59,80 +57,34 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
   assert.equal(h.server.readDB().aboutPage,undefined);
 });
 
-test('About editor is settings-scoped and safely publishes copy, links, pictures, and visibility',async () => {
-  const productToken='only-products';
-  const editorToken='website-settings';
+test('About is static, ignores previous database drafts, and has no admin editor',async()=>{
   const db=h.server.readDB();
-  db.users.push({id:201,email:'products@example.test',role:'user',emailVerifiedAt:'2026-01-01'},
-    {id:202,email:'settings@example.test',role:'user',emailVerifiedAt:'2026-01-01'});
-  db.adminAccessGrants.push({email:'products@example.test',permissions:['products'],active:true,acceptedAt:'2026-01-01',verifiedUserId:201},
-    {email:'settings@example.test',permissions:['settings'],active:true,acceptedAt:'2026-01-01',verifiedUserId:202});
-  db.sessions.push({userId:201,email:'products@example.test',tokenHash:h.hash(productToken)},
-    {userId:202,email:'settings@example.test',tokenHash:h.hash(editorToken)});
+  const previous={revision:'old',sections:{hero:{visible:false,fr:{title:'OUTDATED CONTENT'},en:{title:'OUTDATED CONTENT'}}}};
+  db.aboutPage=previous;
   h.server.writeDB(db);
-  const route='/admin/site-content/about';
-  assert.equal((await h.api(route)).status,401);
-  assert.equal((await h.api(route,{token:productToken})).status,403);
-  assert.equal((await h.api(route+'/photos',{body:{},token:productToken})).status,403);
-  const loaded=await h.api(route,{token:editorToken});
-  assert.equal(loaded.status,200,JSON.stringify(loaded.data));
-  const image=await sharp({create:{width:40,height:30,channels:3,background:'#1b9aaa'}}).png().toBuffer();
-  const upload=await h.api(route+'/photos',{body:{dataUrl:'data:image/png;base64,'+image.toString('base64'),fileName:'about-test.png'},token:editorToken});
-  assert.equal(upload.status,200,JSON.stringify(upload.data));
-  assert.match(upload.data.url,/^\/uploads\/.+\.webp$/);
-  const sections=loaded.data.sections;
-  sections.hero.en.title='Paint & make <together>';
-  sections.hero.images[0]=upload.data.url;
-  sections.story.visible=false;
-  sections.home.en.actions[0]={label:'Meet the team',href:'/en/about?from=home'};
-  const saved=await h.api(route,{token:editorToken,method:'PUT',body:{sections,revision:loaded.data.revision}});
-  assert.equal(saved.status,200,JSON.stringify(saved.data));
-  assert.ok(saved.data.revision);
-  const en=await (await fetch(origin+'/en/about')).text();
-  assert.ok(en.includes('Paint &amp; make &lt;together&gt;'));
-  assert.doesNotMatch(en,/class="about-story about-wrap"/);
-  assert.ok(en.includes(upload.data.url));
-  const fr=await (await fetch(origin+'/a-propos')).text();
-  assert.match(fr,/<h1>L’histoire de Création Arty<\/h1>/);
-  const teaser=await h.api('/site-content/about/teaser',{headers:{'X-Arty-Language':'en'}});
-  assert.match(teaser.data.html,/Meet the team/);
-  assert.match(teaser.data.html,/href="\/en\/about\?from=home"/);
-  assert.equal((await admin('',{method:'PUT',body:{sections,revision:null}})).status,409);
-  sections.home.en.actions[0].href='//example.test/redirect';
-  const invalid=await admin('',{method:'PUT',body:{sections,revision:saved.data.revision}});
-  assert.equal(invalid.status,400,JSON.stringify(invalid.data));
-  assert.equal(invalid.data.field,'home.en.actions.0.href');
-  assert.equal((await admin()).data.sections.home.en.actions[0].href,'/en/about?from=home');
+  for(const url of ['/a-propos','/en/about']){
+    const html=await (await fetch(origin+url)).text();
+    assert.match(html,/Naira Berujanyan/);
+    assert.doesNotMatch(html,/OUTDATED CONTENT|aboutAdminHost|about-admin\.js/);
+  }
+  const route='/api/admin/site-content/about';
+  for(const [method,suffix] of [['GET',''],['PUT',''],['POST','/photos']]){
+    const response=await fetch(origin+route+suffix,{method,headers:{Authorization:'Bearer '+h.ownerToken,'Content-Type':'application/json'},...(method!=='GET'&&{body:JSON.stringify({sections:{}})})});
+    assert.equal(response.status,404);
+  }
+  assert.deepEqual(h.server.readDB().aboutPage,previous);
 });
-
-test('About remains navigable without a hero or visible homepage teaser',async () => {
-  const {data}=await admin();
-  data.sections.hero.visible=false;
-  data.sections.home.visible=false;
-  assert.equal((await admin('',{method:'PUT',body:data})).status,200);
-  const page=await (await fetch(origin+'/en/about')).text();
-  assert.match(page,/<h1 class="about-wrap about-short-heading">About us<\/h1>/);
-  assert.match(page,/<h2>Where the idea began<\/h2>/);
-  const home=await (await fetch(origin+'/en/')).text();
-  assert.doesNotMatch(home,/homeAboutTeaser|aboutTeasers|class="about-teaser"/);
-});
-
-test('founder edition replaces earlier saved copy while keeping homepage settings and subsequent edits',()=>{
+test('founder portrait uses a single static webp and no old hero image',()=>{
   const a=require('../about-page');
-  const old=a.normalizeAboutSections();
-  old.hero.fr.title='Old saved heading';
-  old.home.en.title='Custom homepage teaser';
-  const migrated=a.currentAboutSections({sections:old});
-  assert.equal(migrated.hero.fr.title,'L’histoire de Création Arty');
-  assert.equal(migrated.home.en.title,'Custom homepage teaser');
-  assert.equal(migrated.hero.images[0],'');
-  assert.match(migrated.story.fr.description,/C’est ainsi qu’est née Création Arty/);
-  assert.match(migrated.experiences.en.description,/We prepare the canvas and provide the materials and guidance/);
-  migrated.hero.images[0]='/uploads/naira-portrait.webp';
-  migrated.hero.en.title='Custom published heading';
-  const published=a.currentAboutSections({contentVersion:a.contentVersion,sections:migrated});
-  assert.equal(published.hero.en.title,'Custom published heading');
-  const html=a.renderAbout(published,'en');
+  const data=a.staticAboutSections();
+  assert.match(data.story.fr.description,/C’est ainsi qu’est née Création Arty/);
+  assert.match(data.experiences.en.description,/We prepare the canvas and provide the materials and guidance/);
+  const defaults=require('../about-content.json');
+  assert.equal(defaults.hero.images[0],'/about-media/naira-portrait.webp');
+  data.hero.images[0]=defaults.hero.images[0];
+  const html=a.renderAbout(data,'en');
   assert.match(html,/class="about-portrait"/);
-  assert.match(html,/\/uploads\/naira-portrait\.webp/);
+  assert.match(html,/src="\/about-media\/naira-portrait\.webp"/);
+  assert.doesNotMatch(html,/naira-portrait-480\.webp|painting-workshop\.webp/);
+  assert.equal(a.staticAboutSections().hero.en.title,'The Story Behind Creation Arty');
 });

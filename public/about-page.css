@@ -2,7 +2,7 @@
   width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8;
   stroke-linecap:round; stroke-linejoin:round; flex:none;
 }
-.about-page a:focus-visible, .about-admin summary:focus-visible {
+.about-page a:focus-visible {
   outline:2px solid #08717f; outline-offset:4px;
 }
 
@@ -117,28 +117,6 @@
   .about-closing .about-actions { flex-direction:column; align-items:flex-start; }
 }
 @media (max-width:1240px) { .about-page { padding-top:calc(var(--arty-header-offset, 64px) + 1.55rem); } }
-
-/* About editor uses the site's admin form controls and disclosure pattern. */
-.about-admin { margin-top:1.25rem; }
-.about-admin details { border:1px solid var(--border); border-radius:var(--r-sm); margin:.65rem 0; }
-.about-admin summary { background:var(--bg2); color:var(--text); font-weight:700; cursor:pointer; padding:.72rem 1rem; border-radius:var(--r-sm); }
-.about-admin details[open] summary { border-bottom:1px solid var(--border); }
-.about-admin-fields { padding:1rem; display:grid; gap:.9rem; }
-.about-admin-visible { display:flex; align-items:center; gap:.4rem; }
-.about-admin input[type=checkbox] { width:auto; margin:0; accent-color:#08717f; }
-.about-admin-photo, .about-admin-languages, .about-admin-action { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.8rem; }
-.about-admin-language { border:0; min-inline-size:0; display:grid; gap:.7rem; align-content:start; }
-.about-admin-language legend { font-weight:750; color:#0d6270; padding-bottom:.4rem; }
-.about-admin :is(.about-admin-photo,.about-admin-language) label { display:grid; gap:.3rem; color:var(--text-md); font-weight:600; }
-.about-admin :is(input:not([type=checkbox]),textarea) {
-  display:block; min-width:0; width:100%; border:1px solid var(--border); border-radius:var(--r-sm);
-  min-height:44px; font-size:.92rem; padding:.5rem .62rem; background:var(--card); color:var(--text);
-}
-.about-admin-controls { margin-top:1rem; display:flex; align-items:center; gap:.4rem; flex-wrap:wrap; }
-.about-admin [role=status] { padding-top:.55rem; color:#0d6270; }
-.about-admin .about-admin-error { color:#9e352b; }
-@media (max-width:780px) { .about-admin-languages { grid-template-columns:minmax(0,1fr); } }
-@media (max-width:500px) { .about-admin-photo, .about-admin-action { grid-template-columns:minmax(0,1fr); } }
 
 /* Founder edition: editorial layout, original brand palette, no generated imagery. */
 .about-founder-edition {
