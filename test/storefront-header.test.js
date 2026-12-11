@@ -37,5 +37,13 @@ test('desktop styles reserve independent nav and auth widths without changing mo
   assert.match(css,/#navbar \.nav-links\{flex:1 0 auto;min-width:max-content/);
   assert.match(css,/#navbar \.nav-auth\{flex:0 0 auto!important;min-width:max-content/);
   assert.match(mobile,/matchMedia\('\(max-width:1240px\)'\)/);
-  assert.match(html,/storefront-header\.css\?v=20261211-1/);
+  assert.match(html,/storefront-header\.css\?v=20261211-2/);
+});
+
+test('header preserves the original outlined navigation pills and the updated account controls',()=>{
+  const original=read('styles.css');
+  assert.match(original,/\.nav-links > a,\.nav-links > \.nav-item > a\{[^}]*border-radius:50px;[^}]*border:2px solid var\(--teal\)/);
+  assert.doesNotMatch(css,/#navbar \.nav-links>a,#navbar \.nav-links>\.nav-item>a\{[^}]*(?:background:|border:|border-radius:|color:)/);
+  assert.match(css,/#navbar \.nav-auth>\.nav-signup\{background:var\(--nav-accent\)/);
+  assert.match(css,/#navbar \.nav-auth>\.nav-signin\{background:transparent/);
 });
