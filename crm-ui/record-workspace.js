@@ -682,10 +682,10 @@
       if(record.archived||!record.contactId)return empty(body,T('Link an active customer contact to use integrated email.','Associez un contact client actif pour utiliser le courriel intégré.'));
       const panel=sheet(body,T('Customer communication','Communication client'),'inbox');
       const channels=element('div',panel,{class:'actions'});
-      button(channels,T('Email','Courriel'),()=>go('compose'),{icon:'inbox'});
+      button(channels,T('Email','Courriel'),()=>go('communication'),{icon:'inbox'}).setAttribute('aria-pressed',String(!['sms','call'].includes(raw)));
       if(contactDetails.phone){
-        button(channels,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
-        button(channels,T('Call','Appeler'),()=>go('call'),{icon:'phone'});
+        button(channels,T('SMS','SMS'),()=>go('sms'),{icon:'sms'}).setAttribute('aria-pressed',String(raw==='sms'));
+        button(channels,T('Call','Appeler'),()=>go('call'),{icon:'phone'}).setAttribute('aria-pressed',String(raw==='call'));
       }
       if(['sms','call'].includes(raw))return window.ARTYPhone.mountRequest(panel,record,raw);
       const quoteUrl=pendingQuote?.id===record.id?pendingQuote.url:undefined;

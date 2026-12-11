@@ -102,7 +102,9 @@
     const account=await status();
     if(!panel.isConnected)return;
     if(!account.enabled&&!account.mock){
-      element('p',panel,{class:'notice',text:T('Business phone is not connected. Configure it in Settings → Integrations.','Le téléphone professionnel n’est pas connecté. Configurez-le dans Paramètres → Intégrations.')});
+      const hint=element('div',panel,{class:'actions'});
+      element('span',hint,{class:'dim',text:T('Business phone is not connected.','Le téléphone professionnel n’est pas connecté.')});
+      button(hint,T('Integration settings','Paramètres d’intégration'),()=>navigate('integrations',true),{class:'text-button'});
       return;
     }
     const row=await channel('/conversations','POST',{recordId:record.id});
@@ -190,7 +192,7 @@
     if(current.voice)button(copy,T('Enable incoming calls in this browser','Activer les appels entrants dans ce navigateur'),
       ()=>receive().catch(error=>element('p',copy,{class:'notice',role:'alert',text:error.message})),{icon:'phone'});
     element('p',copy,{class:'dim',text:T('An administrator configures numbers and credentials on the server.','Un administrateur configure les numéros et les identifiants sur le serveur.')});
-    button(copy,T('Google Workspace','Google Workspace'),()=>navigate('workspace',true),{icon:'calendar'});
+
   }
   window.ARTYPhone={status,channel,call,receive,open,mountRequest,settings,disconnect};
 })();

@@ -462,8 +462,9 @@
 
     if(key==='templates'){
       layout.classList.add('has-conversation');center.replaceChildren();
-      button(center,T('Back to conversations','Retour aux conversations'),()=>navigate('inbox',true),{class:'button inbox-back'});
-      await window.ARTYViews.templates(center);return;
+      element('p',center,{class:'dim',text:T('Manage your email templates in Settings.','Gérez vos modèles de courriel dans les paramètres.')});
+      button(center,T('Email template settings','Paramètres des modèles de courriel'),()=>navigate('settingsTemplates',true),{class:'button primary'});
+      return;
     }
     search.onsubmit=event=>{event.preventDefault();updateViewParams({q:input.value.trim()});void load(true);};
     input.oninput=()=>{window.clearTimeout(debounce);debounce=window.setTimeout(()=>search.requestSubmit(),180);};

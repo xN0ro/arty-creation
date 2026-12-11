@@ -298,10 +298,13 @@
     }else if(active==='communication'){
       const panel=sectionBox(body,T('Customer communication','Communication client'),'inbox');
       const channels=element('div',panel,{class:'actions'});
-      if(record.email&&allowed('leads'))button(channels,T('Email','Courriel'),()=>communicate('compose'),{icon:'inbox'});
+      if(record.email&&allowed('leads')){
+        const email=button(channels,T('Email','Courriel'),()=>communicate('communication'),{icon:'inbox'});
+        email.setAttribute('aria-pressed',String(!['sms','call'].includes(detail.tab)));
+      }
       if(record.phone&&allowed('leads')){
-        button(channels,T('SMS','SMS'),()=>communicate('sms'),{icon:'sms'});
-        button(channels,T('Call','Appeler'),()=>communicate('call'),{icon:'phone'});
+        button(channels,T('SMS','SMS'),()=>communicate('sms'),{icon:'sms'}).setAttribute('aria-pressed',String(detail.tab==='sms'));
+        button(channels,T('Call','Appeler'),()=>communicate('call'),{icon:'phone'}).setAttribute('aria-pressed',String(detail.tab==='call'));
       }
       if(opportunity?.contactId&&!opportunity.archived){
         if(['sms','call'].includes(detail.tab))await window.ARTYPhone.mountRequest(panel,opportunity,detail.tab);

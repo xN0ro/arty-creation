@@ -219,6 +219,7 @@ function toggleSidebar() {
 
 function render() {
   ++pageVersion;
+  if(!currentUser)window.ARTYWorkspace?.reset?.();
   document.documentElement.lang = language;
   document.documentElement.dataset.theme = theme;
   text(document.getElementById('skip'),T('Skip to content','Aller au contenu'));

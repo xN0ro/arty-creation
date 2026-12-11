@@ -14,7 +14,7 @@ const button=(w,name)=>[...w.document.querySelectorAll('button')].find(node=>nod
 const control=(w,label)=>[...w.document.querySelectorAll('label')]
   .find(node=>node.firstElementChild?.textContent===label)?.querySelector('input,select,textarea');
 
-function setup(lang) {
+function setup(lang,connected=true) {
   const {window:w}=new JSDOM('<main id="page-admin"><nav class="admin-tabs"></nav><div class="admin-pro-container"></div></main>',
     {runScripts:'dangerously',url:'https://arty.example.test'});
   w.currentUser={role:'staff',name:'Alex',email:'rep@example.test',permissions:['leads']};
@@ -27,8 +27,8 @@ function setup(lang) {
     const request={url,method:options.method,body:options.body?JSON.parse(options.body):null};
     calls.push(request);
     let data;
-    if(url===base+'/workspace/status')data={configured:true,allowed:true,syncAllowed:true,sendEnabled:true,status:'connected',
-      email:'rep@example.test',features:['send','calendar','sync'],unread:1};
+    if(url===base+'/workspace/status')data={configured:true,allowed:true,syncAllowed:true,sendEnabled:true,status:connected?'connected':'disconnected',
+      email:connected?'rep@example.test':'',features:connected?['send','calendar','sync']:[],unread:connected?1:0};
     else if(url===base+'/records')data={records:[{id,name:'Studio opportunity'}]};
     else if(url===base+'/records/'+id)data={id,name:'Studio opportunity'};
     else if(url===rec+'/mail')data={contact:{id:'contact',name:'Sample Client',email:'client@example.test'},drafts:[],attachments:[],
@@ -89,4 +89,37 @@ test('French Workspace opens related Calendar controls and status',async()=>{
     assert(control(w,'Début (heure locale)'));
     assert(control(w,'Minutes avant le rappel'));
   }finally{w.close();}
+});
+
+
+test('embedded communication hides all connection settings and duplicate record tabs; Settings owns the connection controls',async()=>{
+ const {w}=setup('en');
+ try{
+  const host=w.document.querySelector('main');
+  await w.ARTYWorkspace.mount(host,{id,tab:'mail'});
+  assert(!w.document.querySelector('.crm-workspace-profile'));
+  assert(!button(w,'Disconnect'));
+  assert(!button(w,'Refresh connection'));
+  assert(!button(w,'Calendar'));
+  assert(!w.document.querySelector('.arty-workspace-hint'));
+  assert(button(w,'New email'));
+  host.replaceChildren();
+  await w.ARTYWorkspace.mount(host,{integration:true});
+  assert(w.document.querySelector('.crm-workspace-profile'));
+  assert(button(w,'Disconnect'));
+  assert(button(w,'Refresh connection'));
+ }finally{w.close();}
+});
+test('disconnected records show one short settings shortcut and preserve draft composition',async()=>{
+ const {w}=setup('fr',false);
+ try{
+  await w.ARTYWorkspace.mount(w.document.querySelector('main'),{id,tab:'mail'});
+  assert.equal(w.document.querySelectorAll('.arty-workspace-hint').length,1);
+  assert(button(w,'Paramètres Google Workspace'));
+  assert(!button(w,'Connecter mon compte Google'));
+  button(w,'Nouveau courriel').click();await wait();
+  assert(w.document.querySelector('dialog.arty-mail-compose[open]'));
+  assert(button(w,'Envoyer maintenant').disabled);
+  assert(!button(w,'Enregistrer le brouillon').disabled);
+ }finally{w.close();}
 });

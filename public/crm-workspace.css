@@ -131,3 +131,9 @@ dialog.arty-mail-compose::backdrop {background:#15212b80;backdrop-filter:blur(4p
  .arty-compose-signature-head {flex-wrap:wrap}
  .arty-signature-grid {grid-template-columns:1fr}
 }
+
+/* Minimal record-level status only; all configuration lives in Settings. */
+.arty-workspace-hint {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line,#dce4e7);border-radius:10px;background:var(--soft,#f4f7f8);color:var(--muted,#65727c);font-size:13px}
+.crm-workspace-detail .crm-workspace-record {gap:12px}
+.event-body .crm-workspace-detail {border:0;padding:0;background:transparent}
+.event-body .actions button[aria-pressed=true] {background:var(--selected,#e6f2f5);color:var(--accent,#137c88);border-color:var(--accent,#137c88)}

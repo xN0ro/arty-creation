@@ -104,8 +104,26 @@
     if(choice)list.value=choice;
     return list;
   }
+  function settingsLink(host){
+    return button(host,T('Google Workspace settings','Paramètres Google Workspace'),()=>window.ARTYCRM.section('workspace'));
+  }
+  function connectionHint(host,account,feature){
+    const connected=account?.status==='connected';
+    const features=account?.features||[];
+    const available=connected&&features.includes(feature)&&(feature!=='send'||account.sendEnabled);
+    if(available)return;
+    const hint=el('div',host,{className:'arty-workspace-hint',role:'status'});
+    el('span',hint,{textContent:!connected?
+      T('Google Workspace is not connected.','Google Workspace n’est pas connecté.'):
+      feature==='calendar'?T('Google Calendar access is not enabled.','L’accès à Google Agenda n’est pas activé.'):
+      T('Gmail sending is not enabled.','L’envoi via Gmail n’est pas activé.')});
+    settingsLink(hint);
+  }
   async function status() {
-    state.account=await api('/status');
+    const mount=state.mount;
+    const accountResult=await api('/status');
+    if(mount!==state.mount)return;
+    state.account=accountResult;
     if(!state.profile?.isConnected)return;
     const account=state.account;
     state.profile.replaceChildren();
@@ -163,10 +181,14 @@
 
   function recordTabs(host) {
     const top=el('div',host,{className:'crm-workspace-actions'});
-    el('h3',top,{textContent:state.ref.name});
+    if(!state.embedded){
+      el('h3',top,{textContent:state.ref.name});
+      if(state.account?.unread)el('small',top,{className:'crm-workspace-badge',textContent:T('Unread ','Non lus ')+state.account.unread});
+    }
     button(top,T('Refresh activity','Actualiser l’activité'),event=>act(event.currentTarget,async()=>{await status();await refreshRecord();}));
     const tabs=el('div',host,{className:'crm-workspace-actions'});
-    for(const [key,title] of (state.ref.direct?[]:[['mail',T('Email','Courriel')],['calendar','Calendar']])){
+    if(state.embedded||state.ref.direct)tabs.remove();
+    for(const [key,title] of (state.embedded||state.ref.direct?[]:[['mail',T('Email','Courriel')],['calendar','Calendar']])){
       button(tabs,key==='calendar'?T('Calendar','Calendrier'):title,()=>{state.tab=key;refreshRecord();},state.tab===key)
         .setAttribute('aria-pressed',String(state.tab===key));
     }
@@ -188,6 +210,7 @@
     const epoch=++state.epoch;
     state.detail.replaceChildren();
     const area=recordTabs(state.detail);
+    connectionHint(area,state.account,state.tab==='calendar'?'calendar':'send');
     try{
       const data=await api(opportunityPath()+'/'+state.tab);
       if(epoch!==state.epoch||!area.isConnected)return;
@@ -250,7 +273,8 @@
 
   function mailPanel(host,data) {
     const head=el('div',host,{className:'crm-workspace-actions'});
-    el('p',head,{textContent:data.contact.name+' · '+data.contact.email});
+    if(!state.embedded)el('p',head,{textContent:data.contact.name+' · '+data.contact.email});
+    else el('small',head,{className:'crm-workspace-email',textContent:data.contact.email});
     const editor=el('section',host,{className:'crm-workspace-editor'});
     button(head,T('New email','Nouveau courriel'),event=>act(event.currentTarget,()=>composer(editor,data)),true);
     if(data.contact.doNotContact)el('p',host,{role:'status',textContent:T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.')});
@@ -468,7 +492,16 @@
     form.noValidate=true;
     form.onsubmit=event=>{event.preventDefault();perform(async()=>{await save();report(T('Draft saved.','Brouillon enregistré.'));});};
     button(actions,T('Cancel','Annuler'),requestClose).className='arty-compose-secondary';
-    if(!sendable)el('small',footer,{textContent:record.contact.doNotContact?T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.'):T('Connect Gmail with sending permission to send. You can still save a draft.','Connectez Gmail avec l’autorisation d’envoi. Vous pouvez enregistrer un brouillon.')});
+    if(!sendable){
+      if(record.contact.doNotContact)el('small',footer,{textContent:T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.')});
+      else{
+        el('small',footer,{textContent:T('Gmail sending is unavailable. You can still save a draft.','L’envoi via Gmail est indisponible. Vous pouvez enregistrer un brouillon.')});
+        button(footer,T('Google Workspace settings','Paramètres Google Workspace'),()=>{
+          if(savedFingerprint!==fingerprint()&&!confirm(T('Leave without saving your latest changes?','Quitter sans enregistrer vos dernières modifications?')))return;
+          dismiss();window.ARTYCRM.section('workspace');
+        });
+      }
+    }
     async function submit(later){
       if(!sendable)return;
       if(!to.value.trim()||!subject.value.trim()||!editor.textContent.trim())throw new Error(T('Add a recipient, subject and message before sending.','Ajoutez un destinataire, un objet et un message avant l’envoi.'));
@@ -556,16 +589,20 @@
 
   async function mount(host,options={}) {
     state.epoch++;
+    const mount=state.mount=(state.mount||0)+1;
     state.tab||='mail';
-    state.ref=null;
+    state.ref=null;state.account=null;
+    state.embedded=Boolean(options.id);
     state.notice=el('p',host,{className:'crm-sales-notice',role:'status'});
     const panel=el('div',host,{className:'crm-workspace crm-sales'});
-    state.profile=el('section',panel,{className:'crm-workspace-profile'});
+    // Connection setup belongs exclusively to Settings > Google Workspace.
+    state.profile=options.integration?el('section',panel,{className:'crm-workspace-profile'}):null;
     if(options.integration||options.id){
       state.select=null;
       state.detail=el('article',panel,{className:'crm-workspace-detail'});
       try{
         await status();
+        if(mount!==state.mount||!panel.isConnected)return;
         if(options.id){
           state.tab=options.tab||'mail';
           state.intent=options;
@@ -582,15 +619,18 @@
     state.detail=el('article',panel,{className:'crm-workspace-detail'});
     filter.onsubmit=event=>{event.preventDefault();act(go,()=>find(search,select));};
     select.onchange=()=>{if(select.value)open(select.value).catch(error=>feedback(error.message,true));};
-    try{await status();await find(search,select);}catch(error){feedback(error.message,true);}
+    try{await status();if(mount===state.mount&&panel.isConnected)await find(search,select);}catch(error){if(mount===state.mount)feedback(error.message,true);}
   }
 
   window.addEventListener('message',event=>{
-    if(event.origin===location.origin&&event.data?.type==='ARTY_WORKSPACE_CHANGED'&&state.profile?.isConnected){
+    if(event.origin===location.origin&&event.data?.type==='ARTY_WORKSPACE_CHANGED'&&(state.profile?.isConnected||state.detail?.isConnected)){
       status().then(refreshRecord).catch(error=>feedback(error.message,true));
     }
   });
-  window.ARTYWorkspace={ mount,composeInline,signatureSettings,open:async (id,options={})=>{
+  window.ARTYWorkspace={ mount,composeInline,signatureSettings,reset:()=>{
+    if(activeComposer){activeComposer.remove();activeComposer=null;}
+    state.mount=(state.mount||0)+1;state.epoch++;state.account=null;state.ref=null;state.intent=null;
+  },open:async (id,options={})=>{
     if(window.ARTYCRM.record)return window.ARTYCRM.record('mail',id,{tab:options.compose?'compose':options.schedule?'schedule':options.tab,thread:options.threadId});
     await window.ARTYCRM.section('workspace');
     state.tab=options.tab||'mail';
