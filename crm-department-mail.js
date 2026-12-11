@@ -33,12 +33,15 @@ function department(ticket={}){
 const channel=ticket=>canonical(department(ticket));
 const permission=dep=>dep==='technical'?'support_technical':dep==='billing'?'support_billing':'support';
 const canEnter=actor=>actor?.role==='admin'||actor?.role==='staff'&&permissions.some(p=>actor.permissions?.includes(p));
-const canSee=(actor,ticket)=>actor?.role==='admin'||actor?.role==='staff'&&actor.permissions?.includes(permission(department(ticket)));
+const canSee=(actor,ticket)=>actor?.role==='admin'||actor?.role==='staff'&&(
+  actor.permissions?.includes(permission(department(ticket)))||
+  !routingEnabled()&&!ticket.department&&actor.permissions?.includes('support')
+);
 const canWork=(actor,ticket)=>canSee(actor,ticket)&&(actor.role==='admin'||!ticket.assignedTo||emailKey(ticket.assignedTo)===emailKey(actor.email));
 function assignees(db,dep){
   if(!departments.includes(dep))return [];
   return (db.users||[]).filter(user=>!user.accountDisabledAt&&ownsMailbox(user)&&
-    (isFullAdmin(db,user)||staffGrantFor(db,user)?.permissions?.includes(permission(dep))))
+    (isFullAdmin(db,user)||staffGrantFor(db,user)?.permissions?.includes(permission(dep))||!routingEnabled()&&staffGrantFor(db,user)?.permissions?.includes('support')))
     .map(user=>({email:emailKey(user.email),name:user.name||user.email}));
 }
 function outbound({sender,replyTo='info',legacyFrom,legacyReplyTo}){

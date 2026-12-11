@@ -477,7 +477,7 @@ function cleanExpiredSessions(db) {
   return db.sessions.length !== before;
 }
 
-const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_purchase_history','crm_exports','account_management','products','inventory','promotions','orders','support','events','categories','marketing','settings'];
+const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_purchase_history','crm_exports','account_management','products','inventory','promotions','orders','support','support_technical','support_billing','events','categories','marketing','settings'];
 
 function normalizeStaffPermissions(value) {
   const allowed = new Set(ADMIN_PERMISSION_KEYS);
@@ -512,7 +512,7 @@ function adminPermissionRequirement(req) {
   if (path.startsWith('crm')) return 'crm_dashboard';
   if (/^event-requests\/[^/]+\/(payment-link|quote-preview|resend-quote)$/.test(path)) return ['events','leads'];
   if (/^event-requests\/[^/]+\/refund$/.test(path)) return 'events';
-  if (path === 'notifications' || path === 'notifications/seen') return ['dashboard','orders','support','leads','events'];
+  if (path === 'notifications' || path === 'notifications/seen') return ['dashboard','orders','support','support_technical','support_billing','leads','events'];
   if (path === 'stats' || path === 'analytics') return 'dashboard';
   if (path === 'storage') return 'settings';
   if (path.startsWith('kits/') && path.endsWith('/inventory')) return 'inventory';
@@ -523,7 +523,7 @@ function adminPermissionRequirement(req) {
   if (path === 'inventory' || path.startsWith('inventory/')) return 'inventory';
   if (path.startsWith('discounts') || path.startsWith('bundle-deals')) return 'promotions';
   if (path.startsWith('orders') || path.startsWith('refunds')) return 'orders';
-  if (path.startsWith('support-requests') || path.startsWith('support/')) return 'support';
+  if (path.startsWith('support-requests') || path.startsWith('support/')) return departmentMail.permissions;
   if (path.startsWith('events') || path.startsWith('bookings') || path.startsWith('tickets') || path.startsWith('event-requests') || path.startsWith('event-options')) return 'events';
   if (path.startsWith('categories')) return method === 'GET' ? ['categories','products','promotions'] : 'categories';
   if (path.startsWith('marketing-config')) return 'marketing';
@@ -1479,7 +1479,7 @@ app.get('/api/orders/mine', auth, (req, res) => {
   res.json((db.orders||[]).filter(o=>o.userId===req.session.userId).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).map(customerOrderView));
 });
 
-const SUPPORT_TOPICS = ['commande', 'livraison', 'produit', 'paiement', 'événement', 'autre'];
+const SUPPORT_TOPICS = ['commande', 'livraison', 'produit', 'paiement', 'événement', 'autre','technique'];
 const SUPPORT_STATUSES = ['nouvelle', 'en cours', 'répondue', 'fermée'];
 const SUPPORT_PRIORITIES = ['low','normal','high','urgent'];
 function supportMessages(request) {
@@ -1504,6 +1504,8 @@ function supportAdminView(db, request) {
   ].filter(Boolean).sort();
   return {
     ...request,
+    department:departmentMail.department(request),
+    sender:departmentMail.address(departmentMail.channel(request)),
     priority:SUPPORT_PRIORITIES.includes(String(request.priority||''))?request.priority:'normal',
     assignedTo:String(request.assignedTo||''),
     internalNotes:Array.isArray(request.internalNotes)?request.internalNotes:[],
@@ -3386,34 +3388,46 @@ app.post('/api/admin/orders/mark-all-test', adminOnly, (req, res) => {
 });
 app.get('/api/admin/support-requests', adminOnly, (req, res) => {
   const db = readDB();
-  res.json((db.supportRequests || []).sort((a,b) => new Date(b.updatedAt||b.createdAt) - new Date(a.updatedAt||a.createdAt)).map(request=>supportAdminView(db,request)));
+  res.json((db.supportRequests || []).filter(ticket=>departmentMail.canSee(req.session,ticket)).sort((a,b) => new Date(b.updatedAt||b.createdAt) - new Date(a.updatedAt||a.createdAt)).map(request=>supportAdminView(db,request)));
 });
 app.get('/api/admin/support/team',adminOnly,(req,res)=>{
-  const db=readDB(),seen=new Set(),team=[];
-  for(const email of (db.adminEmails||[])){const key=String(email||'').toLowerCase();if(!key||seen.has(key))continue;seen.add(key);const user=(db.users||[]).find(item=>String(item.email||'').toLowerCase()===key);team.push({email:key,name:user?.name||key,role:'admin'})}
-  for(const grant of (db.adminAccessGrants||[])){const key=String(grant.email||'').toLowerCase();if(!key||seen.has(key)||grant.active===false||!(grant.permissions||[]).includes('support'))continue;seen.add(key);team.push({email:key,name:grant.name||key,role:'staff'})}
-  res.json(team.sort((a,b)=>a.name.localeCompare(b.name)));
+  const db=readDB(),selected=String(req.query.department||'');
+  if(selected&&!departmentMail.departments.includes(selected))return res.sendStatus(400);
+  const departments=selected?[selected]:departmentMail.departments;
+  const team=new Map();
+  for(const dep of departments)if(departmentMail.canSee(req.session,{department:dep}))
+    for(const person of departmentMail.assignees(db,dep))team.set(person.email,person);
+  res.json([...team.values()].sort((a,b)=>a.name.localeCompare(b.name)));
 });
 app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
   const db = readDB();
   const request = (db.supportRequests || []).find(item => String(item.id) === String(req.params.id));
-  if (!request) return res.status(404).json({ error: I18n.t('Demande non trouvée') });
-  if (crmEditConflict(req,request))return res.sendStatus(409);
+  if (!request||!departmentMail.canSee(req.session,request)) return res.status(404).json({ error: I18n.t('Demande non trouvée') });
+  if (crmEditConflict(req,request)||!departmentMail.canWork(req.session,request))return res.sendStatus(409);
   const now=new Date().toISOString(),previousStatus=String(request.status||'nouvelle'),previousReply=String(request.adminReply||''),previousAssignedTo=String(request.assignedTo||'');
   const status = String(req.body.status ?? request.status ?? 'nouvelle').trim().toLowerCase();
   const priority=String(req.body.priority ?? request.priority ?? 'normal').trim().toLowerCase();
-  const assignedTo=String(req.body.assignedTo ?? request.assignedTo ?? '').trim().toLowerCase().slice(0,240);
+  let assignedTo=String(req.body.assignedTo ?? request.assignedTo ?? '').trim().toLowerCase().slice(0,240);
+  const oldDepartment=departmentMail.department(request);
+  const nextDepartment=req.body.department===undefined?oldDepartment:String(req.body.department);
+  if(!departmentMail.departments.includes(nextDepartment))return res.sendStatus(400);
+  if(nextDepartment!==oldDepartment&&req.session.role!=='admin')return res.sendStatus(403);
+  if(nextDepartment!==oldDepartment&&req.body.assignedTo===undefined)assignedTo='';
+  if(req.session.role!=='admin'&&assignedTo&&assignedTo!==req.session.email)return res.sendStatus(403);
   const adminReply = String(req.body.adminReply ?? request.adminReply ?? '').trim().slice(0, 2400);
   if (!SUPPORT_STATUSES.includes(status)) return res.status(400).json({ error: I18n.t('Statut invalide') });
   if (!SUPPORT_PRIORITIES.includes(priority)) return res.status(400).json({ error: I18n.t('Priorité invalide') });
-  if(assignedTo){
-    const validAssignee=(db.adminEmails||[]).map(x=>String(x).toLowerCase()).includes(assignedTo)||(db.adminAccessGrants||[]).some(grant=>grant.active!==false&&String(grant.email||'').toLowerCase()===assignedTo&&(grant.permissions||[]).includes('support'));
-    if(!validAssignee)return res.status(400).json({error:I18n.t('Responsable support invalide')});
-  }
+  const hasReply=adminReply&&adminReply!==previousReply;
+  if(hasReply&&nextDepartment!==oldDepartment)return res.status(400).json({error:'Transfer the case before replying.'});
+  if(hasReply&&!assignedTo)assignedTo=req.session.email;
+  if(assignedTo&&!departmentMail.assignees(db,nextDepartment).some(row=>row.email===assignedTo))
+    return res.status(400).json({error:I18n.t('Responsable support invalide')});
   request.messages=Array.isArray(request.messages)?request.messages:supportMessages({...request,adminReply:previousReply});
-  request.status=status;request.priority=priority;request.assignedTo=assignedTo;request.adminReply=adminReply;request.updatedAt=now;
+  request.status=status;request.priority=priority;request.department=nextDepartment;request.assignedTo=assignedTo;request.adminReply=adminReply;request.updatedAt=now;
+  departmentMail.ensureReference(request);
   request.history=Array.isArray(request.history)?request.history:[];
   if(previousStatus!==status)request.history.push({type:'status',from:previousStatus,to:status,at:now,by:req.session.email||'admin'});
+  if(oldDepartment!==nextDepartment)request.history.push({type:'department',from:oldDepartment,to:nextDepartment,at:now,by:req.session.email||'admin'});
   if(previousAssignedTo!==assignedTo)request.history.push({type:'assignment',from:previousAssignedTo,to:assignedTo,at:now,by:req.session.email||'admin'});
   if(status==='fermée')request.closedAt=request.closedAt||now;else request.closedAt='';
   if(adminReply&&adminReply!==previousReply){
@@ -3428,7 +3442,10 @@ app.patch('/api/admin/support-requests/:id', adminOnly, async (req, res) => {
 });
 app.post('/api/admin/support-requests/:id/reply',adminOnly,async(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
-  if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
+  if(!request||!departmentMail.canSee(req.session,request))return res.status(404).json({error:I18n.t('Demande non trouvée')});
+  if(!departmentMail.canWork(req.session,request)||crmEditConflict(req,request))return res.sendStatus(409);
+  departmentMail.ensureReference(request);
+  if(!request.assignedTo)request.assignedTo=req.session.email;
   const message=String(req.body.message||'').trim().slice(0,2400);if(message.length<2)return res.status(400).json({error:I18n.t('Ajoutez une réponse')});
   const now=new Date().toISOString(),previous=request.status||'nouvelle',previousReply=String(request.adminReply||'');
   request.messages=Array.isArray(request.messages)?request.messages:supportMessages({...request,adminReply:previousReply});
@@ -3437,13 +3454,13 @@ app.post('/api/admin/support-requests/:id/reply',adminOnly,async(req,res)=>{
   request.status=SUPPORT_STATUSES.includes(String(req.body.status||''))?String(req.body.status):'répondue';
   request.repliedAt=now;request.firstResponseAt=request.firstResponseAt||now;request.updatedAt=now;
   request.history=Array.isArray(request.history)?request.history:[];request.history.push({type:'staff_reply',from:previous,to:request.status,at:now,by:req.session.email||'admin'});
-  writeDB(db);const emailResult=await sendSupportReplyEmail(request);
+  writeDB(db);const emailResult=crmEmailAllowed(req.session)?await sendSupportReplyEmail(request):{status:'disabled'};
   res.json({success:true,request:supportAdminView(db,request),emailStatus:emailResult.status});
 });
 app.post('/api/admin/support-requests/:id/note',adminOnly,(req,res)=>{
   const db=readDB(),request=(db.supportRequests||[]).find(item=>String(item.id)===String(req.params.id));
-  if(!request)return res.status(404).json({error:I18n.t('Demande non trouvée')});
-  if(crmEditConflict(req,request))return res.sendStatus(409);
+  if(!request||!departmentMail.canSee(req.session,request))return res.status(404).json({error:I18n.t('Demande non trouvée')});
+  if(!departmentMail.canWork(req.session,request)||crmEditConflict(req,request))return res.sendStatus(409);
   const body=String(req.body.note||'').trim().slice(0,2400);if(body.length<2)return res.status(400).json({error:I18n.t('Ajoutez une note')});
   const note={id:`NOTE-${Date.now().toString(36).toUpperCase()}`,body,at:new Date().toISOString(),by:req.session.email||'admin'};
   request.internalNotes=Array.isArray(request.internalNotes)?request.internalNotes:[];request.internalNotes.push(note);request.updatedAt=note.at;
