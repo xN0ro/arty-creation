@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/about-page.css?v=20261211-static-founder">
   <link rel="icon" href="logoarty.png">
   <link rel="stylesheet" href="/post-event-admin.css?v=2">
+  <link rel="stylesheet" href="/storefront-header.css?v=20261211-1">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://js.stripe.com/v3/"></script>
 </head>
@@ -59,7 +60,7 @@
     </div>
     <div class="nav-auth" id="navAuth"></div>
     </div>
-    <button type="button" class="mobile-cart-button" id="mobileCartButton" onclick="openCart()" aria-label="Panier" hidden><span id="mobileCartCount">0</span></button>
+    <button type="button" class="mobile-cart-button" id="mobileCartButton" onclick="openCart()" aria-label="Panier" hidden><span id="mobileCartCount" class="cart-count-badge" aria-hidden="true" hidden></span></button>
     <div id="languageControl"></div>
     <button type="button" class="nav-hamburger" id="hamburger" onclick="toggleMobile()" aria-label="Menu" aria-controls="navDrawer" aria-expanded="false"><span></span><span></span><span></span></button>
   </div>
@@ -600,9 +601,9 @@
 <button type="button" class="mobile-backdrop" id="mobileMenuBackdrop" onclick="closeMobileNavigation(true)" aria-label="Fermer le menu" tabindex="-1" hidden></button>
 <button type="button" class="mobile-backdrop" id="mobileFilterBackdrop" onclick="closeMobileFilters()" aria-label="Fermer les filtres" tabindex="-1" hidden></button>
 <script src="mobile-gestures.js?v=20261205-catalog-copy"></script>
-<script src="mobile.js?v=20261205-catalog-copy"></script>
+<script src="mobile.js?v=20261211-header"></script>
 <script src="product-storefront.js?v=20261204-options"></script>
-<script src="app.js?v=20261211-phase6"></script>
+<script src="app.js?v=20261211-header"></script>
 <script src="/agreements-client.js?v=20261208-confirmation"></script>
 <script src="/legal-public.js?v=20261205-publish"></script>
 <script src="/legal-admin.js?v=20261205-publish"></script>
