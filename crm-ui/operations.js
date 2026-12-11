@@ -36,8 +36,8 @@
     finally { control.disabled=false; }
   }
 
-  function taskEditor({task,linked,team,refresh}={}) {
-    const title=task?T('Edit task','Modifier la tâche'):T('New task','Nouvelle tâche');
+  function taskEditor({task,linked,team,refresh,followup=false}={}) {
+    const title=task?T('Edit task','Modifier la tâche'):followup?T('Schedule follow-up','Planifier un suivi'):T('New task','Nouvelle tâche');
     const body=openDialog(title);
     const form=element('form',body,{class:'stack'});
     const about=linked || task?.record;
@@ -45,8 +45,34 @@
     const subject=field(form,T('Task title','Titre de la tâche'),{value:task?.title,attrs:{required:'',maxlength:'180'}});
     const due=field(form,T('Due date','Date d’échéance'),{value:task?.dueOn || today(),attrs:{type:'date',required:''}});
     const memo=field(form,T('Notes','Notes'),{value:task?.note,tag:'textarea',attrs:{rows:'3',maxlength:'2000'}});
+    const scheduled=field(form,T('Schedule at a specific time','Planifier à une heure précise'),{attrs:{type:'checkbox'}});
+    scheduled.checked=Boolean(task?.schedule||followup);
+    scheduled.disabled=Boolean(task?.schedule);
+    const timing=element('div',form,{class:'fields'});
+    const localTime=value=>{
+      const d=new Date(value);
+      return Number.isFinite(+d)?new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(11,16):'09:00';
+    };
+    const time=field(timing,T('Time (local)','Heure (locale)'),{value:task?.schedule?localTime(task.schedule.startsAt):'09:00',attrs:{type:'time'}});
+    const duration=field(timing,T('Duration (minutes)','Durée (minutes)'),{value:task?.schedule?.durationMinutes??30,attrs:{type:'number',min:'1',max:'1440'}});
+    const reminder=field(timing,T('Reminder (minutes before)','Rappel (minutes avant)'),{value:task?.schedule?.reminderMinutes??15,attrs:{type:'number',min:'0',max:'10080'}});
+    const sync=field(timing,T('Sync to assigned employee’s Google Calendar','Synchroniser dans Google Agenda du responsable'),{attrs:{type:'checkbox'}});
+    sync.checked=Boolean(task?.schedule?.sync);
+    sync.disabled=Boolean(task?.schedule?.sync);
+    const syncHint=element('p',timing,{class:'dim',text:T('The CRM calendar always shows this task. Google sync requires the assigned employee’s connected calendar.','La tâche figure toujours au calendrier CRM. La synchronisation Google nécessite le calendrier connecté du responsable.')});
+    let syncTouched=false;
+    sync.onchange=()=>{syncTouched=true;};
+    if(!task?.schedule)void api(work+'/status').then(account=>{
+      if(sync.isConnected&&!syncTouched&&account.status==='connected'&&account.features?.includes('calendar'))sync.checked=true;
+    }).catch(()=>{});
+    function updateTiming(){
+      timing.hidden=!scheduled.checked;
+      for(const control of [time,duration,reminder]){control.disabled=!scheduled.checked;control.required=scheduled.checked;}
+      sync.disabled=!scheduled.checked||Boolean(task?.schedule?.sync);
+    }
+    scheduled.onchange=updateTiming;updateTiming();
     let assignee;
-    if(team?.canAssign && (!about || task?.assignee)) {
+    if(team?.canAssign && !task?.schedule && (!about || task?.assignee)) {
       assignee=field(form,T('Assignee','Responsable'),{tag:'select'});
       for(const person of team.people)element('option',assignee,{value:person.email,text:person.name});
       assignee.value=task?.assignee || currentUser.email;
@@ -60,6 +86,8 @@
         await api(salesPath+'/tasks/'+id,'PUT',{
           revision:task?.revision||0,title:subject.value,note:memo.value,dueOn:due.value,completed:Boolean(task?.completedAt),
           ...(!task&&about&&{recordId:about.id}),...(assignee&&assignee.value&&{assignee:assignee.value}),
+          ...(scheduled.checked&&{timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone||'America/Toronto',
+            schedule:{startsAt:new Date(due.value+'T'+time.value).toISOString(),durationMinutes:Number(duration.value),reminderMinutes:Number(reminder.value),sync:sync.checked}}),
         });
         dialog.close();
         if(refresh)await refresh();
@@ -102,11 +130,13 @@
         const row=element('div',panel,{class:'operation-row',id:'task-'+task.id,tabindex:'-1'});
         const name=element('div',row,{class:'row-main'});
         element('strong',name,{text:task.title});
-        element('small',name,{text:[task.record?.name,date(task.dueOn),task.assignee,task.automated&&T('Automation','Automatisation')].filter(Boolean).join(' · ')});
+        element('small',name,{text:[task.record?.name,date(task.dueOn),task.schedule&&new Intl.DateTimeFormat(T('en-CA','fr-CA'),{timeStyle:'short'}).format(new Date(task.schedule.startsAt)),task.assignee,task.automated&&T('Automation','Automatisation')].filter(Boolean).join(' · ')});
+        if(task.schedule?.sync)element('small',name,{text:({synced:T('Google Calendar synced','Synchronisé avec Google Agenda'),pending:T('Google sync pending','Synchronisation Google en attente'),attention:T('Google sync needs attention','Synchronisation Google à vérifier'),paused:T('Google sync paused','Synchronisation Google suspendue')})[task.schedule.syncState]||''});
         if(task.note)element('p',name,{class:'operation-text',text:task.note});
         const controls=element('div',row,{class:'actions'});
         if(task.record&&!record)button(controls,T('Open record','Ouvrir le dossier'),()=>window.ARTYSales.open(task.record.kind,task.record.id),{icon:'next'});
         button(controls,T('Edit','Modifier'),()=>taskEditor({task,team,refresh:redraw}));
+        if(!task.completedAt)button(controls,T('View in calendar','Voir au calendrier'),()=>navigate('calendarDay',true,null,{params:{date:task.dueOn,owner:'all'}}),{icon:'calendar'});
         const complete=button(controls,task.completedAt?T('Reopen','Rouvrir'):T('Mark complete','Terminer'),()=>submit(complete,problem,async()=>{
           await api(salesPath+'/tasks/'+task.id,'PUT',{
             revision:task.revision,title:task.title,note:task.note,dueOn:task.dueOn,completed:!task.completedAt,

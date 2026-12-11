@@ -278,25 +278,32 @@ function install(app, { adminOnly, readDb, mutateDb, resolveSession, quotePaymen
     const ctx=authorize(req);
     const {start,end,tz}=require('./crm-google-calendar-hub').rangeDates(req.query);
     const owner=f.text(req.query.owner||'',240);
-    const selected=owner?[...ctx.people.values()].find(row=>row.email===owner)?.id:ctx.actorId;
-    if(!selected)f.missing();
+    const selected=owner==='all'?null:owner&&owner!=='mine'?[...ctx.people.values()].find(row=>row.email===owner)?.id:ctx.actorId;
+    if(owner!=='all'&&!selected)f.missing();
     const args=[ctx.scope.all,ctx.ids,selected,start,end,tz,ctx.actorId];
     const [meetings,tasks]=await Promise.all([
       pool.query(`SELECT m.id,m.kind,m.title,m.starts_at AS date,m.ends_at AS "endsAt",o.id AS "opportunityId",o.name,
         to_char(m.starts_at AT TIME ZONE $6,'YYYY-MM-DD') AS day,m.sync_state AS "syncState",m.user_id=$7 AS "canEdit",m.sync_enabled AS synced,
         CASE WHEN m.user_id=$7 THEN m.calendar_id ELSE NULL END AS "calendarId"
         FROM arty_crm.workspace_meeting m LEFT JOIN arty_crm.sales_record o ON o.id=m.opportunity_id
-        WHERE (o.id IS NULL OR ($1 OR o.owner_user_id=ANY($2::text[]))) AND m.user_id=$3 AND m.status='active' AND o.archived_at IS NULL
+        WHERE (o.id IS NULL OR ($1 OR o.owner_user_id=ANY($2::text[]))) AND ($3::text IS NULL OR m.user_id=$3)
+        AND ($1 OR m.user_id=ANY($2::text[])) AND m.status='active' AND o.archived_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM arty_crm.sales_task t WHERE t.id=m.id)
         AND m.starts_at<((($5::date+1)::timestamp) AT TIME ZONE $6) AND m.ends_at>=($4::date::timestamp AT TIME ZONE $6)
         ORDER BY m.starts_at,m.id LIMIT 300`,args),
-      pool.query(`SELECT t.id,t.title,'task' AS kind,t.due_on::text AS day,r.id AS "recordId",r.kind AS "recordKind"
+      pool.query(`SELECT t.id,t.title,'task' AS kind,COALESCE(to_char(m.starts_at AT TIME ZONE $6,'YYYY-MM-DD'),t.due_on::text) AS day,
+        r.id AS "recordId",r.kind AS "recordKind",r.name AS "recordName",t.assignee_user_id AS "assigneeId",
+        m.starts_at AS date,m.ends_at AS "endsAt",m.id IS NULL AS "allDay",m.sync_state AS "syncState",
+        t.assignee_user_id=$7 AS "mine"
         FROM arty_crm.sales_task t LEFT JOIN arty_crm.sales_record r ON r.id=t.record_id
-        WHERE t.assignee_user_id=$3 AND t.completed_at IS NULL
+        LEFT JOIN arty_crm.workspace_meeting m ON m.id=t.id AND m.kind='followup' AND m.user_id=t.assignee_user_id AND m.status='active'
+        WHERE ($3::text IS NULL OR t.assignee_user_id=$3) AND ($1 OR t.assignee_user_id=ANY($2::text[])) AND t.completed_at IS NULL
         AND (r.id IS NULL OR (r.archived_at IS NULL AND ($1 OR r.owner_user_id=ANY($2::text[]))))
-        AND t.due_on BETWEEN $4 AND $5 ORDER BY t.due_on,t.id LIMIT 300`,args.slice(0,5)),
+        AND COALESCE((m.starts_at AT TIME ZONE $6)::date,t.due_on) BETWEEN $4::date AND $5::date
+        ORDER BY t.due_on,t.id LIMIT 300`,args),
     ]);
     if(authorize(req).accessKey!==ctx.accessKey)f.missing();
-    res.json([...meetings.rows,...tasks.rows]);
+    res.json([...meetings.rows,...tasks.rows.map(row=>({...row,assignee:ctx.people.get(row.assigneeId)?.name||'',assigneeId:undefined}))]);
   });
   route('get','/records/:id/quotes',async(req,res)=>res.json(await quotes.list(req,f.uuid(req.params.id))));
   route('post','/records/:id/quotes',async(req,res)=>res.status(201).json(await quotes.create(req,f.uuid(req.params.id),f.object(req.body))));

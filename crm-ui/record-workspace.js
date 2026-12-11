@@ -192,7 +192,7 @@
         button(actions,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
       }
       button(actions,T('Add note','Ajouter une note'),()=>log(lead,'note',{}),{icon:'tasks'});
-      button(actions,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:lead,refresh:refreshWorkspace}),{icon:'calendar'});
+      button(actions,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:lead,refresh:refreshWorkspace,followup:true}),{icon:'calendar'});
     }
     const body=element('div',page,{class:'stack event-body'});
     if(detail.tab==='edit'&&!lead.archived){
@@ -316,7 +316,7 @@
     element('p',body,{text:copy[1]});
     if(next.at)element('small',body,{class:'dim',text:[next.recordId!==record.id&&next.recordName,date(next.at)].filter(Boolean).join(' · ')});
     button(panel,copy[0],()=>{
-      if(target.action==='task')return window.ARTYOperations.taskEditor({linked:{id:next.recordId,kind:next.recordKind,name:next.recordName},refresh:refreshRecord});
+      if(target.action==='task')return window.ARTYOperations.taskEditor({linked:{id:next.recordId,kind:next.recordKind,name:next.recordName},refresh:refreshRecord,followup:true});
       if(target.action==='quote')return next.recordKind==='opportunity'?useOpportunity(next.recordId,'newQuote'):pickOpportunity('newQuote');
       if(target.action==='contact'){
         if(next.recordKind==='contact')return openRecordRoute('contactMail',next.recordId,{tab:'compose',replace:true});
@@ -647,7 +647,7 @@
           button(quick,T('SMS','SMS'),()=>go('sms'),{icon:'sms'});
         }
       }
-      button(quick,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshWorkspace}),{icon:'calendar'});
+      button(quick,T('Follow-up','Suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshWorkspace,followup:true}),{icon:'calendar'});
       button(quick,T('Add note','Ajouter une note'),()=>log(record,'note',context),{icon:'tasks'});
       button(quick,T('Edit request','Modifier la demande'),()=>go('edit'),{icon:'settings'});
     }
@@ -796,7 +796,7 @@
       button(actions,T('Log call','Consigner un appel'),()=>log(record,'call',context),{icon:'phone'});
       button(actions,T('Add note','Ajouter une note'),()=>log(record,'note',context));
       button(actions,T('Schedule meeting','Planifier une rencontre'),()=>useOpportunity(record.id,'schedule'),{icon:'calendar'});
-      button(actions,T('Add follow-up','Ajouter un suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord}),{icon:'tasks'});
+      button(actions,T('Add follow-up','Ajouter un suivi'),()=>window.ARTYOperations.taskEditor({linked:record,refresh:refreshRecord,followup:true}),{icon:'tasks'});
     }
     timeline(host,record,context);
     if(!record.archived){

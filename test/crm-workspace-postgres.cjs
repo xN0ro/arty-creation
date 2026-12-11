@@ -371,6 +371,29 @@ test('individual Calendar events are idempotent, scoped and leave the shared con
   assert.equal(app.readDB().crmIntegrations.googleCalendar.fixtureEvent,'calendar-legacy-id');
 });
 
+test('scheduled follow-up task syncs to the authorized Google calendar once and completes cleanly',async()=>{
+  const id=crypto.randomUUID(),path=sales+'/tasks/'+id;
+  const startsAt=new Date(Date.now()+86400000).toISOString(),day=startsAt.slice(0,10);
+  const body={recordId:opportunity.id,title:'Timed task '+fixture,note:'Synthetic follow-up',dueOn:day,completed:false,revision:0,timeZone:'UTC',
+    schedule:{startsAt,durationMinutes:30,reminderMinutes:15,sync:true}};
+  let task=await call(path,put(body));
+  await tick();
+  let matches=[...events.values()].filter(row=>row.extendedProperties?.private?.artyWorkspaceId===id);
+  assert.equal(matches.length,1);assert.equal(matches[0].summary,body.title);
+  const calendarRange=sales+'/calendar-range?'+new URLSearchParams({start:day,end:day,tz:'UTC'});
+  assert.equal((await call(calendarRange)).filter(row=>row.id===id).length,1);
+  assert.equal((await call(sales+'/tasks')).find(row=>row.id===id).schedule.syncState,'synced');
+  task=await call(path,put({...body,revision:task.revision,schedule:{...body.schedule,durationMinutes:45}}));
+  await tick();
+  matches=[...events.values()].filter(row=>row.extendedProperties?.private?.artyWorkspaceId===id);
+  assert.equal(matches.length,1);
+  assert.equal(Date.parse(matches[0].end.dateTime)-Date.parse(matches[0].start.dateTime),45*60000);
+  await call(path,put({...body,revision:task.revision,completed:true}));
+  await tick();
+  assert.equal([...events.values()].filter(row=>row.extendedProperties?.private?.artyWorkspaceId===id).length,0);
+  assert(!(await call(calendarRange)).some(row=>row.id===id));
+});
+
 test('Calendar lists authorized calendars, reconciles Google changes and uses ETags for mutations',async()=>{
   const hub=workspace+'/google-calendar';
   const calendars=await call(hub+'/calendars');
