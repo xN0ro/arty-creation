@@ -1,6 +1,6 @@
 # Website Admin / CRM separation
 
-Status: Phase 1 scope and baseline audit. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
+Status: Phase 2 shell implementation committed; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
 
 ## Ownership
 
@@ -43,3 +43,6 @@ Main administrator: all access. Sales: assigned CRM sales data (manager team sco
 
 ## Staging / rollout
 Existing Render service arty-crm-staging-y704 is suspended and tracks feature/arty-crm-standalone, not this branch. Reconfigure and resume an isolated staging service only for review, after verifying separate data, no live payment/email credentials, and access controls. No production Render settings, migrations, customers, transactions or emails changed during this phase. Avoid a blanket deletion of legacy code or a bulk data migration. Final merge requires user approval, a fresh main comparison and a rollback plan.
+
+## Phase 2 implementation notes
+The responsive Admin shell and bilingual navigation registry are in public/admin-shell.js and public/admin-shell.css. Existing panel IDs and specialized editors are retained as compatibility adapters; legacy Orders, Support and Team access are grouped under Transition tools. Public event requests are still retained within the existing events panel until phase 4. The shipping/tax screen is a read-only preview until phase 5; Studio is listed only when its existing adapter is available. The new website-overview endpoint returns counts and bounded public event/stock-alert projections, not orders or customer data. Main and Render production are not changed. Complete authorization migration, live visual testing, analytics overview refinement and removal of obsolete adapters remain for later phases.

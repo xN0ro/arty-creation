@@ -38,7 +38,7 @@ const TAB_RULES={
  categories:'categories',
  announcement:'settings',commerce:'settings',
  marketing:'marketing',
- reviews:'__owner',
+ reviews:'__owner',tutorials:'__owner',legal:'__owner',
  access:'__owner'
 };
 const PANEL_RULES={
@@ -47,7 +47,7 @@ const PANEL_RULES={
  adminEventsPanel:'events',adminEventOptionsPanel:'eventOptions',adminCategoriesPanel:'categories',
  adminAnnouncementPanel:'announcement',adminCommercePanel:'commerce',adminMarketingPanel:'marketing',
  adminCrmOverviewPanel:'crmOverview',adminCrmCustomersPanel:'crmCustomers',adminCrmLeadsPanel:'crmLeads',
- adminAccessPanel:'access',adminTutorialsPanel:'tutorials',adminReviewsPanel:'reviews'
+ adminAccessPanel:'access',adminTutorialsPanel:'tutorials',adminReviewsPanel:'reviews',adminLegalPanel:'legal'
 };
 function tabRule(tab){return TAB_RULES[tab]??null}
 function canOpenTab(tab){
@@ -85,7 +85,7 @@ function applyPermissions(){
    if(panel&&!canOpenTab(tab))panel.style.display='none';
  }
  const stats=document.querySelector('.admin-pro-stats');if(stats)stats.style.display=has('dashboard')?'':'none';
- if(staff){
+ if(staff&&!window.ARTYWebsiteAdmin){
    const active=document.querySelector('.admin-tab.active');
    if(!active||active.hidden||active.style.display==='none'){
      const first=[...document.querySelectorAll('.admin-tab')].find(button=>!button.hidden&&button.style.display!=='none');
@@ -151,7 +151,7 @@ const oldSwitch=window.switchAdminTab;if(typeof oldSwitch==='function')window.sw
  if(tab==='access'){document.querySelectorAll('.admin-tab').forEach(b=>b.classList.remove('active'));button?.classList.add('active');document.querySelectorAll('#page-admin [id^="admin"][id$="Panel"]').forEach(panel=>panel.style.display='none');const p=document.getElementById('adminAccessPanel');if(p)p.style.display='block';load().then(render);return}
  const result=oldSwitch.apply(this,arguments);if(accessPanel)accessPanel.style.display='none';setTimeout(applyPermissions,0);return result
 };
-const oldLoad=window.loadAdminData;if(typeof oldLoad==='function')window.loadAdminData=async function(){const result=await oldLoad.apply(this,arguments);ensurePanel();await load();render();applyPermissions();return result};
+const oldLoad=window.loadAdminData;if(typeof oldLoad==='function')window.loadAdminData=async function(){const result=await oldLoad.apply(this,arguments);ensurePanel();if(!window.ARTYWebsiteAdmin||window.ARTYWebsiteAdmin.activeKey()==='access'){await load();render()}applyPermissions();return result};
 let permissionObserver=null;
 function watchAdminTabs(){
  const tabs=document.querySelector('.admin-tabs');if(!tabs||permissionObserver)return;

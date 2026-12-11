@@ -92,6 +92,7 @@ function artyRoute() {
 async function handleRoute(){
   if(artyLastRouteAdmin&&location.hash!=='#/admin')await Promise.all([loadKits(),loadCategories(),loadEvents(),loadEventOptions(),loadBundles()]);
   artyLastRouteAdmin=location.hash==='#/admin';
+  if(!artyLastRouteAdmin)window.ARTYWebsiteAdmin?.leave();
   const h = artyRoute();
   if (window.ARTYMarketing?.enterPrivateRoute?.(h)) return;
   if (artyDeferredAboutData && h!=='#/about') {
@@ -152,6 +153,7 @@ async function handleRoute(){
     }
     document.getElementById('mainFooter').style.display='none';
     await loadAdminData();
+    await window.ARTYWebsiteAdmin?.enter();
     if(currentUser?.role==='admin'&&new URLSearchParams(location.search).get('staff')==='access')document.getElementById('adminAccessTab')?.click();
     if (reviewsPanel?.style.display === 'block' && currentUser?.role === 'admin') window.ArtyPostEventAdmin?.open();
     if (tutorialPanel?.style.display === 'block') await window.ArtyTutorialAdmin?.open();
@@ -1852,6 +1854,7 @@ function renderCartItems(){
 }
 
 function renderAdminDashboard(){
+  if(window.ARTYWebsiteAdmin){window.ARTYWebsiteAdmin.renderOverview();return;}
   const panel=document.getElementById('adminDashboardPanel');if(!panel)return;const a=adminAnalyticsPro||{};
   const max=Math.max(1,...(a.dailySales||[]).map(d=>Number(d.revenue)||0));
   const bars=(a.dailySales||[]).map(d=>`<div class="admin-sales-bar"><span style="height:${Math.max(5,(Number(d.revenue)||0)/max*100)}%"></span><small>${safeText(d.date)}</small></div>`).join('');
@@ -3202,7 +3205,65 @@ async function updateProfile(event){
 
 // Customer support and shipment tools in the administration area.
 async function loadAdminSupportRequests(){try{const r=await artyFetch('/api/admin/support-requests',{headers:authH()});if(!r.ok)throw new Error();adminSupportRequests=await r.json()}catch{adminSupportRequests=[]}}
+// Load the selected section rather than retrieving every operational record.
+async function loadWebsiteAdminSection(tab){
+  const can=permission=>currentUser?.role==='admin'||currentUser?.role==='staff'&&(currentUser.permissions||[]).includes(permission);
+  const requirePermission=permission=>{if(!can(permission))throw new Error(I18n.t('Accès admin requis'));};
+  switch(tab){
+    case 'dashboard':{
+      requirePermission('dashboard');
+      const response=await artyFetch('/api/admin/website-overview',{headers:authH(),cache:'no-store'});
+      if(!response.ok)throw Error('Website overview unavailable');
+      window.ARTYWebsiteAdmin.setOverview(await response.json());
+      break;
+    }
+    case 'kits':
+      requirePermission('products');
+      await Promise.all([loadAdminKits(),loadAdminProductTemplates(),loadCategories()]);
+      renderAdminKits();break;
+    case 'inventory':
+      requirePermission('inventory');
+      await loadAdminKits();renderAdminInventory();break;
+    case 'categories':
+      requirePermission('categories');
+      await loadCategories();renderAdminCategories();break;
+    case 'discounts':
+      requirePermission('promotions');
+      await Promise.all([loadAdminDiscounts(),loadAdminKits(),loadCategories()]);renderAdminDiscounts();break;
+    case 'bundleDeals':
+      requirePermission('promotions');
+      await loadAdminBundleDeals();renderAdminBundleDeals();break;
+    case 'events':
+      requirePermission('events');
+      await Promise.all([loadAdminEvents(),loadAdminBookings(),loadEventRequests()]);
+      if(!Array.isArray(adminEvents))adminEvents=[];
+      if(!Array.isArray(adminBookings))adminBookings=[];
+      if(!Array.isArray(eventRequests))eventRequests=[];
+      renderAdminEvents();break;
+    case 'eventOptions':
+      requirePermission('events');
+      await loadAdminEventOptions();renderAdminEventOptions();break;
+    case 'announcement':
+      requirePermission('settings');
+      await loadAdminAnnouncement();renderAdminAnnouncement();break;
+    case 'commerce':{
+      requirePermission('settings');
+      const response=await artyFetch('/api/admin/commerce-config',{headers:authH(),cache:'no-store'});
+      if(!response.ok)throw Error('Store settings unavailable');
+      window.ARTYWebsiteAdmin.renderCommerce(await response.json());break;
+    }
+    case 'orders':
+      requirePermission('orders');
+      await Promise.all([loadAdminOrders(),loadAdminRefunds(),...(can('dashboard')?[loadAdminAnalytics()]:[])]);
+      if(!Array.isArray(adminOrders))adminOrders=[];
+      if(!Array.isArray(adminRefunds))adminRefunds=[];
+      renderAdminOrders();break;
+    // Specialized editors retain their existing permission-checked activation loaders.
+    case 'support':case 'marketing':case 'tutorials':case 'legal':case 'reviews':case 'access':case 'studio':case 'crm':break;
+  }
+}
 async function loadAdminData(){
+  if(window.ARTYWebsiteAdmin)return window.ARTYWebsiteAdmin.refresh();
   try{await Promise.all([loadAdminEvents(),loadAdminEventOptions(),loadAdminBookings(),loadEventRequests(),loadAdminOrders(),loadAdminAnalytics(),loadAdminDiscounts(),loadAdminRefunds(),loadAdminAnnouncement(),loadAdminKits(),loadAdminProductTemplates(),loadCategories()]);document.getElementById('statRevenue').textContent=`${I18n.currency(toMoney(adminAnalyticsPro?.revenue||0))}`;document.getElementById('statOrders').textContent=adminAnalyticsPro?.salesCount??(adminOrders||[]).length;document.getElementById('statKits').textContent=allKits.length;document.getElementById('statLowInventory').textContent=adminAnalyticsPro?.lowInventoryCount??0}catch(e){console.warn(e)}
   renderAdminDashboard();renderAdminKits();renderAdminInventory();renderAdminDiscounts();renderAdminOrders();renderAdminCategories();renderAdminEvents();renderAdminAnnouncement();renderAdminEventOptions();
 }
@@ -3210,8 +3271,8 @@ function switchAdminTab(tab,button){
   if(tab==='legal'&&currentUser?.role!=='admin')return;
   closeAdminOrderDetail();
   document.querySelectorAll('.admin-tab').forEach(item=>item.classList.remove('active'));if(button)button.classList.add('active');
-  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel','adminReviewsPanel','adminLegalPanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
-  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel',legal:'adminLegalPanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement'){renderAdminAnnouncement();window.ArtyAboutAdmin?.open();}if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
+  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel','adminReviewsPanel','adminLegalPanel','adminCommercePanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
+  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel',legal:'adminLegalPanel',commerce:'adminCommercePanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
   if(tab!=='tutorials')window.ArtyTutorialAdmin?.stopPreview();
   if(tab==='reviews' && currentUser?.role==='admin') window.ArtyPostEventAdmin?.open();
   if(tab==='legal')window.ArtyLegalAdmin?.open();else window.ArtyLegalAdmin?.clear();

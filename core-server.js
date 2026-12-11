@@ -514,7 +514,7 @@ function adminPermissionRequirement(req) {
   if (/^event-requests\/[^/]+\/(payment-link|quote-preview|resend-quote)$/.test(path)) return ['events','leads'];
   if (/^event-requests\/[^/]+\/refund$/.test(path)) return 'events';
   if (path === 'notifications' || path === 'notifications/seen') return ['dashboard','orders','support','support_technical','support_billing','leads','events'];
-  if (path === 'stats' || path === 'analytics') return 'dashboard';
+  if (path === 'stats' || path === 'analytics' || path === 'website-overview') return 'dashboard';
   if (path === 'storage') return 'settings';
   if (path.startsWith('kits/') && path.endsWith('/inventory')) return 'inventory';
   if (path === 'kits' || path.startsWith('kits/') || path.startsWith('home-favorite-kits') || path.startsWith('product-images') || path.startsWith('product-templates') || path.startsWith('bundles') || path.startsWith('studio-config')) {
@@ -3585,6 +3585,12 @@ app.put('/api/admin/orders/:id/status', adminOnly, async (req, res) => {
 
 
 
+
+app.get('/api/admin/website-overview', adminOnly, (req,res)=>{
+  res.set('Cache-Control','no-store');
+  const db=readDB();
+  res.json(require('./admin-website-overview').buildOverview(db,kit=>enrichPublicKit(kit,db),isDiscountActive));
+});
 
 app.get('/api/admin/analytics', adminOnly, (req, res) => {
   res.json(computeAdminAnalytics(readDB()));
