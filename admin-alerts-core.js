@@ -90,4 +90,25 @@ function markCategorySeen(db,session,kind,through){
   db.adminNotificationReads[actor][kind]=stamp>previous?stamp:previous;
   return db.adminNotificationReads[actor][kind];
 }
-module.exports={CATEGORIES,visibleSections,makeFeed,getAlertSnapshot,markCategorySeen};
+// Standalone CRM badges must not consult the legacy category timestamps.
+function crmCategory(item){
+  if(item.kind==='support')return 'support';
+  if(item.type==='paid'||item.kind==='orders')return 'orders';
+  return 'crm';
+}
+function crmSnapshot(feed,session){
+  const receipts=new Set(feed.read||[]);
+  const counts={support:0,orders:0,crm:0},through={support:'',orders:'',crm:''},items=[];
+  for(const row of feed.items||[]){
+    if(receipts.has(row.key))continue;
+    const kind=crmCategory(row);
+    counts[kind]++;
+    if(row.at>through[kind])through[kind]=row.at;
+    items.push({id:row.key,kind,at:row.at,title:row.title,targetId:row.id});
+  }
+  const allowed=visibleSections(session);
+  if((session.permissions||[]).includes('events'))allowed.crm=true;
+  for(const kind of CATEGORIES)if(counts[kind])allowed[kind]=true;
+  return {counts,total:items.length,through,items:items.slice(0,25),allowed,partial:!!feed.partial};
+}
+module.exports={CATEGORIES,visibleSections,makeFeed,getAlertSnapshot,markCategorySeen,crmCategory,crmSnapshot};

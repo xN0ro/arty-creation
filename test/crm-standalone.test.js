@@ -259,6 +259,25 @@ test('admin entry exchanges authorized website session and revokes it on logout'
  assert.equal((await request('/api/users/logout',{token,body:{}})).status,200);
  assert.equal((await request('/api/crm/session',{cookie})).status,401);
 });
+test('website badge follows CRM read receipts and preserves individual staff state',async()=>{
+ const ownerLogin=await request('/api/users/login',{body:{email:'owner@example.test',password}});
+ const {token}=await ownerLogin.json();
+ const owner=await login('owner'), manager=await login('manager');
+ const db=readDB(),at=new Date().toISOString();
+ db.supportRequests.push({id:'shared-alert-test',subject:'New support request',status:'nouvelle',createdAt:at,messages:[{role:'customer',at}]});
+ writeDB(db);
+ const feed=await (await request('/api/crm/alerts',{cookie:owner})).json();
+ const item=feed.items.find(row=>row.id==='shared-alert-test');
+ assert(item);
+ const before=await (await request('/api/admin/notifications',{token})).json();
+ assert.equal(before.total,feed.items.filter(row=>!feed.read.includes(row.key)).length);
+ assert(before.counts.support>0);
+ assert.equal((await request('/api/crm/alerts/read',{cookie:owner,method:'PUT',body:{keys:[item.key]}})).status,204);
+ const after=await (await request('/api/admin/notifications',{token})).json();
+ assert.equal(after.total,before.total-1);
+ assert.equal(after.counts.support,before.counts.support-1);
+ assert(!(await (await request('/api/crm/alerts',{cookie:manager})).json()).read.includes(item.key));
+});
 test('public homepage remains storefront when CRM is enabled',async()=>{
  const home=await request('/');
  assert.equal(home.status,200);

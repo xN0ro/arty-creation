@@ -244,16 +244,16 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));
   });
 
-  app.get('/api/crm/alerts', context, member, (req,res)=>{
-    const db=readDb(), actor=req.crmActor;
-    res.json({items:require('./crm-desk-alerts').websiteAlerts(db,actor),read:db.crmAlertReads?.[String(actor.userId)]||[]});
+  app.get('/api/crm/alerts', context, member, async (req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    try{return res.json(await app.locals.crmNotificationFeed(req));}
+    catch(error){return res.sendStatus(error.status===403?403:503);}
   });
   app.put('/api/crm/alerts/read', context, member, (req,res)=>{
     const keys=req.body?.keys, {keyRule}=require('./crm-desk-alerts');
     if(!Array.isArray(keys)||keys.length>50||keys.some(key=>typeof key!=='string'||!keyRule.test(key)))return res.sendStatus(400);
-    const db=readDb(), id=String(req.crmActor.userId);
-    db.crmAlertReads||={};
-    db.crmAlertReads[id]=[...new Set([...(db.crmAlertReads[id]||[]),...keys])].slice(-300);
+    const db=readDb();
+    require('./crm-desk-alerts').rememberReads(db,req.crmActor,keys);
     writeDb(db);
     return res.sendStatus(204);
   });

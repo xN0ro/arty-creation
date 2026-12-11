@@ -98,8 +98,6 @@ function field(parent, label, options = {}) {
 function brand(parent) {
   const node = element('div',parent,{class:'brand'});
   element('img',node,{class:'brand-mark',src:'/logoarty.png',alt:'',width:'34',height:'34'});
-  const description = element('span',node,{class:'brand-word',text:'Arty'});
-  element('small',description,{text:'CRM'});
 }
 const money = amount => new Intl.NumberFormat(T('en-CA','fr-CA'), { style:'currency', currency:'CAD' }).format(Number(amount) || 0);
 function date(value, full = false) {

@@ -155,15 +155,18 @@
 
     async function refreshAlerts(){
       const epoch=++alertSequence;
-      const results=await Promise.allSettled([
-        api('/api/crm/alerts'),
-        allowed('leads')?api(salesPath+'/alerts'):null,
-      ]);
+      let feed;
+      try{feed=await api('/api/crm/alerts');}
+      catch(error){
+        if(bell.isConnected&&epoch===alertSequence&&!alerts.hidden){
+          alerts.replaceChildren();
+          element('p',alerts,{class:'empty',text:T('Notifications are temporarily unavailable.','Les notifications sont temporairement indisponibles.')});
+        }
+        return;
+      }
       if(!bell.isConnected||epoch!==alertSequence)return;
-      const general=results[0].value, sales=results[1].value;
-      const receipts=new Set(general?.read||[]);
-      const rows=[...new Map([...(general?.items||[]),...(sales?.items||[])].map(row=>[row.key,row])).values()]
-        .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).slice(0,50);
+      const receipts=new Set(feed?.read||[]);
+      const rows=feed?.items||[];
       const unread=rows.filter(row=>!receipts.has(row.key));
       badge.hidden=!unread.length;
       text(badge,unread.length);
@@ -175,7 +178,11 @@
       const status=element('p',alerts,{class:'notice',role:'alert'});
       async function mark(keys){
         if(!keys.length)return true;
-        try{await api('/api/crm/alerts/read','PUT',{keys});return true;}
+        try{
+          await api('/api/crm/alerts/read','PUT',{keys});
+          try{localStorage.setItem('arty-crm-alerts-changed',String(Date.now()));}catch{}
+          return true;
+        }
         catch(error){text(status,error.message);return false;}
       }
       const all=button(head,T('Mark all as read','Tout marquer comme lu'),async()=>{if(await mark(unread.map(row=>row.key)))void refreshAlerts();},{class:'text-button'});
@@ -196,7 +203,7 @@
           if(await mark([row.key]))void refreshAlerts();else control.disabled=false;
         },{class:'icon-btn read-alert',iconOnly:true});
       }
-      if(!rows.length)element('p',list,{class:'empty',text:results.some(row=>row.status==='rejected')?
+      if(!rows.length)element('p',list,{class:'empty',text:feed.partial?
         T('Notifications are temporarily unavailable.','Les notifications sont temporairement indisponibles.'):
         T('You’re up to date.','Vous êtes à jour.')});
     }
@@ -213,7 +220,9 @@
     alertWrapper.addEventListener('keydown',event=>{
       if(event.key==='Escape'){event.stopPropagation();hideAlerts();bell.focus();}
     });
-    const interval=window.setInterval(()=>void refreshAlerts(),60000);
+    window.addEventListener('focus',()=>void refreshAlerts(),{signal:lifetime.signal});
+    window.addEventListener('storage',event=>{if(event.key==='arty-crm-alerts-changed')void refreshAlerts();},{signal:lifetime.signal});
+    const interval=window.setInterval(()=>void refreshAlerts(),45000);
     void refreshAlerts();
     return {
       search(){input.focus();if(dropdown.hidden)showSearch();},

@@ -2,14 +2,14 @@
 (()=>{
 'use strict';
 let snapshot={counts:{support:0,orders:0,crm:0},total:0,through:{},allowed:{}};
-let pendingSection='',loading=false;
+let pendingSection='',loading=false,refreshPending=false;
 const t=(fr,en)=>typeof I18n!=='undefined'&&I18n.language?.()==='en'?en:fr;
 const isTeam=()=>!!currentUser&&['admin','staff'].includes(currentUser.role);
 const canOpenCRM=()=>isTeam()&&(currentUser.role==='admin'||['crm_dashboard','customers','leads','orders','events','support','support_technical','support_billing'].some(p=>(currentUser.permissions||[]).includes(p)));
 const formats={
  support:{fr:'Service à la clientèle',en:'Customer service',icon:'✉'},
  orders:{fr:'Nouvelles ventes',en:'New sales',icon:'●'},
- crm:{fr:'Prospects CRM',en:'CRM leads',icon:'◈'}
+ crm:{fr:'Activité CRM',en:'CRM activity',icon:'◈'}
 };
 function badge(count,label,className=''){
  const value=Math.max(0,Number(count)||0);if(!value)return '';
@@ -76,14 +76,14 @@ function render(){
 }
 async function refresh(){
  if(!isTeam()||!authToken){snapshot={counts:{support:0,orders:0,crm:0},total:0,through:{},allowed:{}};render();return}
- if(loading)return;loading=true;
+ if(loading){refreshPending=true;return}loading=true;
  try{
    const response=await artyFetch('/api/admin/notifications',{headers:authH(),cache:'no-store'});
    if(!response.ok)throw Error('Notification fetch failed');
    snapshot=await response.json();
    render();
  }catch(e){console.warn('ARTY notifications:',e.message)}
- finally{loading=false}
+ finally{loading=false;if(refreshPending){refreshPending=false;void refresh()}}
 }
 async function seen(kind){
  if(!snapshot?.through?.[kind]||!snapshot?.counts?.[kind])return;
@@ -92,7 +92,7 @@ async function seen(kind){
    const response=await artyFetch('/api/admin/notifications/seen',{method:'POST',headers:authH(),body:JSON.stringify({kind,through})});
    if(!response.ok)throw Error('Notification mark failed');
    const data=await response.json();
-   if(data.notification){snapshot=data.notification;render()}
+   if(data.notification){snapshot=data.notification;render();try{localStorage.setItem('arty-crm-alerts-changed',String(Date.now()));}catch{}}
  }catch(e){console.warn('ARTY notifications:',e.message)}
 }
 function currentTab(kind){
@@ -139,6 +139,7 @@ function install(){
  if(adminTabs)observer.observe(adminTabs,{childList:true,subtree:false});
  window.addEventListener('hashchange',()=>{setTimeout(()=>{render();checkPending();refresh()},0)});
  window.addEventListener('focus',refresh);
+ window.addEventListener('storage',event=>{if(event.key==='arty-crm-alerts-changed')void refresh()});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
  setInterval(()=>{if(!document.hidden)refresh()},45000);
  setTimeout(refresh,1800);

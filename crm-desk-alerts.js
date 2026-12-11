@@ -103,4 +103,9 @@ async function salesAlerts(pool,ctx,db){
     ...phone.rows.map(row=>alert(row.kind==='call'?'missedCall':row.kind==='voicemail'?'voicemail':'reply','phone',row.id,row.name,row.at,{thread:row.activity})),
   ]);
 }
-module.exports={websiteAlerts,salesAlerts,keyRule};
+function rememberReads(db,actor,keys){
+  const id=String(actor.userId);
+  db.crmAlertReads||={};
+  db.crmAlertReads[id]=[...new Set([...(db.crmAlertReads[id]||[]),...keys])].slice(-300);
+}
+module.exports={websiteAlerts,salesAlerts,keyRule,collect,rememberReads};

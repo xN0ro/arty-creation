@@ -30,6 +30,8 @@ test('navigation chrome keeps toolbar separate, pin persists, and workspace iden
     const q=s=>w.document.querySelector(s);
     assert.equal(q('.topbar').parentElement,q('.desk-layout'));
     assert.equal(q('.toolbar-brand img').getAttribute('src'),'/logoarty.png');
+    assert.equal(q('.toolbar-brand').textContent.trim(),'');
+    assert.equal(q('.toolbar-brand .brand-word'),null);
     assert.equal(q('.sidebar').parentElement,q('.desk-layout'));
     assert.equal(q('.workspace-frame').parentElement,q('.desk-layout'));
     assert.ok(q('.topbar').compareDocumentPosition(q('.sidebar'))&w.Node.DOCUMENT_POSITION_FOLLOWING);

@@ -3330,17 +3330,38 @@ function initializeAdminAlertBaseline(db){
     writeDB(db);
   }
 }
-app.get('/api/admin/notifications',adminOnly,(req,res)=>{
-  const db=readDB();initializeAdminAlertBaseline(db);
+app.get('/api/admin/notifications',adminOnly,async(req,res)=>{
   res.set('Cache-Control','private, no-store');
+  if(process.env.ARTY_CRM_ENABLED==='1'){
+    try{return res.json(adminAlerts.crmSnapshot(await app.locals.crmNotificationFeed(req),req.session));}
+    catch(error){return res.sendStatus(error.status===403?403:503);}
+  }
+  const db=readDB();initializeAdminAlertBaseline(db);
   res.json(adminAlerts.getAlertSnapshot(db,req.session));
 });
-app.post('/api/admin/notifications/seen',adminOnly,(req,res)=>{
+app.post('/api/admin/notifications/seen',adminOnly,async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  if(process.env.ARTY_CRM_ENABLED==='1'){
+    // Compatibility for legacy section links: mark only real, visible CRM
+    // alerts up to the submitted snapshot, never a blanket timestamp.
+    const kind=String(req.body?.kind||''),stamp=Date.parse(req.body?.through);
+    if(!adminAlerts.CATEGORIES.includes(kind)||!Number.isFinite(stamp))return res.status(400).json({error:'Invalid notification category or timestamp'});
+    try{
+      const feed=await app.locals.crmNotificationFeed(req);
+      const snapshot=adminAlerts.crmSnapshot(feed,req.session);
+      if(!snapshot.allowed[kind])return res.sendStatus(400);
+      const keys=feed.items.filter(row=>adminAlerts.crmCategory(row)===kind&&Date.parse(row.at)<=stamp&&!feed.read.includes(row.key)).map(row=>row.key);
+      const db=readDB();
+      require('./crm-desk-alerts').rememberReads(db,req.session,keys);
+      if(keys.length)writeDB(db);
+      feed.read=db.crmAlertReads[String(req.session.userId)]||[];
+      return res.json({success:true,seen:new Date(stamp).toISOString(),notification:adminAlerts.crmSnapshot(feed,req.session)});
+    }catch(error){return res.sendStatus(error.status===403?403:503);}
+  }
   const db=readDB();initializeAdminAlertBaseline(db);
   const seen=adminAlerts.markCategorySeen(db,req.session,String(req.body?.kind||''),req.body?.through);
   if(!seen)return res.status(400).json({error:'Invalid notification category or timestamp'});
   writeDB(db);
-  res.set('Cache-Control','private, no-store');
   res.json({success:true,seen,notification:adminAlerts.getAlertSnapshot(db,req.session)});
 });
 app.get('/api/admin/stats', adminOnly, (req, res) => { const db=readDB(); const a=computeAdminAnalytics(db); res.json({totalKits:db.kits.length,totalEvents:db.events.length,totalUsers:db.users.length,totalOrders:a.ordersCount,totalTestOrders:a.testOrdersCount,totalCategories:(db.categories||[]).length,totalDiscounts:(db.discounts||[]).length,totalRefunds:(db.refunds||[]).length,revenue:a.revenue,totalSales:a.revenue,lowInventoryCount:a.lowInventory.length}); });

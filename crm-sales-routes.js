@@ -102,6 +102,32 @@ function install(app, { adminOnly, readDb, mutateDb, resolveSession, quotePaymen
     await prepared;
   }
   app.locals.crmDatabaseReady=ready;
+  // Both CRM and the storefront use this exact feed, including the same
+  // permissions, top-50 limit and per-employee read receipts.
+  app.locals.crmNotificationFeed=async req=>{
+    const tokenHash=(req.crmActor||req.session)?.tokenHash;
+    const current=db=>resolveSession(db,(db.sessions||[]).find(row=>row.tokenHash===tokenHash));
+    const identity=actor=>JSON.stringify([String(actor?.userId),actor?.role,[...(actor?.permissions||[])].sort()]);
+    const initial=current(readDb());
+    if(!initial||!['admin','staff'].includes(initial.role))throw new f.SalesError(403,'Staff access required.','Accès employé requis.');
+    const desk=require('./crm-desk-alerts');
+    let salesItems=[],partial=false;
+    if(pool&&access.has(initial,'leads')){
+      try{
+        const request={session:initial},ctx=authorize(request);
+        await ready();
+        salesItems=await desk.salesAlerts(pool,ctx,readDb());
+        if(authorize(request).accessKey!==ctx.accessKey)f.missing();
+      }catch(error){
+        salesItems=[];partial=true;
+        console.warn('CRM sales alerts unavailable:',error.code||error.name);
+      }
+    }
+    const db=readDb(),actor=current(db);
+    if(!actor||identity(actor)!==identity(initial))throw new f.SalesError(403,'Staff access changed.','Accès employé modifié.');
+    return {items:desk.collect([...desk.websiteAlerts(db,actor),...salesItems]),
+      read:db.crmAlertReads?.[String(actor.userId)]||[],partial};
+  };
   // Owner-only analytics endpoint calls this read-only lookup after auth.
   // Keep using the existing pool and schema readiness guard.
   app.locals.crmAnalyticsQuoteOwners=async ids=>{
