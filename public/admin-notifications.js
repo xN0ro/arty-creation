@@ -5,7 +5,7 @@ let snapshot={counts:{support:0,orders:0,crm:0},total:0,through:{},allowed:{}};
 let pendingSection='',loading=false;
 const t=(fr,en)=>typeof I18n!=='undefined'&&I18n.language?.()==='en'?en:fr;
 const isTeam=()=>!!currentUser&&['admin','staff'].includes(currentUser.role);
-const canOpenCRM=()=>isTeam()&&(currentUser.role==='admin'||['crm_dashboard','customers','leads'].some(p=>(currentUser.permissions||[]).includes(p)));
+const canOpenCRM=()=>isTeam()&&(currentUser.role==='admin'||['crm_dashboard','customers','leads','support','support_technical','support_billing'].some(p=>(currentUser.permissions||[]).includes(p)));
 const formats={
  support:{fr:'Service à la clientèle',en:'Customer service',icon:'✉'},
  orders:{fr:'Nouvelles ventes',en:'New sales',icon:'●'},

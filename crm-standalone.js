@@ -335,7 +335,10 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     } else if (kind === 'support' && departmentMail.canEnter(actor)) {
       const selected=String(req.query.department||'');
       if(selected&&!departmentMail.departments.includes(selected))return res.sendStatus(400);
-      rows = (db.supportRequests || []).filter(row=>departmentMail.canSee(actor,row)&&(!selected||departmentMail.department(row)===selected)).map(row => ({
+      const status=String(req.query.status||'all');
+      if(!['open','all','nouvelle','en cours','répondue','fermée'].includes(status))return res.sendStatus(400);
+      rows = (db.supportRequests || []).filter(row=>departmentMail.canSee(actor,row)&&(!selected||departmentMail.department(row)===selected)&&
+        (status==='all'||(status==='open'?row.status!=='fermée':row.status===status))).map(row => ({
         id: row.id, title: row.subject || row.topic, name: row.customer?.name || row.name,date: row.updatedAt||row.createdAt,
         status: row.status,priority:row.priority,department:departmentMail.department(row),assignedTo:row.assignedTo||'' }));
     } else return res.sendStatus(403);

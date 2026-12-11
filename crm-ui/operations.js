@@ -253,34 +253,63 @@
     }
     if(kind==='support') {
       const panel=panelFor(parent,T('Conversation','Conversation'),'inbox');
+      describe(panel,[[T('Department','Service'),serviceNames()[data.department]],[T('Reply from','Expéditeur'),data.sender],[T('Assigned to','Responsable'),data.assignedTo||T('Unassigned','Sans responsable')]]);
       for(const message of data.messages||[]){
         const row=element('div',panel,{class:'operation-row'});
         const copy=element('div',row,{class:'row-main'});
-        element('strong',copy,{text:message.role==='staff'?T('Arty team','Équipe Arty'):T('Customer','Client')});
+        element('strong',copy,{text:message.role==='staff'?(message.by||T('Arty team','Équipe Arty')):T('Customer','Client')});
         element('small',copy,{text:date(message.at)});
         element('p',copy,{class:'operation-text',text:message.body});
+        if(message.delivery)element('small',copy,{text:({sent:T('Email sent','Courriel envoyé'),disabled:T('Email not sent (staging)','Courriel non envoyé (préproduction)'),pending:T('Delivery pending','Envoi en attente'),failed:T('Email failed — review before retrying','Échec d’envoi — vérifier avant de réessayer'),not_configured:T('Email not configured','Courriel non configuré')})[message.delivery]||message.delivery});
       }
+      for(const row of data.notes||[])describe(parent,[[date(row.at)||T('Private note','Note privée'),row.body]]);
+      if(data.canWork===false){element('p',parent,{class:'dim',text:T('This case is assigned to another employee.','Cette demande est assignée à un autre employé.')});return;}
       const {grid,form,result,actions}=editorForm(parent,T('Service request','Demande de service'),'support');
+      let department,owner,ownersReady=true;
+      if(currentUser.role==='admin'){
+        department=field(grid,T('Department','Service'),{tag:'select'});
+        for(const [key,name] of Object.entries(serviceNames()))element('option',department,{value:key,text:name});
+        department.value=data.department;
+        owner=field(grid,T('Assigned to','Responsable'),{tag:'select'});
+        async function loadOwners(){
+          ownersReady=false;owner.disabled=true;
+          owner.replaceChildren();element('option',owner,{value:'',text:T('Unassigned','Sans responsable')});
+          const selected=department.value;
+          try{const people=await api('/api/crm/support/assignees?department='+encodeURIComponent(selected));
+            if(!owner.isConnected||selected!==department.value)return;
+            for(const person of people)element('option',owner,{value:person.email,text:person.name});
+            if(selected===data.department&&data.assignedTo&&!people.some(person=>person.email===data.assignedTo))
+              element('option',owner,{value:data.assignedTo,text:data.assignedTo+' — '+T('Unavailable','Indisponible')});
+            owner.value=selected===data.department?data.assignedTo||'':'';
+            ownersReady=true;owner.disabled=false;
+          }catch(error){text(result,error.message);}
+        }
+        department.onchange=()=>void loadOwners();void loadOwners();
+      }else if(!data.assignedTo)button(actions,T('Assign to me','M’attribuer'),event=>submit(event.currentTarget,result,async()=>{
+        await api('/api/admin/support-requests/'+encodeURIComponent(data.id),'PATCH',{expectedUpdatedAt:data.updatedAt||'',assignedTo:currentUser.email});
+        await refreshWorkspace();
+      }));
       const status=choices(grid,T('Status','Statut'),['nouvelle','en cours','répondue','fermée'],data.status);
       const priority=choices(grid,T('Priority','Priorité'),['low','normal','high','urgent'],data.priority||'normal');
       const reply=field(grid,T('Reply to customer','Réponse au client'),{tag:'textarea',wide:true,attrs:{rows:'3',maxlength:'2400'}});
       const save=button(actions,T('Save update','Enregistrer'),()=>submit(save,result,async()=>{
         const message=reply.value.trim();
-        if(message&&!confirm(T('Save this reply for the customer?','Enregistrer cette réponse pour le client?')))return;
-        await api('/api/admin/support-requests/'+encodeURIComponent(data.id),'PATCH',{
+        if(!ownersReady)throw new Error(T('Wait for the assignee list to load.','Attendez le chargement des responsables.'));
+        if(message&&department&&department.value!==data.department)throw new Error(T('Save the department change before replying.','Enregistrez le changement de service avant de répondre.'));
+        if(message&&!confirm(T('Send this reply from ','Envoyer cette réponse depuis ')+data.sender+'?'))return;
+        const updated=await api('/api/admin/support-requests/'+encodeURIComponent(data.id),'PATCH',{
           expectedUpdatedAt:data.updatedAt||'',status:message&&status.value==='nouvelle'?'répondue':status.value,
-          priority:priority.value,...(message&&{adminReply:message}),
+          priority:priority.value,...(department&&{department:department.value,assignedTo:owner.value}),...(message&&{adminReply:message}),
         });
-        await openWebsite('support',data.id,data.title);
+        await refreshWorkspace();
       }),{class:'button primary'});
       const note=field(form,T('Private service note','Note de service privée'),{tag:'textarea',attrs:{rows:'2',maxlength:'2400'}});
       const add=button(form,T('Add private note','Ajouter une note privée'),()=>submit(add,result,async()=>{
         await api('/api/admin/support-requests/'+encodeURIComponent(data.id)+'/note','POST',{
           expectedUpdatedAt:data.updatedAt||'',note:note.value,
         });
-        await openWebsite('support',data.id,data.title);
+        await refreshWorkspace();
       }));
-      for(const row of data.notes||[])describe(form,[[date(row.at) || T('Private note','Note privée'),row.body]]);
     }
     if(kind==='events'&&allowed('events')){
       const {grid,result,actions}=editorForm(parent,T('Event operations','Gestion de l’événement'),'calendar');

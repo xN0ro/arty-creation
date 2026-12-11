@@ -4,17 +4,17 @@
   const names=()=>({
     customers:T('Website customers','Clients Web'),contact:T('Contacts','Contacts'),company:T('Companies','Entreprises'),
     lead:T('Leads','Prospects'),opportunity:T('Opportunities','Opportunités'),quotes:T('Quotes','Devis'),
-    orders:T('Orders','Commandes'),events:T('Events','Événements'),tasks:T('Tasks','Tâches'),pages:T('Workspaces','Espaces de travail'),
+    orders:T('Orders','Commandes'),events:T('Events','Événements'),support:T('Customer service','Service à la clientèle'),tasks:T('Tasks','Tâches'),pages:T('Workspaces','Espaces de travail'),
   });
   const recordPages={company:'companies',contact:'contacts',lead:'leads',opportunity:'opportunities'};
   const glyphs={customers:'contact',contact:'contact',company:'company',lead:'lead',opportunity:'opportunity',
-    quotes:'quotes',orders:'orders',events:'calendar',tasks:'tasks',pages:'overview',phone:'phone'};
+    quotes:'quotes',orders:'orders',events:'calendar',support:'support',tasks:'tasks',pages:'overview',phone:'phone'};
   const captions=()=>({
     lead:T('New assigned lead','Nouveau prospect attribué'),reply:T('Customer replied','Réponse du client'),
     accepted:T('Quote accepted','Devis accepté'),paid:T('Verified payment received','Paiement vérifié reçu'),
     overdue:T('Overdue follow-up','Suivi en retard'),task:T('Task due','Tâche à faire'),meeting:T('Upcoming meeting','Rencontre à venir'),
     event:T('Event confirmed','Événement confirmé'),eventComplete:T('Event completed','Événement terminé'),
-    missedCall:T('Missed call','Appel manqué'),voicemail:T('Voicemail received','Message vocal reçu'),
+    service:T('Customer service request','Demande de service'),missedCall:T('Missed call','Appel manqué'),voicemail:T('Voicemail received','Message vocal reçu'),
   });
   function open(entry){
     if(entry.kind==='pages')return navigate(entry.id,true);
@@ -120,7 +120,7 @@
         searchController=controller;
         const q=encodeURIComponent(term),signal=controller.signal;
         const sources=[];
-        for(const kind of ['customers','orders','events'].filter(canOpen))sources.push(request('/api/crm/website/'+kind+'?q='+q,signal)
+        for(const kind of ['customers','orders','events','support'].filter(canOpen))sources.push(request('/api/crm/website/'+kind+'?q='+q,signal)
           .then(list=>[kind,list.slice(0,4).map(row=>({...row,title:kind==='customers'?row.name:row.title||row.id,subtitle:kind==='customers'?row.title:row.name}))]));
         if(allowed('leads')){
           for(const kind of Object.keys(recordPages))sources.push(request(salesPath+'/records?kind='+kind+'&q='+q,signal)
