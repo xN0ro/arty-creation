@@ -67,7 +67,11 @@ test('chosen activity reaches the quote request, without setting a price or modi
 
 test('bilingual cards render the five choices with valid quote actions and no editable admin menu',()=>{
  const nodes=Object.fromEntries(['eventOptionsGrid','eventOfferIntro','eventOfferFooter'].map(id=>[id,{innerHTML:''}])),calls=[];
- const I18n=require('../public/i18n-core');I18n.setLanguage('fr');
+ // Use the real browser I18n bundle in an isolated context. The server's
+ // AsyncLocalStorage language provider intentionally ignores setLanguage().
+ const localeContext=vm.createContext({});
+ for(const name of ['i18n-en.js','i18n-core.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public',name),'utf8'),localeContext);
+ const I18n=localeContext.I18n;I18n.setLanguage('fr');
  const escape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const context={I18n,Intl,document:{getElementById:id=>nodes[id]},safeText:escape,safeAttr:escape,prefillPrivateEventType:(title,o)=>calls.push([title,o.id]),fixture:catalog.list()};
  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/event-options.js'),'utf8'),context);
