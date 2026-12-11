@@ -12,8 +12,8 @@ const { normalizeCommerceConfig } = require('./commerce-core');
 
 const PAGE_INFO = {
   home: {
-    fr: ['Kits de peinture et ateliers à Ottawa–Gatineau | Arty!', 'Peignez chez vous avec les kits de peinture étape par étape d’Arty ou réservez un atelier guidé à Ottawa ou à Gatineau.'],
-    en: ['DIY Painting Kits & Art Workshops in Ottawa–Gatineau | Arty!', 'Paint at home with a step-by-step Arty kit or join a guided workshop in Ottawa or Gatineau.'],
+    fr: ['Kits de peinture personnalisés et événements artistiques | Arty!', 'Créez à la maison ou vivez une expérience artistique unique lors de nos événements. Nos kits de peinture sont livrés partout au Canada.'],
+    en: ['Personalized Painting Kits & Art Events | Arty!', 'Create at home or enjoy a unique artistic experience at one of our events. Our painting kits are delivered across Canada.'],
     pageId: 'page-home'
   },
   catalog: {
@@ -355,7 +355,7 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
         shop=kind==='product' ? {product:entity,related:productsUI.relatedKits(entity,products),categories,config} : {kits:products,categories,config};
       }
       if (kind === 'tutorial' || kind === 'tutorials') res.set('Cache-Control', 'no-cache');
-      const about = ['home','about'].includes(kind) ? aboutPage.normalizeAboutSections(db.aboutPage?.sections) : null;
+      const about = ['home','about'].includes(kind) ? aboutPage.staticAboutSections() : null;
       res.set('Content-Language', LOCALES[language]).type('html').send(pageHtml(config, kind, entity, urlPath, language, products, events, shop, query, about));
     });
   }
