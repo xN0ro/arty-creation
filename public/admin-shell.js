@@ -3,7 +3,7 @@
 'use strict';
 const groups=[
  {id:'overview',icon:'home',fr:'Vue d’ensemble',en:'Overview',tabs:[['dashboard','Vue d’ensemble','Overview','dashboard']]},
- {id:'catalog',icon:'grid',fr:'Catalogue',en:'Catalog',tabs:[['kits','Produits','Products','products'],['categories','Catégories','Categories','categories'],['studio','Arty Studio','Arty Studio','products'],['eventOptions','Offres événementielles','Event offerings','events']]},
+ {id:'catalog',icon:'grid',fr:'Catalogue',en:'Catalog',tabs:[['kits','Produits','Products','products'],['categories','Catégories','Categories','categories'],['studio','Arty Studio','Arty Studio','products']]},
  {id:'inventory',icon:'box',fr:'Inventaire',en:'Inventory',tabs:[['inventory','Stocks','Stock','inventory']]},
  {id:'events',icon:'calendar',fr:'Événements publics',en:'Public events',tabs:[['events','Événements et billets','Events & tickets',['public_events','events']]]},
  {id:'marketing',icon:'chart',fr:'Marketing',en:'Marketing',tabs:[['marketing','Statistiques','Analytics','marketing'],['campaignLinks','Liens de campagne','Campaign links','marketing'],['discounts','Promotions et codes','Promotions & codes','promotions'],['bundleDeals','Rabais de groupe','Bundle deals','promotions'],['reviews','Avis clients','Customer reviews','owner'],['emailCampaigns','Campagnes courriel','Email campaigns','owner']]},

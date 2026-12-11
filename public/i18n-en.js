@@ -1,5 +1,7 @@
 /* English catalog. French source messages are stable keys. */
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.ARTY_EN=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){return {
+  "Cinq expériences créatives pour vos événements corporatifs, fêtes, anniversaires et rencontres entre amis ou en famille. Choisissez votre activité et recevez un devis personnalisé.": "Five creative experiences for corporate events, parties, birthdays and gatherings with friends or family. Choose your activity and receive a personalized quote.",
+  "Activité choisie": "Selected activity",
   "Choisissez une œuvre à peindre chez vous. Consultez le contenu et les formats de chaque kit.": "Pick a painting to make at home. See what’s in each kit and choose your canvas size.",
   "Explorer les tutoriels de peinture": "Explore painting tutorials",
   "Voir les tutoriels de ce kit": "View this kit’s tutorials",

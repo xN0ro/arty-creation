@@ -35,7 +35,7 @@ const TAB_RULES={
  kits:'products',studio:'products',inventory:'inventory',
  discounts:'promotions',bundleDeals:'promotions',
  orders:'orders',support:['support','support_technical','support_billing'],
- events:['public_events','events'],eventOptions:'events',
+ events:['public_events','events'],
  categories:'categories',
  announcement:'settings',commerce:'settings',featured:['settings','products'],
  marketing:'marketing',campaignLinks:'marketing',seo:'marketing',tracking:'marketing',emailCampaigns:'__owner',
@@ -45,7 +45,7 @@ const TAB_RULES={
 const PANEL_RULES={
  adminDashboardPanel:'dashboard',adminKitsPanel:'kits',adminStudioPanel:'studio',adminInventoryPanel:'inventory',
  adminDiscountsPanel:'discounts',adminBundleDealsPanel:'bundleDeals',adminOrdersPanel:'orders',adminSupportPanel:'support',
- adminEventsPanel:'events',adminEventOptionsPanel:'eventOptions',adminCategoriesPanel:'categories',
+ adminEventsPanel:'events',adminCategoriesPanel:'categories',
  adminAnnouncementPanel:'announcement',adminCommercePanel:'commerce',adminMarketingPanel:'marketing',adminFeaturedPanel:'featured',
  adminCrmOverviewPanel:'crmOverview',adminCrmCustomersPanel:'crmCustomers',adminCrmLeadsPanel:'crmLeads',
  adminAccessPanel:'access',adminTutorialsPanel:'tutorials',adminReviewsPanel:'reviews',adminLegalPanel:'legal'

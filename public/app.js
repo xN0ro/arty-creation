@@ -413,8 +413,20 @@ function handlePartySection(hash){
     if(section==='team'||section==='options')scrollToTeamEvents();
   },240);
 }
-function prefillPrivateEventType(type){
+function prefillPrivateEventType(type,offering=null){
+  if(eventQuoteConfirmation)resetEventQuoteBuilder();
+  eventBuilderState.step=1;
   eventBuilderState.eventName=I18n.t(String(type||''));
+  if(eventBuilderState.expertBrief===eventBuilderState.offeringAutoBrief)eventBuilderState.expertBrief='';
+  eventBuilderState.offeringId=offering?.id||'';
+  eventBuilderState.offeringAutoBrief='';
+  if(offering){
+    eventBuilderState.servicePath='expert';
+    if(!eventBuilderState.expertBrief){
+      eventBuilderState.offeringAutoBrief=(I18n.language()==='en'?'I am interested in: ':'Je souhaite en savoir plus sur : ')+String(type)+'.';
+      eventBuilderState.expertBrief=eventBuilderState.offeringAutoBrief;
+    }
+  }
   navigate('#/event-builder');
 }
 
@@ -3278,9 +3290,6 @@ async function loadWebsiteAdminSection(tab){
       await Promise.all([loadAdminEvents(true),loadAdminBookings(true)]);
       eventRequests=[];
       renderAdminEvents();break;
-    case 'eventOptions':
-      requirePermission('events');
-      await loadAdminEventOptions();renderAdminEventOptions();break;
     case 'announcement':
       requirePermission('settings');
       await loadAdminAnnouncement(true);renderAdminAnnouncement();break;
@@ -3310,15 +3319,15 @@ async function loadWebsiteAdminSection(tab){
 }
 async function loadAdminData(){
   if(window.ARTYWebsiteAdmin)return window.ARTYWebsiteAdmin.refresh();
-  try{await Promise.all([loadAdminEvents(),loadAdminEventOptions(),loadAdminBookings(),loadEventRequests(),loadAdminOrders(),loadAdminAnalytics(),loadAdminDiscounts(),loadAdminRefunds(),loadAdminAnnouncement(),loadAdminKits(),loadAdminProductTemplates(),loadCategories()]);document.getElementById('statRevenue').textContent=`${I18n.currency(toMoney(adminAnalyticsPro?.revenue||0))}`;document.getElementById('statOrders').textContent=adminAnalyticsPro?.salesCount??(adminOrders||[]).length;document.getElementById('statKits').textContent=allKits.length;document.getElementById('statLowInventory').textContent=adminAnalyticsPro?.lowInventoryCount??0}catch(e){console.warn(e)}
-  renderAdminDashboard();renderAdminKits();renderAdminInventory();renderAdminDiscounts();renderAdminOrders();renderAdminCategories();renderAdminEvents();renderAdminAnnouncement();renderAdminEventOptions();
+  try{await Promise.all([loadAdminEvents(),loadAdminBookings(),loadEventRequests(),loadAdminOrders(),loadAdminAnalytics(),loadAdminDiscounts(),loadAdminRefunds(),loadAdminAnnouncement(),loadAdminKits(),loadAdminProductTemplates(),loadCategories()]);document.getElementById('statRevenue').textContent=`${I18n.currency(toMoney(adminAnalyticsPro?.revenue||0))}`;document.getElementById('statOrders').textContent=adminAnalyticsPro?.salesCount??(adminOrders||[]).length;document.getElementById('statKits').textContent=allKits.length;document.getElementById('statLowInventory').textContent=adminAnalyticsPro?.lowInventoryCount??0}catch(e){console.warn(e)}
+  renderAdminDashboard();renderAdminKits();renderAdminInventory();renderAdminDiscounts();renderAdminOrders();renderAdminCategories();renderAdminEvents();renderAdminAnnouncement();
 }
 function switchAdminTab(tab,button){
   if(tab==='legal'&&currentUser?.role!=='admin')return;
   closeAdminOrderDetail();
   document.querySelectorAll('.admin-tab').forEach(item=>item.classList.remove('active'));if(button)button.classList.add('active');
-  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminEventOptionsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel','adminReviewsPanel','adminLegalPanel','adminCommercePanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
-  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',eventOptions:'adminEventOptionsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel',legal:'adminLegalPanel',commerce:'adminCommercePanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
+  ['adminDashboardPanel','adminKitsPanel','adminInventoryPanel','adminDiscountsPanel','adminOrdersPanel','adminEventsPanel','adminCategoriesPanel','adminAnnouncementPanel','adminBundleDealsPanel','adminSupportPanel','adminTutorialsPanel','adminReviewsPanel','adminLegalPanel','adminCommercePanel'].forEach(id=>{const panel=document.getElementById(id);if(panel)panel.style.display='none'});
+  const map={dashboard:'adminDashboardPanel',kits:'adminKitsPanel',inventory:'adminInventoryPanel',discounts:'adminDiscountsPanel',orders:'adminOrdersPanel',events:'adminEventsPanel',categories:'adminCategoriesPanel',announcement:'adminAnnouncementPanel',bundleDeals:'adminBundleDealsPanel',support:'adminSupportPanel',tutorials:'adminTutorialsPanel',reviews:'adminReviewsPanel',legal:'adminLegalPanel',commerce:'adminCommercePanel'};const panel=document.getElementById(map[tab]||map.dashboard);if(panel)panel.style.display='block';if(tab==='support')renderAdminSupportRequests();if(tab==='announcement')renderAdminAnnouncement();if(tab==='bundleDeals')renderAdminBundleDeals();if(tab==='tutorials'&&currentUser?.role==='admin')window.ArtyTutorialAdmin?.open();
   if(tab!=='tutorials')window.ArtyTutorialAdmin?.stopPreview();
   if(tab==='reviews' && currentUser?.role==='admin') window.ArtyPostEventAdmin?.open();
   if(tab==='legal')window.ArtyLegalAdmin?.open();else window.ArtyLegalAdmin?.clear();
@@ -3617,7 +3626,7 @@ function eventQuoteSolutionSummary(){
 }
 function eventQuoteSummaryHTML(){
   const address=eventBuilderState.address||{};
-  return I18n.html`<div class="event-quote-summary-head"><span>Votre projet</span><h3>${safeText(eventBuilderState.eventName||I18n.t('Événement à créer'))}</h3></div><div class="event-quote-summary-facts"><div>${eventExperienceIcon('people')}<span>Invités<strong>${Number(eventBuilderState.guests)||1}</strong></span></div><div>${eventExperienceIcon('calendar')}<span>Date<strong>${eventBuilderState.date?safeText(eventBuilderState.date):I18n.t('À confirmer')}</strong></span></div><div>${eventExperienceIcon('location')}<span>Lieu<strong>${safeText(address.city||address.line1||I18n.t('À confirmer'))}</strong></span></div></div><div class="event-quote-summary-choice"><span>Solution choisie</span><strong>${safeText(eventPathLabel(eventBuilderState.servicePath))}</strong>${eventQuoteSolutionSummary()}</div><div class="event-quote-no-charge"><strong>Aucun paiement maintenant</strong><p>ARTY vérifiera votre demande, confirmera le prix avec vous et créera un lien de paiement seulement après votre accord.</p></div>`;
+  return I18n.html`<div class="event-quote-summary-head"><span>Votre projet</span><h3>${safeText(eventBuilderState.eventName||I18n.t('Événement à créer'))}</h3></div><div class="event-quote-summary-facts"><div>${eventExperienceIcon('people')}<span>Invités<strong>${Number(eventBuilderState.guests)||1}</strong></span></div><div>${eventExperienceIcon('calendar')}<span>Date<strong>${eventBuilderState.date?safeText(eventBuilderState.date):I18n.t('À confirmer')}</strong></span></div><div>${eventExperienceIcon('location')}<span>Lieu<strong>${safeText(address.city||address.line1||I18n.t('À confirmer'))}</strong></span></div></div>${typeof selectedEventOfferingTitle==='function'&&selectedEventOfferingTitle()?I18n.html`<div class="event-quote-summary-choice"><span>Activité choisie</span><strong>${safeText(selectedEventOfferingTitle())}</strong></div>`:''}<div class="event-quote-summary-choice"><span>Solution choisie</span><strong>${safeText(eventPathLabel(eventBuilderState.servicePath))}</strong>${eventQuoteSolutionSummary()}</div><div class="event-quote-no-charge"><strong>Aucun paiement maintenant</strong><p>ARTY vérifiera votre demande, confirmera le prix avec vous et créera un lien de paiement seulement après votre accord.</p></div>`;
 }
 function updateEventQuoteSummary(){const summary=document.getElementById('eventQuoteBuilderSummary');if(summary)summary.innerHTML=eventQuoteSummaryHTML()}
 function eventQuoteKitPickerHTML(){
@@ -3692,7 +3701,7 @@ function initEventCustomCanvas(){
   const canvas=document.getElementById('eventCustomTraceCanvas');if(!canvas)return;const context=canvas.getContext('2d');context.fillStyle='#fffdf9';context.fillRect(0,0,canvas.width,canvas.height);context.strokeStyle='#eadfce';context.lineWidth=18;context.strokeRect(26,26,canvas.width-52,canvas.height-52);if(eventCustomTraceData){const image=new Image();image.onload=()=>context.drawImage(image,0,0,canvas.width,canvas.height);image.src=eventCustomTraceData;document.getElementById('eventCustomEmpty')?.classList.add('hidden')}
 }
 async function submitEventQuoteRequest(){
-  const items=eventQuoteSelectedItems(),sizeInfo=eventCustomSizeInfo(),payload={name:eventBuilderState.hostName,email:eventBuilderState.email,phone:eventBuilderState.phone,eventName:eventBuilderState.eventName,preferredDate:eventBuilderState.date,eventTime:eventBuilderState.eventTime,guests:eventBuilderState.guests,address:eventBuilderState.address,servicePath:eventBuilderState.servicePath,contactPreference:eventBuilderState.contactPreference,notes:eventBuilderState.notes,inventoryItems:items.map(item=>({kitId:item.kit.id,quantity:item.qty})),customKit:eventBuilderState.servicePath==='custom'?{size:eventStudioDesign?.size||eventBuilderState.customKit?.size,sizeLabel:sizeInfo.label,quantity:Number(eventBuilderState.customKit?.quantity)||eventBuilderState.guests,notes:eventBuilderState.customKit?.notes||'',productType:eventStudioDesign?.productType||'',productLabel:eventStudioDesign?.productLabel||'',orientation:eventStudioDesign?.orientation||'',imageCount:eventStudioDesign?.imageCount||0,textCount:eventStudioDesign?.textCount||0,elementCount:eventStudioDesign?.elementCount||0,paintedPreview:eventStudioDesign?.paintedPreview||'',sourceImage:eventCustomSourceData,traceImage:eventCustomTraceData}:null,expertBrief:eventBuilderState.expertBrief};
+  const items=eventQuoteSelectedItems(),sizeInfo=eventCustomSizeInfo(),payload={name:eventBuilderState.hostName,email:eventBuilderState.email,phone:eventBuilderState.phone,eventName:eventBuilderState.eventName,offeringId:eventBuilderState.offeringId||'',preferredDate:eventBuilderState.date,eventTime:eventBuilderState.eventTime,guests:eventBuilderState.guests,address:eventBuilderState.address,servicePath:eventBuilderState.servicePath,contactPreference:eventBuilderState.contactPreference,notes:eventBuilderState.notes,inventoryItems:items.map(item=>({kitId:item.kit.id,quantity:item.qty})),customKit:eventBuilderState.servicePath==='custom'?{size:eventStudioDesign?.size||eventBuilderState.customKit?.size,sizeLabel:sizeInfo.label,quantity:Number(eventBuilderState.customKit?.quantity)||eventBuilderState.guests,notes:eventBuilderState.customKit?.notes||'',productType:eventStudioDesign?.productType||'',productLabel:eventStudioDesign?.productLabel||'',orientation:eventStudioDesign?.orientation||'',imageCount:eventStudioDesign?.imageCount||0,textCount:eventStudioDesign?.textCount||0,elementCount:eventStudioDesign?.elementCount||0,paintedPreview:eventStudioDesign?.paintedPreview||'',sourceImage:eventCustomSourceData,traceImage:eventCustomTraceData}:null,expertBrief:eventBuilderState.expertBrief};
   const button=document.getElementById('eventFinalActionBtn');if(button){button.disabled=true;button.textContent=I18n.t('Envoi en cours...')}
   try{const response=await artyFetch('/api/event-requests',{method:'POST',headers:{'Content-Type':'application/json',...(currentUser?authH():{})},body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)return showToast(data.error||I18n.t('Impossible d’envoyer la demande'),'error');eventQuoteConfirmation={reference:data.reference,emailStatus:data.emailStatus};renderEventBuilderPage();window.scrollTo({top:0,behavior:'smooth'})}catch(error){console.error(error);showToast(I18n.t('Erreur lors de l’envoi de la demande'),'error')}finally{if(button){button.disabled=false;button.textContent=I18n.t('Demander mon devis')}}
 }

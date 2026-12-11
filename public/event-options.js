@@ -1,154 +1,41 @@
-/* One editable catalog for private and corporate events. */
-let eventOptions = [], adminEventOptions = [], eventOptionsError = false, adminEventOptionsError = false;
-
-async function fetchEventOptions(admin = false) {
-  const response = await artyFetch(admin ? '/api/admin/event-options' : '/api/event-options', admin ? {headers:authH()} : {});
-  if (!response.ok) throw new Error(I18n.t('Impossible de charger les options.'));
-  const data = await response.json();
-  if (!Array.isArray(data)) throw new Error(I18n.t('Impossible de charger les options.'));
-  return data;
+/* Fixed corporate and private experiences. Public tickets are separate. */
+let eventOptions=[],eventOptionsError=false;
+const offerT=(fr,en)=>I18n.language()==='en'?en:fr;
+async function loadEventOptions(){
+ try{const r=await artyFetch('/api/event-options',{cache:'no-store'});if(!r.ok)throw Error('Unavailable');const data=await r.json();if(!Array.isArray(data))throw Error('Invalid catalog');eventOptions=data;eventOptionsError=false;}
+ catch{eventOptions=[];eventOptionsError=true;}
 }
-async function loadEventOptions() {
-  try { eventOptions = await fetchEventOptions();eventOptionsError = false; }
-  catch { eventOptions = [];eventOptionsError = true; }
+const offerIcons={
+ canvas:'<path d="M8 7l4-5 4 5M7 21l2-5m8 5-2-5M5 7h14l-1 9H6z"/><circle cx="12" cy="10" r="1.5"/><path d="M12 12v2m-3-4 3 2 3-2"/>',
+ collaborative:'<path d="m8 21 1-4m7 4-1-4M11 4l1-2 1 2M3 4h18l-1 13H4zM5 14l5-5 4 4 3-3 3 4"/><circle cx="16" cy="8" r="1.4"/>',
+ wood:'<circle cx="12" cy="12" r="9"/><path d="M7.5 12a4.5 4.5 0 1 1 4.5 4.5 3 3 0 1 1 3-3 1.5 1.5 0 0 1-1.5 1.5M5 5l2 2M18 18l2 2"/>',
+ fabric:'<path d="M5 8h14l1 13H4L5 8zM8 9V6a4 4 0 0 1 8 0v3M12 12v6m-3-4 3 2 3-2"/>',
+ flowers:'<path d="M4 13h16l-2 8H6zM12 13V5m0 4L7 6m5 4 5-4M7 6V4m10 2V4"/><circle cx="12" cy="3" r="1.5"/><circle cx="6" cy="4" r="1.5"/><circle cx="18" cy="4" r="1.5"/>',
+ delivery:'<path d="M2 5h12v12H2zM14 9h4l4 4v4h-8"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+ setup:'<path d="M3 10h18v5H3zM5 15v6m14-6v6M7 10V6m5 4V3m5 7V5"/>',
+ pickup:'<path d="M4 8l8-5 8 5v11l-8 3-8-3zM4 8l8 5 8-5M12 13v9M9 5l8 5"/>',
+ check:'<path d="m5 12 4 4L19 6"/>'
+};
+function offerIcon(key){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(offerIcons[key]||offerIcons.canvas)+'</svg>';}
+function offerPrice(n){return new Intl.NumberFormat(offerT('fr-CA','en-CA'),{style:'currency',currency:'CAD',currencyDisplay:'narrowSymbol',minimumFractionDigits:0,maximumFractionDigits:0}).format(n);}
+function offerTitle(o){return offerT(o.title,o.translations?.en?.title||o.title);}
+function renderEventOfferIntro(){
+ const intro=document.getElementById('eventOfferIntro'),foot=document.getElementById('eventOfferFooter');
+ if(intro)intro.innerHTML='<div class="offer-services">'+[
+ ['delivery','Livraison du matériel','Equipment delivery','Nous apportons tout le matériel.','We bring all the materials.'],
+ ['setup','Installation sur place','On-site setup','Nous préparons et installons votre activité.','We prepare and set up your activity.'],
+ ['pickup','Récupération du matériel','Equipment pickup','Nous récupérons le matériel après l’événement.','We collect the equipment after the event.']
+ ].map(([icon,fr,en,df,de])=>'<div class="offer-service"><span class="offer-art">'+offerIcon(icon)+'</span><div><strong>'+safeText(offerT(fr,en))+'</strong><p>'+safeText(offerT(df,de))+'</p></div></div>').join('')+'</div><div class="offer-highlights"><span>'+offerIcon('check')+safeText(offerT('Les participants conservent leur propre œuvre d’art !','Participants keep their own artwork!'))+'</span><span>'+offerIcon('check')+safeText(offerT('Réduction pour les groupes de 30 participants et plus.','Discount for groups of 30 participants or more.'))+'</span></div>';
+ if(foot)foot.innerHTML='<div><strong>'+safeText(offerT('Tarifs de base sans animateur.','Base rates without a facilitator.'))+'</strong><p>'+safeText(offerT('Les prix sont des tarifs de départ, plus taxes. Votre devis final sera personnalisé.','Prices are starting rates, plus tax. Your final quote will be personalized.'))+'</p></div><button type="button" class="btn btn-teal" onclick="prefillPrivateEventType(\'\')">'+safeText(offerT('Parlons de votre projet','Let’s plan your event'))+'</button>';
 }
-async function loadAdminEventOptions() {
-  try { adminEventOptions = await fetchEventOptions(true);adminEventOptionsError = false; }
-  catch { adminEventOptions = [];adminEventOptionsError = true; }
+function renderEventOptions(){
+ const grid=document.getElementById('eventOptionsGrid');if(!grid)return;renderEventOfferIntro();
+ if(eventOptionsError){grid.innerHTML='<div class="event-offers-empty" role="status"><p>'+safeText(offerT('Impossible de charger les options.','Unable to load the offerings.'))+'</p><button type="button" class="btn btn-ghost" onclick="reloadEventOptions()">'+safeText(offerT('Réessayer','Try again'))+'</button></div>';return;}
+ grid.innerHTML=eventOptions.map((o,i)=>{
+  const unit=o.priceUnit==='group'?offerT('par groupe','per group'):offerT('par personne','per person'),includes=offerT(o.includes,o.translations?.en?.includes||o.includes);
+  return '<article class="fixed-event-offer'+(i<2?' offer-wide':'')+'" data-offering="'+safeAttr(o.id)+'"><div class="offer-top"><span class="offer-art">'+offerIcon(o.icon)+'</span><span class="offer-number">'+String(i+1).padStart(2,'0')+'</span></div><h3>'+safeText(offerTitle(o))+'</h3><div class="offer-price"><span>'+safeText(offerT('À partir de','From'))+'</span><div><strong>'+safeText(offerPrice(o.price))+'</strong><small>'+safeText(unit)+'</small></div></div><div class="offer-facts"><span>'+safeText(offerT(o.durationHours+' heures',o.durationHours+' hours'))+'</span>'+(o.minimumParticipants?'<span>'+safeText(offerT('À partir de '+o.minimumParticipants+' participants',o.minimumParticipants+'+ participants'))+'</span>':'')+'</div><ul class="offer-includes">'+includes.map(item=>'<li>'+offerIcon('check')+'<span>'+safeText(item)+'</span></li>').join('')+'</ul>'+(o.facilitatedPrice?'<div class="offer-facilitator"><span>'+safeText(offerT('Avec animateur sur place','With an on-site facilitator'))+'</span><strong>'+safeText(offerT('À partir de','From')+' '+offerPrice(o.facilitatedPrice)+' / '+offerT('personne','person'))+'</strong></div>':'')+'<button type="button" class="btn btn-orange offer-action" onclick="selectEventOption(\''+safeAttr(o.id)+'\')">'+safeText(offerT('Demander un devis','Request a quote'))+' <span aria-hidden="true">→</span></button></article>';
+ }).join('')||'<div class="event-offers-empty"><p>'+safeText(offerT('Parlez-nous de votre occasion.','Tell us about your occasion.'))+'</p><a class="btn btn-teal" href="#/event-builder">'+safeText(offerT('Demander un devis','Request a quote'))+'</a></div>';
 }
-function eventOptionPriceHTML(option) {
-  if (option.price === null) return I18n.html`<p class="team-option-price"><strong>Sur devis</strong></p>`;
-  return `<p class="team-option-price"><strong>${I18n.currency(option.price)}</strong><span>${safeText(I18n.t(option.priceUnit === 'group' ? 'par groupe, plus taxes' : 'par personne, plus taxes'))}</span></p>`;
-}
-function renderEventOptions() {
-  const grid = document.getElementById('eventOptionsGrid');if (!grid) return;
-  if (eventOptionsError) {
-    grid.innerHTML = I18n.html`<div class="event-offers-empty" role="status"><p>Impossible de charger les options.</p><button type="button" class="btn btn-ghost" onclick="reloadEventOptions()">Réessayer</button></div>`;
-    return;
-  }
-  grid.innerHTML = eventOptions.map((option,index) => I18n.html`<article class="team-card team-option-card">
-    <div class="team-card-body">
-      <span class="team-option-label">${safeText(I18n.t('Option {0}',[index+1]))}</span>
-      <h3>${safeText(option.title)}</h3>
-      ${option.description ? `<p class="event-offer-description">${safeText(option.description)}</p>` : ''}
-      ${eventOptionPriceHTML(option)}
-      ${option.includes?.length ? `<ul class="team-option-inclusions">${option.includes.map(item => `<li>${safeText(item)}</li>`).join('')}</ul>` : ''}
-      <button type="button" class="btn btn-orange" onclick="selectEventOption('${safeAttr(option.id)}')">Demander une soumission</button>
-    </div>
-  </article>`).join('') || I18n.html`<div class="event-offers-empty"><p>Parlez-nous de votre occasion : nous préparerons une proposition adaptée à votre groupe.</p><button type="button" class="btn btn-teal" onclick="navigate('#/event-builder')">Demander une soumission</button></div>`;
-}
-async function reloadEventOptions() { await loadEventOptions();renderEventOptions();initScrollEffects(); }
-function selectEventOption(id) {
-  const option = eventOptions.find(item => item.id === id);if (!option) return;
-  prefillPrivateEventType(option.title);
-}
-
-function eventOptionLanguageFields(language) {
-  const suffix = language === 'fr' ? 'Fr' : 'En';
-  return I18n.html`<fieldset class="event-option-language" lang="${language}">
-    <legend>${language === 'fr' ? 'Français' : 'English'}</legend>
-    <div class="form-group"><label for="eventOptionTitle${suffix}">Titre de l’option</label><input id="eventOptionTitle${suffix}" type="text" maxlength="160" ${language === 'fr' ? 'required' : ''}></div>
-    <div class="form-group"><label for="eventOptionDescription${suffix}">Description</label><textarea id="eventOptionDescription${suffix}" maxlength="2000"></textarea></div>
-    <div class="form-group"><label for="eventOptionIncludes${suffix}">Ce qui est inclus</label><textarea id="eventOptionIncludes${suffix}" rows="5" aria-describedby="eventOptionIncludesHelp${suffix}"></textarea><small id="eventOptionIncludesHelp${suffix}">Un élément par ligne, 24 au maximum.</small></div>
-  </fieldset>`;
-}
-function renderAdminEventOptions() {
-  const panel = document.getElementById('adminEventOptionsPanel');if (!panel) return;
-  if (adminEventOptionsError) {
-    panel.innerHTML = I18n.html`<div class="admin-form-card" role="status"><p>Impossible de charger les options.</p><button type="button" class="btn btn-teal" onclick="reloadAdminEventOptions()">Réessayer</button></div>`;
-    return;
-  }
-  panel.innerHTML = I18n.html`<div class="admin-event-options-layout">
-    <form class="admin-form-card" id="eventOptionForm" onsubmit="saveAdminEventOption(event)">
-      <h3 id="eventOptionFormTitle">Ajouter une option</h3>
-      <p class="admin-help">Ces options apparaissent dans la section « Événements privés et entreprises ». Complétez les deux langues avant de publier.</p>
-      <input type="hidden" id="eventOptionEditId">
-      ${eventOptionLanguageFields('fr')}${eventOptionLanguageFields('en')}
-      <div class="form-row">
-        <div class="form-group"><label for="eventOptionPrice">Prix ($ CA)</label><input id="eventOptionPrice" type="number" min="0" max="100000" step="0.01" inputmode="decimal" aria-describedby="eventOptionPriceHelp"><small id="eventOptionPriceHelp">Laissez vide pour afficher « Sur devis ».</small></div>
-        <div class="form-group"><label for="eventOptionPriceUnit">Tarification</label><select id="eventOptionPriceUnit"><option value="person">Par personne</option><option value="group">Par groupe</option></select></div>
-      </div>
-      <div class="form-group"><label for="eventOptionSortOrder">Ordre d’affichage</label><input id="eventOptionSortOrder" type="number" min="0" max="999999" step="1" value="0" required><small>Les plus petits nombres apparaissent en premier.</small></div>
-      <label class="event-option-publish" for="eventOptionPublished"><input id="eventOptionPublished" type="checkbox">Visible sur le site</label>
-      <p class="admin-help">Une option masquée reste enregistrée dans l’administration.</p>
-      <div class="event-option-editor-actions"><button type="submit" id="eventOptionSave" class="btn btn-orange">Enregistrer l’option</button><button type="button" class="btn btn-ghost" onclick="resetAdminEventOption()">Annuler</button></div>
-    </form>
-    <div><h3>Vos options d’événements</h3><div class="admin-event-options-list" id="adminEventOptionsList"></div></div>
-  </div>`;
-  renderAdminEventOptionsList();
-  resetAdminEventOption();
-}
-function renderAdminEventOptionsList() {
-  const list = document.getElementById('adminEventOptionsList');if (!list) return;
-  list.innerHTML = adminEventOptions.map(option => I18n.html`<article class="admin-event-option-row">
-    <span class="event-option-status">${safeText(I18n.t(option.published ? 'Visible sur le site' : 'Masquée'))}</span>
-    <h4>${safeText(option.title)}</h4>
-    ${eventOptionPriceHTML(option)}
-    <p>${safeText(I18n.t('Ordre d’affichage : {0}',[option.sortOrder]))}</p>
-    <div class="admin-event-option-actions"><button type="button" class="btn btn-teal btn-sm" onclick="editAdminEventOption('${safeAttr(option.id)}')">Modifier</button><button type="button" class="btn btn-ghost btn-sm" onclick="deleteAdminEventOption('${safeAttr(option.id)}',this)">Supprimer</button></div>
-  </article>`).join('') || I18n.html`<div class="admin-form-card"><p>Aucune option pour le moment. Créez votre première option avec le formulaire.</p></div>`;
-}
-async function reloadAdminEventOptions() { await loadAdminEventOptions();renderAdminEventOptions(); }
-function resetAdminEventOption() {
-  document.getElementById('eventOptionForm')?.reset();
-  const id = document.getElementById('eventOptionEditId');if (id) id.value = '';
-  const title = document.getElementById('eventOptionFormTitle');if (title) title.textContent = I18n.t('Ajouter une option');
-  const order = document.getElementById('eventOptionSortOrder');if (order) order.value = Math.min(999999,Math.max(-1,...adminEventOptions.map(option => option.sortOrder))+1);
-}
-function editAdminEventOption(id) {
-  if (document.getElementById('eventOptionSave')?.disabled) return;
-  const option = adminEventOptions.find(item => item.id === id);if (!option) return;
-  resetAdminEventOption();
-  document.getElementById('eventOptionEditId').value = option.id;
-  document.getElementById('eventOptionFormTitle').textContent = I18n.t('Modifier l’option');
-  for (const [suffix,content] of [['Fr',option],['En',option.translations?.en || {}]]) {
-    document.getElementById('eventOptionTitle'+suffix).value = content.title || '';
-    document.getElementById('eventOptionDescription'+suffix).value = content.description || '';
-    document.getElementById('eventOptionIncludes'+suffix).value = (content.includes || []).join('\n');
-  }
-  document.getElementById('eventOptionPrice').value = option.price ?? '';
-  document.getElementById('eventOptionPriceUnit').value = option.priceUnit;
-  document.getElementById('eventOptionSortOrder').value = option.sortOrder;
-  document.getElementById('eventOptionPublished').checked = option.published;
-  document.getElementById('eventOptionForm')?.scrollIntoView({behavior:'smooth',block:'start'});
-  document.getElementById('eventOptionTitleFr')?.focus({preventScroll:true});
-}
-function collectAdminEventOption() {
-  const value = id => document.getElementById(id).value.trim();
-  const content = suffix => ({title:value('eventOptionTitle'+suffix),description:value('eventOptionDescription'+suffix),includes:value('eventOptionIncludes'+suffix).split('\n').map(item => item.trim()).filter(Boolean)});
-  return {...content('Fr'),translations:{en:content('En')},price:value('eventOptionPrice') === '' ? null : Number(value('eventOptionPrice')),priceUnit:value('eventOptionPriceUnit'),sortOrder:Number(value('eventOptionSortOrder')),published:document.getElementById('eventOptionPublished').checked};
-}
-async function saveAdminEventOption(event) {
-  event.preventDefault();
-  const form = document.getElementById('eventOptionForm'),button = document.getElementById('eventOptionSave');
-  if (!form.reportValidity() || button.disabled) return;
-  const body = collectAdminEventOption(),id = document.getElementById('eventOptionEditId').value;
-  if (body.published && (!body.translations.en.title || (body.description && !body.translations.en.description) || body.includes.length !== body.translations.en.includes.length)) {
-    showToast(I18n.t('Complétez la version anglaise avant de publier cette option.'),'error');return;
-  }
-  button.disabled = true;
-  // Freeze this form while saving so a slow response cannot clear a newer edit.
-  const controls = [...form.querySelectorAll('input,textarea,select,button')];controls.forEach(control => control.disabled = true);
-  try {
-    const response = await artyFetch('/api/admin/event-options'+(id ? '/'+encodeURIComponent(id) : ''),{method:id ? 'PUT' : 'POST',headers:authH(),body:JSON.stringify(body)});
-    const data = await response.json();if (!response.ok) throw new Error(data.error || I18n.t('Enregistrement impossible.'));
-    adminEventOptions = [...adminEventOptions.filter(option => option.id !== data.option.id),data.option].sort((a,b) => a.sortOrder-b.sortOrder || a.id.localeCompare(b.id));
-    renderAdminEventOptionsList();resetAdminEventOption();
-    showToast(I18n.t('Option enregistrée.'),'success');
-    await loadEventOptions();
-  } catch(error) { showToast(error.message || I18n.t('Enregistrement impossible.'),'error'); }
-  finally { controls.forEach(control => control.disabled = false); }
-}
-async function deleteAdminEventOption(id,button) {
-  if (button?.disabled || document.getElementById('eventOptionSave')?.disabled) return;
-  if (!confirm(I18n.t('Supprimer définitivement cette option ?'))) return;
-  if (button) button.disabled = true;
-  try {
-    const response = await artyFetch('/api/admin/event-options/'+encodeURIComponent(id),{method:'DELETE',headers:authH()});
-    const data = await response.json();if (!response.ok) throw new Error(data.error || I18n.t('Suppression impossible.'));
-    adminEventOptions = adminEventOptions.filter(option => option.id !== id);
-    if (document.getElementById('eventOptionEditId').value === id) resetAdminEventOption();
-    renderAdminEventOptionsList();showToast(I18n.t('Option supprimée.'),'success');await loadEventOptions();
-  } catch(error) { showToast(error.message || I18n.t('Suppression impossible.'),'error'); }
-  finally { if (button) button.disabled = false; }
-}
+async function reloadEventOptions(){await loadEventOptions();renderEventOptions();initScrollEffects();}
+function selectEventOption(id){const o=eventOptions.find(item=>item.id===id);if(o)prefillPrivateEventType(offerTitle(o),o);}
+function selectedEventOfferingTitle(){const o=eventOptions.find(item=>item.id===eventBuilderState.offeringId);return o?offerTitle(o):'';}

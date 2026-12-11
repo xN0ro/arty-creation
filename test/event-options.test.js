@@ -64,3 +64,34 @@ test('chosen activity reaches the quote request, without setting a price or modi
  assert.equal(request.offeringId,'floral-boxes');assert.equal(request.offeringTitle,'Floral box painting and decorating');assert.match(request.message,/Selected activity: Floral box painting and decorating/);assert.match(request.message,/Spring colours/);
  assert.equal(request.quoteAmount,0);assert.equal(request.quotePaymentStatus,'not_created');assert.equal(db.events[0].id,81);
 });
+
+test('bilingual cards render the five choices with valid quote actions and no editable admin menu',()=>{
+ const nodes=Object.fromEntries(['eventOptionsGrid','eventOfferIntro','eventOfferFooter'].map(id=>[id,{innerHTML:''}])),calls=[];
+ const I18n=require('../public/i18n-core');I18n.setLanguage('fr');
+ const escape=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const context={I18n,Intl,document:{getElementById:id=>nodes[id]},safeText:escape,safeAttr:escape,prefillPrivateEventType:(title,o)=>calls.push([title,o.id]),fixture:catalog.list()};
+ vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/event-options.js'),'utf8'),context);
+ const run=code=>vm.runInContext(code,context);
+ run('eventOptions=fixture;renderEventOptions()');
+ assert.equal((nodes.eventOptionsGrid.innerHTML.match(/data-offering=/g)||[]).length,5);
+ assert.match(nodes.eventOptionsGrid.innerHTML,/Grande toile collaborative/);
+ assert.match(nodes.eventOfferIntro.innerHTML,/30 participants et plus/);
+ assert.match(nodes.eventOfferFooter.innerHTML,/Tarifs de base sans animateur/);
+ run("selectEventOption('collaborative-canvas')");
+ assert.deepEqual(calls[0],['Grande toile collaborative','collaborative-canvas']);
+ run("I18n.setLanguage('en');renderEventOptions();selectEventOption('fabric-accessories')");
+ assert.match(nodes.eventOptionsGrid.innerHTML,/With an on-site facilitator/);
+ assert.deepEqual(calls[1],['Fabric and accessory painting','fabric-accessories']);
+ assert.match(nodes.eventOfferIntro.innerHTML,/30 participants or more/);
+ assert.match(nodes.eventOfferFooter.innerHTML,/Base rates without a facilitator/);
+ run("eventOptionsError=true;renderEventOptions()");assert.match(nodes.eventOptionsGrid.innerHTML,/Try again/);
+ const nav=require('../public/admin-shell');assert.equal(nav.groups.flatMap(g=>g.tabs).some(t=>t[0]==='eventOptions'),false);
+});
+test('quote prefill supports wood and other non-catalog activities without losing existing contact details',()=>{
+ const app=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8'),a=app.indexOf('function prefillPrivateEventType('),b=app.indexOf('// ===== SCROLL =====',a),calls=[];
+ const context={I18n:require('../public/i18n-core'),eventBuilderState:{step:3,expertBrief:'',notes:'Keep this note',servicePath:'inventory'},eventQuoteConfirmation:null,navigate:p=>calls.push(p)};
+ vm.createContext(context);vm.runInContext(app.slice(a,b),context);
+ vm.runInContext("prefillPrivateEventType('Peinture sur bois',{id:'wood-painting'})",context);
+ assert.equal(context.eventBuilderState.offeringId,'wood-painting');assert.equal(context.eventBuilderState.step,1);assert.equal(context.eventBuilderState.servicePath,'expert');assert.equal(context.eventBuilderState.notes,'Keep this note');assert.match(context.eventBuilderState.expertBrief,/Peinture sur bois/);assert.deepEqual(calls,['#/event-builder']);
+ assert.match(app,/offeringId:eventBuilderState.offeringId/);
+});
