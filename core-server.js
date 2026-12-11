@@ -36,7 +36,7 @@ const legal = require('./legal-register');
 const agreements = require('./agreement-documents');
 const legalRoutes = require('./legal-routes');
 const { withCatalogCopy } = require('./catalog-copy');
-const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin, adminEmails, migrateOwner } = require('./admin-identity');
+const { VERIFIED_ADMIN_EMAILS, canPromoteAdmin, isFullAdmin, adminEmails, migrateOwner, ownerRenameNeedsLink } = require('./admin-identity');
 const departmentMail=require('./crm-department-mail');
 const { ownsMailbox, revokeAccountAccess, verifyMailbox, staffGrantFor } = require('./account-ownership');
 const { createDatabase } = require('./database-write');
@@ -876,8 +876,8 @@ app.post('/api/users/google', async (req, res) => {
       return res.status(409).json({ error:I18n.t('Récupérez votre compte par courriel si nécessaire. Connectez-vous avec votre mot de passe, puis sélectionnez « Associer Google » dans les paramètres.') });
     }
     const isNewAccount = !user;
-    if(!user&&g.email==='naira.berujanyan@creationarty.com'&&db.users.some(row=>row.email==='info@creationarty.com'&&isFullAdmin(db,row)))
-      return res.status(409).json({error:'Sign in to the existing Arty account and link the renamed Google identity in your profile first.'});
+    if(ownerRenameNeedsLink(db,g.email,user))
+      return res.status(409).json({error:req.locale==='en'?'Sign in to the existing Arty account and link the renamed Google identity in your profile first.':'Connectez-vous au compte ARTY existant et associez votre identité Google renommée dans votre profil.'});
     if (!user) {
       user = { id:nextUserId(db), name:g.name, email:g.email, password:'', role:'user', provider:'google', picture:g.picture, phone:'', defaultAddress:normalizeAccountAddress(), createdAt:new Date().toISOString() };
       db.users.push(user);

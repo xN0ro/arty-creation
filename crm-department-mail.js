@@ -1,6 +1,6 @@
 'use strict';
 const {randomBytes}=require('node:crypto');
-const {isFullAdmin}=require('./admin-identity');
+const {isFullAdmin,OWNER_EMAIL}=require('./admin-identity');
 const {staffGrantFor,ownsMailbox}=require('./account-ownership');
 const permissions=['support','support_technical','support_billing'];
 const departments=['info','support','technical','billing','orders','events','review'];
@@ -8,7 +8,7 @@ const names={info:'Arty Information',support:'Arty Customer Service',billing:'Ar
 const emailKey=value=>String(value||'').trim().toLowerCase();
 const validEmail=value=>typeof value==='string'&&/^[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,24}$/i.test(value);
 const domain=()=>String(process.env.ARTY_DEPARTMENT_EMAIL_DOMAIN||'creationarty.com').trim().toLowerCase();
-const mailbox=()=>emailKey(process.env.ARTY_DEPARTMENT_MAILBOX_EMAIL||'naira.berujanyan@creationarty.com');
+const mailbox=()=>emailKey(process.env.ARTY_DEPARTMENT_MAILBOX_EMAIL||OWNER_EMAIL);
 const routingEnabled=()=>process.env.ARTY_DEPARTMENT_EMAIL_ENABLED==='1'||process.env.ARTY_CRM_SYNTHETIC_REVIEW==='1';
 const ingestEnabled=()=>routingEnabled()&&process.env.ARTY_DEPARTMENT_INGEST_ENABLED==='1'&&process.env.ARTY_CRM_SYNTHETIC_REVIEW!=='1'&&process.env.ARTY_CRM_MAIL_DISABLED!=='1';
 function canonical(value){

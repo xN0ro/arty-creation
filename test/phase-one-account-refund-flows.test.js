@@ -277,3 +277,24 @@ test('Google linking rechecks the account after provider verification starts',{t
   finally{paused.mock.restore()}
   assert.equal(h.server.readDB().users.find(user=>user.id===25).googleSubject,undefined);
 });
+
+test('verified Google owner rename to shorter mailbox keeps same administrator, history and permissions',async()=>{
+  const old='naira.berujanyan@creationarty.com',next='naira@creationarty.com';
+  h.server.mutateDB(db=>{
+    const owner=db.users[0];owner.email=old;owner.emailVerifiedAt='2026-01-01';owner.googleSubject='owner-stable-sub';
+    db.adminEmails=[old];db.artyOwnerRename={from:'info@creationarty.com',to:old,userId:owner.id};
+    db.eventRequests.push({id:10,name:'Fixture event',crm:{owner:old,ownerUserId:owner.id}});
+    db.supportRequests=[{id:1,assignedTo:old}];
+  });
+  h.provider.google={...googleIdentity(next,'wrong-subject'),hd:'creationarty.com'};
+  assert.equal((await h.api('/users/google',{body:googleBody})).status,409);
+  h.provider.google={...googleIdentity(next,'owner-stable-sub'),hd:'creationarty.com'};
+  const login=await h.api('/users/google',{body:googleBody});
+  assert.equal(login.status,200,JSON.stringify(login.data));assert.equal(login.data.user.id,100);
+  assert.equal(login.data.user.role,'admin');assert.equal(login.data.user.email,next);
+  const db=h.server.readDB();
+  assert.equal(db.users.length,1);assert.deepEqual(db.adminEmails,[next]);
+  assert.equal(db.eventRequests[0].crm.owner,next);assert.equal(db.supportRequests[0].assignedTo,next);
+  assert.equal(db.sessions.some(s=>s.tokenHash===h.hash(h.ownerToken)),false);
+  assert.equal((await h.api('/users/me',{token:login.data.token})).status,200);
+});
