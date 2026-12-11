@@ -40,7 +40,7 @@ function legacySource(db, scope, kind, id, people) {
   };
 }
 
-function install(app, { adminOnly, readDb, resolveSession, quotePayments, customerAuth }) {
+function install(app, { adminOnly, readDb, mutateDb, resolveSession, quotePayments, customerAuth }) {
   const url = process.env.ARTY_CRM_SALES_DATABASE_URL;
   const name = process.env.ARTY_CRM_SALES_DATABASE_NAME;
   const pool = url && name ? require('./db/postgres').createPool(url) : null;
@@ -140,7 +140,7 @@ function install(app, { adminOnly, readDb, resolveSession, quotePayments, custom
       void tick();
     };
   }
-  if(pool)require('./crm-workspace-routes').install(app,{pool,readDb,resolveSession,route});
+  if(pool)require('./crm-workspace-routes').install(app,{pool,readDb,mutateDb,resolveSession,route});
   if(pool)require('./crm-phone-routes').install(app,{pool,readDb,route,authorize});
   const customer = (method,suffix,action) => app[method]('/api/sales-quote'+suffix,handler(async(req,res)=>{
     const token=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('authorization')||'')?.[1];

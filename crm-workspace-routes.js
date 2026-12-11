@@ -7,8 +7,9 @@ const { mail }=require('./crm-workspace-mail');
 const { sync }=require('./crm-workspace-sync');
 const { meetings }=require('./crm-workspace-calendar');
 const c=require('./crm-workspace-content');
+const signatures=require('./crm-email-signature');
 
-function install(app,{pool,readDb,resolveSession,route}) {
+function install(app,{pool,readDb,mutateDb,resolveSession,route}) {
   if(!pool)return;
   const accounts=connections(pool,readDb,resolveSession);
   const drafts=mail(pool,accounts);
@@ -137,6 +138,21 @@ function install(app,{pool,readDb,resolveSession,route}) {
   add('post','/drafts/:id/retry',async(req,res,person)=>res.status(202).json(await drafts.queue(person,id(req),body(req),true)));
   add('post','/drafts/:id/check-sent',async(req,res,person)=>res.json(await drafts.reconcile(person,id(req))));
   add('delete','/drafts/:id',async(req,res,person)=>res.json(await drafts.cancel(person,id(req))));
+  add('get','/signature',async(_req,res,person)=>res.json(signatures.view(person)));
+  add('put','/signature',async(req,res,person)=>{
+    const prefs=signatures.validate(body(req));
+    if(!mutateDb)throw new f.SalesError(503,'Signature settings are unavailable.','Les paramètres de signature sont indisponibles.');
+    const saved=mutateDb(db=>{
+      const session=(db.sessions||[]).find(row=>row.tokenHash===req.session.tokenHash);
+      const actor=resolveSession(db,session);
+      if(!actor||String(actor.userId)!==person.id||!require('./crm-access').has(actor,'leads'))throw new f.SalesError(403,'Access denied.','Accès refusé.');
+      const user=(db.users||[]).find(row=>String(row.id)===person.id);
+      if(!user)f.missing();
+      user.crmEmailSignature=prefs;
+      return signatures.view(person,prefs);
+    });
+    res.json(saved);
+  });
   add('get','/templates',async(_req,res,person)=>res.json(await drafts.templates(person)));
   add('put','/templates/:id',async(req,res,person)=>res.json(await drafts.template(person,id(req),body(req))));
   add('put','/opportunities/:id/watch',async(req,res,person)=>res.json(await inbox.setWatch(person,id(req),body(req))));

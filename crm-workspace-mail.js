@@ -48,6 +48,8 @@ function mail(pool,connections) {
     return transaction(pool,async client=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 4422)',[person.id]);
       const current=connections.checkMember(person.id);
+      // Snapshot the approved signature settings, not caller-supplied markup.
+      draft.signature=require('./crm-email-signature').normalize(current.signature);
       const context=opportunityId?await content.salesContact(client,current,opportunityId):await content.directContact(client,current,contactId);
       const {rows:[existing]}=await client.query(`SELECT * FROM ${table} WHERE user_id=$1 AND id=$2`,[person.id,id]);
       if(existing&&(input.revision!==existing.revision||existing.status!=='draft'||existing.opportunity_id!==opportunityId||

@@ -3,6 +3,49 @@
   'use strict';
   const sales='/api/admin/crm/sales', base=sales+'/workspace';
   const state={ref:null,epoch:0};
+  let activeComposer=null;
+  function signaturePreview(host,data,lang){
+    host.replaceChildren();
+    if(data.enabled===false){el('small',host,{textContent:T('Signature disabled','Signature désactivée')});return;}
+    const card=el('div',host,{className:'arty-email-signature-preview'});
+    if(data.showLogo!==false)el('img',card,{src:'/logoarty.png',alt:'Arty Création',width:96});
+    const copy=el('div',card,{className:'arty-email-signature-copy'});
+    el('strong',copy,{className:'arty-email-signature-name',textContent:data.name||currentUser.name||''});
+    if(lang==='fr'?data.titleFr:data.titleEn)el('span',copy,{textContent:lang==='fr'?data.titleFr:data.titleEn});
+    el('b',copy,{textContent:'Arty Création'});
+    if(data.phone)el('span',copy,{textContent:data.phone});
+    if(data.showEmail!==false&&(data.email||currentUser.email))el('span',copy,{textContent:data.email||currentUser.email});
+    el('span',copy,{className:'arty-email-signature-link',textContent:'creationarty.com'});
+    if(data.showInstagram)el('span',copy,{className:'arty-email-signature-link',textContent:'@creation.arty'});
+  }
+  async function signatureSettings(host){
+    const data=await api('/signature');
+    if(!host.isConnected)return;
+    const panel=el('section',host,{className:'arty-signature-settings'});
+    const header=el('div',panel,{className:'arty-compose-heading'});
+    el('h2',header,{textContent:T('Email signature','Signature de courriel')});
+    el('p',header,{textContent:T('Customize your signature. Your verified account name and email are used automatically.','Personnalisez votre signature. Le nom et le courriel du compte vérifié sont utilisés automatiquement.')});
+    const grid=el('div',panel,{className:'arty-signature-grid'});
+    const form=el('form',grid,{className:'crm-workspace-form'});
+    const inputs={};
+    for(const [key,title,max] of [['titleEn',T('Job title (English)','Titre du poste (anglais)'),100],['titleFr',T('Job title (French)','Titre du poste (français)'),100],['phone',T('Business phone (optional)','Téléphone professionnel (facultatif)'),60]]){
+      inputs[key]=field(form,title,{value:data[key]||'',maxLength:max,...(key==='phone'&&{type:'tel'})});
+    }
+    for(const [key,title] of [['enabled',T('Include my signature','Inclure ma signature')],['showLogo',T('Show Arty logo','Afficher le logo Arty')],['showEmail',T('Show business email','Afficher le courriel professionnel')],['showInstagram',T('Show Instagram','Afficher Instagram')]]){
+      inputs[key]=field(form,title,{type:'checkbox',checked:data[key]===true});
+      inputs[key].parentElement.classList.add('arty-signature-toggle');
+    }
+    const preview=el('section',grid,{className:'arty-signature-paper'});
+    el('h3',preview,{textContent:T('Live preview','Aperçu en direct')});
+    const lang=controls(T('Signature language','Langue de la signature'),[['en','English'],['fr','Français']],preview,I18n.language?.()==='fr'?'fr':'en');
+    const output=el('div',preview);
+    const values=()=>Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,input.type==='checkbox'?input.checked:input.value.trim()]));
+    const redraw=()=>signaturePreview(output,{...data,...values()},lang.value);
+    form.oninput=redraw;lang.onchange=redraw;redraw();
+    const status=el('p',form,{role:'status'});
+    const save=el('button',form,{type:'submit',className:'arty-compose-primary',textContent:T('Save signature','Enregistrer la signature')});
+    form.onsubmit=e=>{e.preventDefault();act(save,async()=>{await api('/signature','PUT',values());status.textContent=T('Signature saved.','Signature enregistrée.');},(message,error)=>{status.textContent=message;status.setAttribute('role',error?'alert':'status');});};
+  }
   const T=(en,fr)=>I18n.language?.()==='en'?en:fr;
   const words=()=>({
     connected:T('Connected','Connecté'),reconnect:T('Reconnect required','Reconnexion requise'),
@@ -70,7 +113,7 @@
     el('p',state.profile,{className:'crm-workspace-email',textContent:[account.email,label(account.status)].filter(Boolean).join(' · ')});
     if(account.unread)el('p',state.profile,{className:'crm-workspace-badge',textContent:T('Unread sales conversations ','Conversations commerciales non lues ')+account.unread});
     if(!account.configured){
-      el('p',state.profile,{textContent:T('Workspace will be available after the staging OAuth configuration.', 'Workspace sera disponible après la configuration OAuth de préproduction.')});
+      el('p',state.profile,{textContent:T('Google Workspace setup is required.', 'La configuration de Google Workspace est requise.')});
       return;
     }
     const row=el('div',state.profile,{className:'crm-workspace-actions'});
@@ -265,48 +308,91 @@
   async function composer(host,record,existing,reply,options={}) {
     const context=options.ref||state.ref;
     const account=options.account||state.account;
-    const report=options.report||feedback;
-    const templates=await api('/templates');
-    host.replaceChildren();
+    if(activeComposer){activeComposer.focus();return;}
+    const [templates,signature]=await Promise.all([api('/templates'),api('/signature')]);
+    if(!host.isConnected||activeComposer){activeComposer?.focus();return;}
+    const restoreFocus=document.activeElement;
+    const modal=el('dialog',document.body,{className:'arty-mail-compose','aria-label':T('Compose email','Rédiger un courriel')});
+    activeComposer=modal;
+    const header=el('header',modal,{className:'arty-compose-header'});
+    const headings=el('div',header,{className:'arty-compose-heading'});
+    el('small',headings,{textContent:T('ARTY · EMAIL','ARTY · COURRIEL')});
+    const close=button(header,T('Close','Fermer'),()=>requestClose());
+    close.className='arty-compose-close';
+    const body=el('div',modal,{className:'arty-compose-body'});
+    const notice=el('p',modal,{className:'arty-compose-notice',role:'status'});
+    const report=(message,error=false)=>{notice.textContent=message;notice.setAttribute('role',error?'alert':'status');};
+    let busy=false,closed=false,savedFingerprint='';
+    function dismiss(){
+      if(closed)return;closed=true;
+      if(modal.open&&typeof modal.close==='function')modal.close();
+      modal.remove();if(activeComposer===modal)activeComposer=null;
+      if(restoreFocus?.isConnected)restoreFocus.focus();
+    }
+    function requestClose(){
+      if(busy)return;
+      if(savedFingerprint!==fingerprint()&&!confirm(T('Close without saving your latest changes?','Fermer sans enregistrer vos dernières modifications?')))return;
+      dismiss();
+    }
+    modal.addEventListener('cancel',event=>{event.preventDefault();requestClose();});
+    modal.addEventListener('close',dismiss);
+    async function perform(work){
+      if(busy)return;
+      busy=true;report('');
+      const enabled=[...modal.querySelectorAll('button,input,select,textarea')].filter(node=>!node.disabled);
+      enabled.forEach(node=>node.disabled=true);
+      const editable=editor.contentEditable;editor.contentEditable='false';
+      try{await work();}catch(error){report(error.message,true);}
+      finally{busy=false;enabled.forEach(node=>node.disabled=false);editor.contentEditable=editable;}
+    }
     const info=existing?.content||{};
     const mode=reply?.mode||info.mode||'new';
     const anchored=reply?.message?.headers;
     const draftId=existing?.id||crypto.randomUUID(), linkedId=context.id, direct=context.direct;
     let revision=existing?.revision||0;
-    el('h4',host,{textContent:mode==='forward'?T('Forward email','Transférer le courriel'):
+    el('h2',headings,{textContent:mode==='forward'?T('Forward email','Transférer le courriel'):
       mode.startsWith('reply')?T('Reply to conversation','Répondre à la conversation'):T('Email composer','Rédiger un courriel')});
-    el('p',host,{textContent:T('From ','Expéditeur ')+(account.email||T('Connect your Google account','Connectez votre compte Google'))});
-    const form=el('form',host,{className:'crm-workspace-form'});
-    const grid=el('div',form,{className:'crm-workspace-formgrid'});
+    el('p',headings,{textContent:record.contact.name+' · '+record.contact.email});
+    const form=el('form',body,{className:'crm-workspace-form arty-compose-form'});
+    const grid=el('div',form,{className:'arty-compose-addresses'});
+    const sender=el('div',grid,{className:'arty-compose-from'});
+    el('span',sender,{textContent:T('From','Expéditeur')});
+    el('strong',sender,{textContent:account.email||T('Connect your Google account','Connectez votre compte Google')});
     const to=field(grid,T('To','À'),{value:(info.to||(mode==='forward'?[]:[record.contact.email])).join(', '),readOnly:mode.startsWith('reply')});
-    const cc=field(grid,'CC',{value:(info.cc||[]).join(', ')}), bcc=field(grid,T('BCC','CCI'),{value:(info.bcc||[]).join(', ')});
-    const subject=field(form,T('Subject','Objet'),{value:info.subject||(anchored?(mode==='forward'?'Fwd: ':'')+anchored.subject:''),maxLength:180,readOnly:mode.startsWith('reply')});
-    const toolbar=el('div',form,{className:'crm-workspace-actions'});
-    const editor=el('div',form,{className:'crm-workspace-rich',contentEditable:'true',role:'textbox',
+    const recipients=el('details',grid,{className:'arty-compose-recipients',open:Boolean(info.cc?.length||info.bcc?.length||mode==='reply_all')});
+    el('summary',recipients,{textContent:'Cc / '+T('Bcc','Cci')});
+    const cc=field(recipients,'CC',{value:(info.cc||(mode==='reply_all'?[...new Set([...(anchored?.from||[]),...(anchored?.to||[]),...(anchored?.cc||[])])].filter(x=>x!==account.email&&x!==record.contact.email):[])).join(', ')}), bcc=field(recipients,T('BCC','CCI'),{value:(info.bcc||[]).join(', ')});
+    const subject=field(grid,T('Subject','Objet'),{value:info.subject||(anchored?(mode==='forward'?'Fwd: ':'')+anchored.subject:''),maxLength:180,readOnly:mode.startsWith('reply')});
+    const paper=el('section',form,{className:'arty-compose-paper'});
+    const toolbar=el('div',paper,{className:'arty-compose-toolbar'});
+    const editor=el('div',paper,{className:'crm-workspace-rich',contentEditable:'true',role:'textbox',
       'aria-label':T('Email message','Message du courriel'),'aria-multiline':'true',onpaste:plainPaste,ondrop:event=>event.preventDefault()});
     editor.innerHTML=info.html||'';
     if(options.quoteUrl&&!existing){
       subject.value=T('Your Arty proposal','Votre proposition Arty');
       editor.textContent=T('Please review your proposal: ','Veuillez consulter votre proposition : ')+options.quoteUrl;
     }
-    for(const [command,title] of [['bold',T('Bold','Gras')],['italic',T('Italic','Italique')],['insertUnorderedList',T('Bullet list','Liste à puces')]]){
+    editor.setAttribute('data-placeholder',T('Write your message…','Rédigez votre message…'));
+    for(const [command,title,short] of [['bold',T('Bold','Gras'),'B'],['italic',T('Italic','Italique'),'I'],['underline',T('Underline','Souligné'),'U'],['insertUnorderedList',T('Bullet list','Liste à puces'),'•'],['insertOrderedList',T('Numbered list','Liste numérotée'),'1.']]){
       const node=button(toolbar,title,()=>{editor.focus();document.execCommand(command,false);});
-      node.onmousedown=event=>event.preventDefault();
+      node.textContent=short;node.title=title;node.setAttribute('aria-label',title);node.onmousedown=event=>event.preventDefault();
     }
-    if(mode==='forward'&&reply?.message)el('blockquote',form,{className:'crm-workspace-snippet',textContent:reply.message.snippet});
-    el('small',form,{textContent:T('Sender signature is added when sent','La signature de l’expéditeur est ajoutée à l’envoi')+' · '+(currentUser.name||'')+' · Arty Création'});
-    const advanced=options.compact?el('details',form,{className:'inbox-composer-options'}):null;
-    if(advanced){
-      el('summary',advanced,{textContent:T('Recipients, templates & attachments','Destinataires, modèles et pièces jointes')});
-      const recipients=el('div',advanced,{className:'crm-workspace-formgrid'});
-      recipients.append(cc.closest('label'),bcc.closest('label'));
-      advanced.open=Boolean(info.cc?.length||info.bcc?.length||info.attachments?.length);
-    }
-    const templateArea=el('div',advanced||form,{className:'crm-workspace-actions'});
-    const template=controls(T('My templates','Mes modèles'),[['','—'],...templates.map(item=>[item.id,item.title])],templateArea);
+    if(mode==='forward'&&reply?.message)el('blockquote',paper,{className:'crm-workspace-snippet',textContent:reply.message.snippet});
+    const sig=el('div',paper,{className:'arty-compose-signature'});
+    const sigHeader=el('div',sig,{className:'arty-compose-signature-head'});
+    el('small',sigHeader,{textContent:T('Automatic email signature','Signature de courriel automatique')});
+    const sigLang=controls(T('Language','Langue'),[['en','English'],['fr','Français']],sigHeader,info.signatureLanguage||(I18n.language?.()==='fr'?'fr':'en'));
+    const sigPreview=el('div',sig);
+    const redraw=()=>signaturePreview(sigPreview,signature,sigLang.value);
+    sigLang.onchange=redraw;redraw();
+    const advanced=el('details',form,{className:'arty-compose-attachments',open:Boolean(info.attachments?.length)});
+    el('summary',advanced,{textContent:T('Attachments','Pièces jointes')});
+    const templateArea=el('div',toolbar,{className:'arty-compose-template'});
+    const template=controls(T('Template','Modèle'),[['',T('Choose a template','Choisir un modèle')],...templates.map(item=>[item.id,item.title])],templateArea);
     template.onchange=()=>{
       const item=templates.find(row=>row.id===template.value);
       if(!item)return;
+      if((subject.value||editor.textContent.trim())&&!confirm(T('Replace the current message with this template?','Remplacer le message actuel par ce modèle?'))){template.value='';return;}
       if(!subject.readOnly)subject.value=item.subject;
       editor.innerHTML=item.html;
     };
@@ -340,12 +426,6 @@
         },report));
       }).catch(()=>{});
     }
-    const templateName=field(templateArea,T('Template name','Nom du modèle'),{maxLength:120});
-    button(templateArea,T('Save as template','Enregistrer comme modèle'),event=>act(event.currentTarget,async()=>{
-      const item=await api('/templates/'+crypto.randomUUID(),'PUT',{title:templateName.value,subject:subject.value,html:editor.innerHTML});
-      templates.push(item);el('option',template,{value:item.id,textContent:item.title});templateName.value='';
-      report(T('Template saved.','Modèle enregistré.'));
-    },report));
     const files=el('fieldset',advanced||form);
     el('legend',files,{textContent:direct?T('Contact attachments','Pièces jointes du contact'):
       T('Opportunity attachments','Pièces jointes de l’opportunité')});
@@ -355,7 +435,7 @@
       selected.clear();
       for(const item of list)selected.set(item.id,field(files,item.name,{type:'checkbox',checked:checked.includes(item.id)}));
     }
-    draw(record.attachments,info.attachments||[]);
+    draw(record.attachments||[],info.attachments||[]);
     const pick=field(advanced||form,T('Upload PDF, PNG or JPEG','Téléverser un PDF, PNG ou JPEG'),{type:'file',accept:'application/pdf,image/png,image/jpeg'});
     button(advanced||form,T('Add attachment','Ajouter une pièce jointe'),event=>act(event.currentTarget,async()=>{
       const file=pick.files[0];
@@ -366,30 +446,41 @@
       const added=latest.attachments.filter(item=>!selected.has(item.id)).map(item=>item.id);
       draw(latest.attachments,[...before,...added]);pick.value='';
     },report));
-    async function save() {
-      const next=await api('/drafts/'+draftId,'PUT',{revision,...(direct?{contactId:linkedId}:{opportunityId:linkedId}),mode,anchor:reply?.message?.id||info.anchor,
-        to:split(to.value),cc:split(cc.value),bcc:split(bcc.value),subject:subject.value,html:editor.innerHTML,
-        attachments:[...selected].filter(([,control])=>control.checked).map(([id])=>id)});
-      revision=next.revision;
-      return next;
+    const data=()=>({...(direct?{contactId:linkedId}:{opportunityId:linkedId}),mode,anchor:reply?.message?.id||info.anchor,
+      to:split(to.value),cc:split(cc.value),bcc:split(bcc.value),subject:subject.value,html:editor.innerHTML,signatureLanguage:sigLang.value,
+      attachments:[...selected].filter(([,control])=>control.checked).map(([id])=>id)});
+    const fingerprint=()=>JSON.stringify(data());
+    savedFingerprint=fingerprint();
+    async function save(){
+      const next=await api('/drafts/'+draftId,'PUT',{revision,...data()});
+      revision=next.revision;savedFingerprint=fingerprint();return next;
     }
-    const actions=el('div',form,{className:'crm-workspace-actions'});
-    const saveButton=el('button',actions,{type:'submit',className:'btn btn-ghost btn-sm',textContent:T('Save draft','Enregistrer le brouillon')});
-    form.onsubmit=event=>{event.preventDefault();act(saveButton,async()=>{await save();report(T('Draft saved.','Brouillon enregistré.'));},report);};
-    const schedulePanel=options.compact?el('details',actions,{className:'inbox-schedule-options'}):null;
-    if(schedulePanel)el('summary',schedulePanel,{textContent:T('Send later','Envoyer plus tard')});
-    const schedule=field(schedulePanel||actions,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
+    const footer=el('footer',form,{className:'arty-compose-footer'});
+    const actions=el('div',footer,{className:'arty-compose-actions'});
     const sendable=account.status==='connected'&&account.sendEnabled&&account.features.includes('send')&&!record.contact.doNotContact;
-    for(const [later,title] of [[false,T('Send now','Envoyer maintenant')],[true,T('Schedule send','Planifier l’envoi')]]){
-      button(later&&schedulePanel?schedulePanel:actions,title,event=>act(event.currentTarget,async()=>{
-        if(later&&!schedule.value)throw new Error(T('Choose a date and time.','Choisissez une date et une heure.'));
-        if(!confirm(later?T('Schedule this email?','Planifier ce courriel?'):T('Send this email from your connected account?','Envoyer ce courriel depuis votre compte connecté?')))return;
-        await save();
-        await api('/drafts/'+draftId+'/send','POST',{revision,...(later?{sendAt:new Date(schedule.value).toISOString()}:{})});
-        if(options.onSent)await options.onSent();
-        else await refreshRecord();
-      },report),!later).disabled=!sendable;
+    const send=button(actions,T('Send now','Envoyer maintenant'),()=>perform(()=>submit(false)),true);
+    send.className='arty-compose-primary';send.disabled=!sendable;
+    const schedulePanel=el('details',actions,{className:'arty-compose-schedule'});
+    el('summary',schedulePanel,{textContent:T('Schedule','Planifier')});
+    const schedule=field(schedulePanel,T('Send later (local time)','Envoyer plus tard (heure locale)'),{type:'datetime-local'});
+    button(schedulePanel,T('Schedule send','Planifier l’envoi'),()=>perform(()=>submit(true)),true).disabled=!sendable;
+    el('button',actions,{type:'submit',className:'arty-compose-secondary',textContent:T('Save draft','Enregistrer le brouillon')});
+    form.noValidate=true;
+    form.onsubmit=event=>{event.preventDefault();perform(async()=>{await save();report(T('Draft saved.','Brouillon enregistré.'));});};
+    button(actions,T('Cancel','Annuler'),requestClose).className='arty-compose-secondary';
+    if(!sendable)el('small',footer,{textContent:record.contact.doNotContact?T('This contact is marked do not contact.','Ce contact est marqué comme ne pas contacter.'):T('Connect Gmail with sending permission to send. You can still save a draft.','Connectez Gmail avec l’autorisation d’envoi. Vous pouvez enregistrer un brouillon.')});
+    async function submit(later){
+      if(!sendable)return;
+      if(!to.value.trim()||!subject.value.trim()||!editor.textContent.trim())throw new Error(T('Add a recipient, subject and message before sending.','Ajoutez un destinataire, un objet et un message avant l’envoi.'));
+      if(later&&(!schedule.value||!Number.isFinite(+new Date(schedule.value))))throw new Error(T('Choose a date and time.','Choisissez une date et une heure.'));
+      if(!confirm(later?T('Schedule this email?','Planifier ce courriel?'):T('Send this email from your connected account?','Envoyer ce courriel depuis votre compte connecté?')))return;
+      await save();
+      await api('/drafts/'+draftId+'/send','POST',{revision,...(later?{sendAt:new Date(schedule.value).toISOString()}:{})});
+      dismiss();
+      try{if(options.onSent)await options.onSent();else await refreshRecord();}catch(error){(options.report||feedback)(error.message,true);}
     }
+    if(typeof modal.showModal==='function')modal.showModal();else modal.setAttribute('open','');
+    (subject.value?editor:subject).focus();
   }
 
   async function composeInline(host,options){
@@ -403,8 +494,10 @@
       status.textContent=text;
       status.setAttribute('role',error?'alert':'status');
     };
-    const reply=options.message?{mode:'reply',message:options.message}:null;
-    await composer(content,record,existing,reply,{ref,account,report,onSent:options.onSent,compact:true});
+    const reply=options.message?{mode:options.mode||'reply',message:options.message}:null;
+    const launch=()=>composer(content,record,existing,reply,{ref,account,report,onSent:options.onSent});
+    button(content,existing?T('Edit draft','Modifier le brouillon'):reply?T('Open reply','Ouvrir la réponse'):T('Compose email','Rédiger un courriel'),event=>act(event.currentTarget,launch,report),true);
+    await launch();
   }
 
   function calendarPanel(host,items) {
@@ -497,7 +590,7 @@
       status().then(refreshRecord).catch(error=>feedback(error.message,true));
     }
   });
-  window.ARTYWorkspace={ mount,composeInline,open:async (id,options={})=>{
+  window.ARTYWorkspace={ mount,composeInline,signatureSettings,open:async (id,options={})=>{
     if(window.ARTYCRM.record)return window.ARTYCRM.record('mail',id,{tab:options.compose?'compose':options.schedule?'schedule':options.tab,thread:options.threadId});
     await window.ARTYCRM.section('workspace');
     state.tab=options.tab||'mail';

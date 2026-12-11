@@ -134,7 +134,7 @@ const crmQuotePayments = createQuoteCheckout({
   readDb:readDB, writeDb:writeDB, stripeReady:isStripeEnabled, stripeEnvironment, stripeRequest,
   publicUrl:normalizePublicUrl, buildOrderItems, reserveInventory:recoverOrderReservations, cancelOrder:setCheckoutCancelled, contract:buildSalesQuoteContract,
 });
-require('./crm-sales-routes').install(app, { readDb:readDB, adminOnly, resolveSession, quotePayments:crmQuotePayments, customerAuth:auth });
+require('./crm-sales-routes').install(app, { readDb:readDB, mutateDb:mutateDB, adminOnly, resolveSession, quotePayments:crmQuotePayments, customerAuth:auth });
 
 // ========== DATABASE STORAGE ==========
 // Render's regular filesystem is ephemeral, so use a persistent disk path in production.

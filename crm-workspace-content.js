@@ -3,6 +3,7 @@
 const cleanHtml=require('sanitize-html');
 const MailComposer=require('nodemailer/lib/mail-composer');
 const f=require('./crm-sales-fields');
+const signatures=require('./crm-email-signature');
 const { record }=require('./crm-sales');
 
 const addresses=/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,24}/gi;
@@ -55,7 +56,8 @@ function safeDraft(input) {
   const anchor=mode==='new'?'':f.text(input.anchor||'',200);
   if(mode!=='new'&&!providerId.test(anchor))f.invalid();
   const values={mode,anchor,to:mailing(input.to||[]),cc:mailing(input.cc||[]),bcc:mailing(input.bcc||[]),
-    subject:f.text(input.subject||'',180),html:rich(input.html||'')};
+    subject:f.text(input.subject||'',180),html:rich(input.html||''),signatureLanguage:input.signatureLanguage||'en'};
+  if(!['en','fr'].includes(values.signatureLanguage))f.invalid();
   if(/[\r\n\u0000]/.test(values.subject)||new Set([...values.to,...values.cc,...values.bcc]).size>12) f.invalid();
   const attachments=input.attachments||[];
   if (!Array.isArray(attachments)||attachments.length>6) f.invalid();
@@ -99,13 +101,13 @@ async function files(client,opportunityId,ids,download=false) {
 
 async function mime(draft,connection,files) {
   const content=draft.content;
-  const signature='<p><strong>'+escape(connection.person.name)+'</strong><br>Arty Création</p>';
+  const signature=signatures.render({...connection.person,email:connection.row.email},content.signature||connection.person.signature,content.signatureLanguage||'en');
   const message=new MailComposer({
     from:{name:header(connection.person.name,140),address:connection.row.email},
     to:content.to,cc:content.cc,bcc:content.bcc,
-    subject:content.subject,html:content.html+signature,text:plain(content.html)+'\n\n'+connection.person.name+'\nArty Création',
+    subject:content.subject,html:content.html+signature.html,text:plain(content.html)+(signature.text?'\n\n'+signature.text:''),
     messageId:draft.rfc_message_id,inReplyTo:content.inReplyTo||undefined,references:content.inReplyTo?[content.references,content.inReplyTo].filter(Boolean):undefined,
-    attachments:files.map(file=>({filename:file.name,contentType:file.content_type,content:file.contents})),
+    attachments:[...files.map(file=>({filename:file.name,contentType:file.content_type,content:file.contents})),...signature.attachments],
     disableFileAccess:true,disableUrlAccess:true,
   }).compile();
   message.keepBcc=true;

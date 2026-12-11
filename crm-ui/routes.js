@@ -54,6 +54,7 @@ const workspaces = {
     ['integrations','integrations','Integrations','Intégrations','leads'],
     ['automation','automation','Automation','Automatisation','leads'],
     ['templates','settingsTemplates','Email templates','Modèles de courriel','leads'],
+    ['signature','emailSignature','Email signature','Signature de courriel','leads'],
     ['pipelines','pipelineSettings','Pipelines','Filières','owner'],
     ['system','system','System','Système','owner'],
   ]],

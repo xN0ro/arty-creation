@@ -36,6 +36,7 @@ function setup(lang) {
     else if(url===rec+'/threads/fixture-thread/read')data={subject:'Workshop reply',messages:[{id:'m1',date:'2026-11-26T15:00:00Z',
       headers:{from:['client@example.test'],subject:'Workshop reply'},snippet:'<img src=x onerror=alert(1)>',attachments:[]}]};
     else if(url===base+'/workspace/templates')data=[];
+    else if(url===base+'/workspace/signature')data={name:'Alex',email:'rep@example.test',enabled:true,showLogo:true,showEmail:true,titleEn:'Sales',titleFr:'Ventes'};
     else if(url.startsWith(base+'/workspace/drafts/')&&options.method==='PUT')data={id:'saved',revision:1};
     else if(url===rec+'/calendar')data=[{id:'event1',title:'Meeting',kind:'meeting',startsAt:'2026-12-01T15:00:00Z',endsAt:'2026-12-01T15:30:00Z',
       reminderMinutes:15,syncState:'synced',status:'active',canEdit:true,revision:1,owner:'Alex'}];
@@ -55,6 +56,9 @@ test('Workspace composer saves with a verified sender display and private recipi
     button(w,'New email').click();
     await wait();
     assert.equal(control(w,'To').value,'client@example.test');
+    assert(w.document.querySelector('dialog.arty-mail-compose[open]'));
+    assert(w.document.querySelector('.arty-email-signature-name').textContent.includes('Alex'));
+    assert(!button(w,'Save as template'));
     assert(!control(w,'From'));
     control(w,'Subject').value='A new project';
     control(w,'BCC').value='finance@example.test';
@@ -66,6 +70,8 @@ test('Workspace composer saves with a verified sender display and private recipi
     assert.equal(item.body.subject,'A new project');assert.deepEqual(item.body.bcc,['finance@example.test']);
     assert.equal(item.body.html,'<strong>Hello</strong>');
     assert(!calls.some(call=>call.url.endsWith('/send')));
+    button(w,'Close').click();
+    assert.equal(w.document.querySelector('dialog.arty-mail-compose'),null);
     button(w,'● Workshop reply').click();
     await wait();
     assert.equal(w.document.querySelector('.crm-workspace-snippet').childElementCount,0);

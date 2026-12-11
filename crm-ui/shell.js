@@ -490,6 +490,7 @@ async function showRoute(key,params,focus=false,refresh=false) {
     else if(key==='workspace')await window.ARTYWorkspace.mount(content,{integration:true});
     else if(key==='integrations')await window.ARTYPhone.settings(content);
     else if(key==='settingsTemplates')await window.ARTYViews.templates(content);
+    else if(key==='emailSignature')await window.ARTYWorkspace.signatureSettings(content);
     else if(key==='automation')await window.ARTYManagement.automation(content);
     else if(key==='reports'&&allowed('leads'))await window.ARTYManagement.reports(content);
     else if(key==='tasks')await window.ARTYOperations.tasks(content);

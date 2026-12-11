@@ -3,6 +3,7 @@
 const { randomUUID }=require('node:crypto');
 const google=require('./google-workspace');
 const access=require('./crm-access');
+const signatures=require('./crm-email-signature');
 const { isFullAdmin }=require('./admin-identity');
 const { transaction }=require('./db/postgres');
 const { SalesError,conflict,missing }=require('./crm-sales-fields');
@@ -25,13 +26,13 @@ function connections(pool,readDb,resolveSession) {
       const session=(db.sessions||[]).find(row=>row.tokenHash===sessionHash);
       const actor=resolveSession(db,session);
       if (!access.has(actor,'leads')||String(actor.userId)!==String(id)) return null;
-      return { id:String(id),email,name:user.name||email, scope:access.forActor(db,actor) };
+      return { id:String(id),email,name:user.name||email,signature:signatures.normalize(user.crmEmailSignature), scope:access.forActor(db,actor) };
     }
     const grant=access.activeStaffGrant(db,user);
     const isAdmin=isFullAdmin(db,user);
     if (!isAdmin&&!grant?.permissions?.includes('leads')) return null;
     const actor={ userId:user.id,email,role:isAdmin?'admin':'staff',permissions:grant?.permissions };
-    return { id:String(id),email,name:user.name||email,scope:access.forActor(db,actor) };
+    return { id:String(id),email,name:user.name||email,signature:signatures.normalize(user.crmEmailSignature),scope:access.forActor(db,actor) };
   }
 
   function required(cfg=google.config()) { if (!cfg) throw unavailable(); return cfg; }

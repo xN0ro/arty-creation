@@ -3,8 +3,8 @@
 }
 .crm-workspace > * { min-width:0; }
 .crm-workspace-profile,.crm-workspace-detail {
-  display:grid; gap:12px; min-width:0; padding:clamp(12px,2vw,24px); background:#fff;
-  border:1px solid var(--border-light,#dfded5); border-radius:17px; overflow-wrap:anywhere;
+  display:grid; gap:12px; min-width:0; padding:clamp(12px,2vw,24px); background:var(--panel,#fff);color:var(--text,#222e29);
+  border:1px solid var(--line,#dfded5); border-radius:17px; overflow-wrap:anywhere;
 }
 .crm-workspace-detail:empty,.crm-workspace-editor:empty { display:none; }
 .crm-workspace h3,.crm-workspace h4,.crm-workspace p { margin:0; }
@@ -25,9 +25,9 @@
 }
 .crm-workspace-columns > section { min-width:0; display:grid; align-content:start; gap:8px; }
 .crm-workspace-item {
-  display:grid; gap:6px; padding:10px; background:#f5f7f3; border:1px solid #e6ebe4; border-radius:12px;
+  display:grid; gap:6px; padding:10px; background:var(--soft,#f5f7f3); border:1px solid var(--line,#e6ebe4); border-radius:12px;
 }
-.crm-workspace-item small,.crm-workspace-email { color:#4c615a; }
+.crm-workspace-item small,.crm-workspace-email { color:var(--muted,#4c615a); }
 .crm-workspace-rich {
   min-height:136px; padding:12px; border:1px solid var(--border,#d7cec1); border-radius:10px;
   background:#fff; color:#222e29; overflow-wrap:anywhere; outline-offset:3px;
@@ -42,4 +42,92 @@
   .crm-workspace-formgrid,.crm-workspace-columns { grid-template-columns:minmax(0,1fr); }
   .crm-workspace-actions { align-items:stretch; }
   .crm-workspace-actions label { flex:1 1 100%; }
+}
+
+
+/* Shared full-size mail composer. The email paper intentionally stays white
+   in either theme, while the controls follow the CRM's theme. */
+dialog.arty-mail-compose {
+ position:fixed;inset:0;margin:auto;width:min(1060px,calc(100vw - 40px));max-width:none;
+ height:min(900px,calc(100dvh - 40px));max-height:none;padding:0;overflow:hidden;
+ border:1px solid var(--line,#dce4e7);border-radius:20px;background:var(--panel,#fff);
+ color:var(--text,#243039);box-shadow:0 28px 100px #14222d50;
+}
+dialog.arty-mail-compose[open] {display:flex;flex-direction:column}
+dialog.arty-mail-compose::backdrop {background:#15212b80;backdrop-filter:blur(4px)}
+.arty-mail-compose *,.arty-signature-settings * {box-sizing:border-box}
+.arty-compose-header {display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 28px;border-bottom:1px solid var(--line,#dce4e7);flex:none}
+.arty-compose-heading {display:grid;gap:4px;min-width:0}
+.arty-compose-heading h2 {margin:0;font-size:24px;letter-spacing:-.035em;font-weight:740;color:var(--text,#243039)}
+.arty-compose-heading p {margin:0;color:var(--muted,#65727c);font-size:13px;overflow-wrap:anywhere}
+.arty-compose-heading>small {color:#168b9c;font-size:10px;font-weight:800;letter-spacing:.14em}
+.arty-compose-close,.arty-compose-secondary,.arty-compose-primary,.arty-compose-schedule summary {
+ appearance:none;font:inherit;font-size:13px;font-weight:650;min-height:38px;padding:8px 14px;border-radius:9px;
+ border:1px solid var(--line,#dce4e7);background:var(--panel,#fff);color:var(--text,#243039);cursor:pointer;
+}
+.arty-compose-primary {background:#137c88!important;color:white!important;border-color:#137c88!important}
+.arty-mail-compose button:disabled,.arty-signature-settings button:disabled {opacity:.48;cursor:not-allowed}
+.arty-compose-body {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--paper,#f6f8fa)}
+.arty-compose-form {display:flex;flex-direction:column;gap:14px;padding:20px 28px;min-height:100%}
+.arty-compose-addresses {display:grid;gap:0;border:1px solid var(--line,#dce4e7);border-radius:12px;background:var(--panel,#fff);overflow:hidden}
+.arty-compose-addresses>label,.arty-compose-from,.arty-compose-recipients>label {display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center;gap:10px;margin:0;padding:9px 14px;border-bottom:1px solid var(--line,#dce4e7);min-height:44px}
+.arty-compose-addresses>label:last-child {border-bottom:0}
+.arty-compose-addresses label>span,.arty-compose-from>span {font-size:12px;color:var(--muted,#65727c);font-weight:650}
+.arty-compose-from>strong {font-size:13px;overflow-wrap:anywhere}
+.arty-mail-compose input:not([type=checkbox]),.arty-mail-compose select,.arty-signature-settings input:not([type=checkbox]),.arty-signature-settings select {
+ width:100%;min-width:0;min-height:34px;border:1px solid var(--line,#dce4e7);border-radius:8px;padding:6px 9px;
+ background:var(--panel,#fff);color:var(--text,#243039);font:inherit;font-size:13px
+}
+.arty-compose-addresses input:not([type=checkbox]) {border:0;background:transparent;padding:5px 0}
+.arty-compose-recipients {padding:0 14px;border-bottom:1px solid var(--line,#dce4e7)}
+.arty-compose-recipients summary,.arty-compose-attachments summary {padding:10px 0;font-size:12px;font-weight:650;color:var(--muted,#65727c);cursor:pointer}
+.arty-compose-recipients>label {padding-inline:0}
+.arty-compose-paper {display:flex;flex-direction:column;background:#fff;color:#243039;border:1px solid var(--line,#dce4e7);border-radius:13px;min-height:310px;overflow:hidden;flex:1}
+.arty-compose-toolbar {display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:10px 12px;border-bottom:1px solid #e0e7e9;background:#f4f7f8;color:#26343c}
+.arty-compose-toolbar>button,.arty-compose-template>button {background:#fff;color:#26343c;border:1px solid #dce4e7;min-width:32px;min-height:32px;padding:4px 8px;border-radius:6px;font-weight:700}
+.arty-compose-template {display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-left:auto}
+.arty-compose-template label {display:flex;flex-direction:row;align-items:center;gap:8px;color:#53646e;font-size:11px}
+.arty-compose-template select {background:#fff;color:#243039;border-color:#dce4e7;max-width:240px}
+.arty-compose-paper .crm-workspace-rich {flex:1;min-height:235px;border:0;border-radius:0;padding:24px;color:#243039;background:#fff;font:15px/1.65 Arial,Helvetica,sans-serif;outline-offset:-2px}
+.arty-compose-paper .crm-workspace-rich:empty::before {content:attr(data-placeholder);color:#84919a;pointer-events:none}
+.arty-compose-paper .crm-workspace-snippet {margin:0 24px 16px;color:#60707a;border-left:3px solid #dce4e7;padding:10px}
+.arty-compose-signature {padding:0 24px 22px}
+.arty-compose-signature-head {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px dashed #dce4e7;padding:10px 0 15px;color:#60707a}
+.arty-compose-signature-head label {display:flex;align-items:center;gap:8px;font-size:11px}
+.arty-compose-signature-head select {background:#fff;color:#243039;border-color:#dce4e7;width:auto}
+.arty-email-signature-preview {display:flex;align-items:center;gap:15px;width:fit-content;max-width:100%;background:#fff;color:#35434a;font:12px/1.55 Arial,Helvetica,sans-serif;border-bottom:2px solid #e98136;padding:4px 0 12px}
+.arty-email-signature-preview img {width:96px;max-width:28%;height:auto;object-fit:contain}
+.arty-email-signature-copy {display:grid;gap:1px;padding-left:13px;border-left:3px solid #168b9c;overflow-wrap:anywhere;min-width:0}
+.arty-email-signature-name {font-size:15px;color:#137c88}
+.arty-email-signature-link {color:#137c88}
+.arty-compose-attachments {padding:0 14px 10px;background:var(--panel,#fff);border:1px solid var(--line,#dce4e7);border-radius:12px}
+.arty-compose-attachments[open] {display:grid;gap:8px}
+.arty-compose-attachments fieldset {border-color:var(--line,#dce4e7)}
+.arty-compose-attachments label {color:var(--text,#243039);overflow-wrap:anywhere}
+.arty-compose-footer {position:sticky;bottom:-20px;z-index:1;padding:12px 0;background:var(--paper,#f6f8fa);border-top:1px solid var(--line,#dce4e7);margin-top:auto}
+.arty-compose-actions {display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px}
+.arty-compose-schedule {position:relative;max-width:100%}
+.arty-compose-schedule[open] {display:grid;gap:8px}
+.arty-compose-notice {flex:none;margin:0;padding:10px 28px;font-size:13px;background:var(--panel,#fff);border-top:1px solid var(--line,#dce4e7);color:var(--muted,#65727c)}
+.arty-compose-notice:empty {display:none}
+.arty-compose-notice[role=alert] {color:var(--danger,#c45b41)}
+.arty-signature-settings {background:var(--panel,#fff);color:var(--text,#243039);border:1px solid var(--line,#dce4e7);border-radius:16px;padding:24px;display:grid;gap:24px}
+.arty-signature-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+.arty-signature-settings label {display:grid;gap:5px;color:var(--muted,#65727c);font-size:13px}
+.arty-signature-settings .arty-signature-toggle {display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:center;gap:8px;color:var(--text,#243039)}
+.arty-signature-paper {background:#fff;color:#243039;display:grid;gap:18px;border:1px solid #dce4e7;border-radius:12px;padding:20px;min-width:0}
+.arty-signature-paper label {color:#53646e}
+.arty-signature-paper select {background:#fff;color:#243039;border-color:#dce4e7}
+.arty-signature-paper h3 {margin:0;font-size:16px}
+@media(max-width:680px){
+ dialog.arty-mail-compose {width:100vw;height:100dvh;border:0;border-radius:0}
+ .arty-compose-header {padding:15px}
+ .arty-compose-form {padding:12px}
+ .arty-compose-footer {bottom:-12px}
+ .arty-compose-addresses>label,.arty-compose-from,.arty-compose-recipients>label {grid-template-columns:64px minmax(0,1fr);gap:6px}
+ .arty-compose-paper .crm-workspace-rich {padding:16px;min-height:215px}
+ .arty-compose-signature {padding:0 16px 16px}
+ .arty-compose-template {width:100%;margin-left:0}
+ .arty-compose-signature-head {flex-wrap:wrap}
+ .arty-signature-grid {grid-template-columns:1fr}
 }
