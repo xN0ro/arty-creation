@@ -2830,6 +2830,11 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
     country:String(body.address?.country || 'Canada').trim().slice(0, 80)
   };
   const servicePath = eventRequestPath(body.servicePath);
+  const offeringId=typeof body.offeringId==='string'?body.offeringId.trim():'';
+  const offering=offeringId?require('./event-offerings-catalog').find(offeringId):null;
+  if(offeringId&&!offering)return res.status(400).json({error:req.locale==='en'?'Unknown event activity.':'Activité événementielle inconnue.'});
+  const offeringTitle=offering?(req.locale==='en'?offering.translations.en.title:offering.title):'';
+  const offeringNote=offering?(req.locale==='en'?'Selected activity: ':'Activité choisie : ')+offeringTitle:'';
   if (!name || !validEmail(email) || !eventName || !guests || !address.line1) return res.status(400).json({ error:I18n.t('Nom, courriel, événement, nombre d’invités et adresse requis') });
   const inventoryItems = servicePath === 'inventory' ? cleanEventRequestItems(db, body.inventoryItems) : [];
   if (servicePath === 'inventory' && !inventoryItems.length) return res.status(400).json({ error:I18n.t('Choisissez au moins un kit du catalogue') });
@@ -2862,6 +2867,7 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
     email,
     phone,
     eventType:eventName,
+    ...(offering?{offeringId:offering.id,offeringTitle}:{}),
     preferredDate,
     eventTime,
     guests,
@@ -2871,7 +2877,7 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
     inventoryItems,
     customKit,
     expertBrief,
-    message:String(body.notes || body.message || '').trim().slice(0, 3000),
+    message:[offeringNote,String(body.notes || body.message || '').trim()].filter(Boolean).join('\n\n').slice(0,3000),
     contactPreference:['email','phone'].includes(body.contactPreference) ? body.contactPreference : 'email',
     marketingAttribution: privacyConsent.attribution(req,marketingCore,body.marketingAttribution),
     status:'nouvelle',

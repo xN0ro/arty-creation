@@ -25,91 +25,42 @@ async function api(route,method='GET',body,role='admin',lang='fr') {
   const response = await fetch(`http://127.0.0.1:${listener.address().port}/api${route}`,{method,headers:{'Content-Type':'application/json','X-Arty-Language':lang,...(role ? {Authorization:'Bearer '+token(role)} : {})},...(body === undefined ? {} : {body:JSON.stringify(body)})});
   return {status:response.status,headers:response.headers,data:await response.json()};
 }
-const offer = (overrides={}) => ({title:'Atelier en groupe',description:'Une activité créative.',includes:['Toile','Pinceaux'],price:30,priceUnit:'person',sortOrder:10,published:true,translations:{en:{title:'Group workshop',description:'A creative activity.',includes:['Canvas','Brushes']}},...overrides});
 
-test('legacy offers are not seeded, and every admin route enforces the admin role',async() => {
-  assert.deepEqual((await api('/event-options','GET',undefined,null)).data,[]);
-  for (const role of [null,'user']) {
-    for (const [method,route,body] of [['GET','/admin/event-options'],['POST','/admin/event-options',offer()],['PUT','/admin/event-options/missing',offer()],['DELETE','/admin/event-options/missing']]) {
-      assert.equal((await api(route,method,body,role)).status,role ? 403 : 401);
-    }
-  }
-  assert.deepEqual(server.readDB().eventOptions,[]);
-  assert.equal(server.readDB().teamActivities[0].id,99);
-  assert.equal(server.readDB().events[0].id,81);
+const catalog=require('../event-offerings-catalog');
+test('fixed bilingual offerings have approved rates, sizes and duration',async()=>{
+ const fr=await api('/event-options','GET',undefined,null,'fr');
+ assert.equal(fr.status,200);assert.equal(fr.data.length,5);
+ assert.deepEqual(fr.data.map(o=>o.price),[30,150,30,30,39]);
+ assert.deepEqual(fr.data.map(o=>o.priceUnit),['person','group','person','person','person']);
+ assert.deepEqual(fr.data.map(o=>o.minimumParticipants),[6,null,6,6,6]);
+ assert.ok(fr.data.every(o=>o.durationHours===2));
+ assert.equal(fr.data[3].facilitatedPrice,35);
+ assert.match(fr.data[0].includes[0],/9 × 12.*11 × 14.*12 × 16/);
+ assert.match(fr.data[1].includes[0],/24 × 30.*24 × 36/);
+ assert.ok(fr.data[1].includes.some(s=>s.includes('chevalet')));
+ const en=await api('/event-options','GET',undefined,null,'en');
+ assert.equal(en.headers.get('Content-Language'),'en');
+ assert.equal(en.data[0].title,'Individual canvas painting');
+ assert.equal(en.data[1].title,'Large collaborative canvas');
+ assert.match(en.data[4].includes[0],/dried and artificial flowers/);
+ assert.deepEqual(en.data.map(o=>o.price),[30,150,30,30,39]);
 });
-
-test('create, edit, translate, hide and delete persist without changing other records',async() => {
-  const created = await api('/admin/event-options','POST',offer({id:'injected',extra:'ignored'}));
-  assert.equal(created.status,201);
-  const id = created.data.option.id;assert.notEqual(id,'injected');assert.equal(created.data.option.extra,undefined);
-  assert.equal(server.readDB().eventOptions[0].id,id);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(temp,'db.json'),'utf8')).eventOptions[0].price,30);
-  const english = await api('/event-options','GET',undefined,null,'en');
-  assert.equal(english.headers.get('Content-Language'),'en');assert.equal(english.data[0].title,'Group workshop');assert.deepEqual(english.data[0].includes,['Canvas','Brushes']);
-  const french = await api('/event-options','GET',undefined,null,'fr');assert.equal(french.data[0].title,'Atelier en groupe');
-  const raw = await api('/admin/event-options','GET',undefined,'admin','en');assert.equal(raw.data[0].title,'Atelier en groupe');
-  const updated = await api('/admin/event-options/'+id,'PUT',offer({title:'Toile commune',price:120,priceUnit:'group',translations:{en:{title:'Shared canvas',description:'A creative activity.',includes:['Canvas','Brushes']}}}));
-  assert.equal(updated.data.option.id,id);assert.equal(updated.data.option.price,120);
-  assert.equal((await api('/event-options','GET',undefined,null,'en')).data[0].title,'Shared canvas');
-  assert.equal((await api('/admin/event-options/'+id,'PUT',{published:false})).status,200);
-  assert.deepEqual((await api('/event-options')).data,[]);assert.equal((await api('/admin/event-options')).data.length,1);
-  assert.equal((await api('/admin/event-options/'+id,'DELETE')).status,200);
-  assert.deepEqual(server.readDB().eventOptions,[]);assert.equal(server.readDB().events[0].id,81);
-  assert.equal((await api('/admin/event-options/'+id,'PUT',offer())).status,404);
-  assert.equal((await api('/admin/event-options/'+id,'DELETE')).status,404);
+test('historic options are retained; retired admin endpoints remain authenticated and cannot mutate data',async()=>{
+ const db=server.readDB();db.eventOptions=[{id:'historic',title:'Old offering',price:99,published:true}];server.writeDB(db);
+ const before=server.readDB().eventOptions;
+ assert.equal((await api('/event-options')).data.length,5);
+ for(const [method,route,body] of [['GET','/admin/event-options'],['POST','/admin/event-options',{}],['PUT','/admin/event-options/historic',{price:1}],['DELETE','/admin/event-options/historic']]){
+  for(const role of [null,'user'])assert.equal((await api(route,method,body,role)).status,role?403:401);
+  assert.equal((await api(route,method,body,'admin')).status,410);
+ }
+ assert.deepEqual(server.readDB().eventOptions,before);
+ assert.equal(server.readDB().teamActivities[0].id,99);assert.equal(server.readDB().events[0].id,81);
 });
-
-test('drafts, custom quotes, free options and ordering work; incomplete translations cannot be published',async() => {
-  const draft = await api('/admin/event-options','POST',{title:'Brouillon',published:false});assert.equal(draft.status,201);assert.equal(draft.data.option.price,null);
-  const missingEnglish = await api('/admin/event-options/'+draft.data.option.id,'PUT',{published:true},'admin','en');assert.equal(missingEnglish.status,400);assert.match(missingEnglish.data.error,/English version/);
-  assert.equal((await api('/admin/event-options','POST',offer({translations:{en:{title:'Workshop',description:'Activity',includes:['Canvas']}}}))).status,400);
-  await api('/admin/event-options','POST',offer({title:'Sur mesure',price:null,sortOrder:20}));
-  await api('/admin/event-options','POST',offer({title:'Offert',price:0,sortOrder:1}));
-  const visible = (await api('/event-options')).data;
-  assert.deepEqual(visible.map(item=>item.title),['Offert','Sur mesure']);assert.equal(visible[0].price,0);assert.equal(visible[1].price,null);
-  assert.equal((await api('/admin/event-options')).data.length,3);
-});
-
-test('malformed prices, fields and visibility are rejected before writing',async() => {
-  for (const invalid of [{title:''},{title:'x'.repeat(161)},{price:-1},{price:30.123},{price:'abc'},{price:100001},{priceUnit:'invalid'},{sortOrder:-1},{sortOrder:1.5},{published:'false'},{includes:'Canvas'},{includes:Array(25).fill('Canvas')},{includes:['x'.repeat(241)]}]) {
-    assert.equal((await api('/admin/event-options','POST',offer(invalid))).status,400,JSON.stringify(invalid));
-  }
-  assert.deepEqual(server.readDB().eventOptions,[]);
-});
-
-function clientFixture() {
-  const grid = {innerHTML:''},calls=[];
-  const I18n = require('../public/i18n-core');
-  const context = {I18n,document:{getElementById:()=>grid},safeText:value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char])),safeAttr:value=>String(value),prefillPrivateEventType:value=>calls.push(value)};
-  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/event-options.js'),'utf8'),context);
-  return {grid,calls,run:script=>vm.runInContext(script,context)};
-}
-test('public card templates escape admin text, preserve zero prices and select the matching quote',() => {
-  const f = clientFixture();
-  f.run(`eventOptions=[{id:'one',title:'<img src=x onerror=alert(1)>',description:'<script>bad</script>',includes:['<svg onload=bad>'],price:0,priceUnit:'person'},{id:'two',title:'Custom event',includes:[],price:null}];renderEventOptions()`);
-  assert.ok(!f.grid.innerHTML.includes('<img'));assert.ok(!f.grid.innerHTML.includes('<script>'));assert.ok(!f.grid.innerHTML.includes('<svg'));
-  assert.ok(f.grid.innerHTML.includes('0,00'));assert.ok(f.grid.innerHTML.includes('Sur devis'));
-  f.run("selectEventOption('two')");assert.deepEqual(f.calls,['Custom event']);
-  f.run("eventOptions=[];renderEventOptions()");assert.ok(f.grid.innerHTML.includes('Parlez-nous'));
-  f.run("eventOptionsError=true;renderEventOptions()");assert.ok(f.grid.innerHTML.includes('Réessayer'));
-});
-
-test('admin form submits the selected record in both languages and preserves input after a failed save',async() => {
-  const nodes = {},requests = [],messages = [];
-  const values = {eventOptionEditId:'saved-id',eventOptionTitleFr:'Mon atelier',eventOptionDescriptionFr:'Description FR',eventOptionIncludesFr:'Toile\nPinceaux',eventOptionTitleEn:'My workshop',eventOptionDescriptionEn:'Description EN',eventOptionIncludesEn:'Canvas\nBrushes',eventOptionPrice:'39.50',eventOptionPriceUnit:'group',eventOptionSortOrder:'3'};
-  for (const [id,value] of Object.entries(values)) nodes[id] = {value,disabled:false};
-  nodes.eventOptionPublished = {checked:true,disabled:false};nodes.eventOptionSave = {disabled:false};
-  const controls = Object.values(nodes);let resets=0,fail=true;
-  nodes.eventOptionForm = {reportValidity:()=>true,querySelectorAll:()=>controls};
-  const context = {I18n:require('../public/i18n-core'),document:{getElementById:id=>nodes[id]},authH:()=>({Authorization:'Bearer test-admin'}),showToast:(message,type)=>messages.push({message,type}),artyFetch:async(url,options)=>{requests.push({url,options});return {ok:!fail,json:async()=>fail ? {error:'Save failed'} : {option:{id:'saved-id',...JSON.parse(options.body)}}};}};
-  vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/event-options.js'),'utf8'),context);
-  context.resetFixture=()=>resets++;
-  vm.runInContext('renderAdminEventOptionsList=()=>{};resetAdminEventOption=resetFixture;loadEventOptions=async()=>{}',context);
-  await vm.runInContext('saveAdminEventOption({preventDefault(){}})',context);
-  assert.equal(resets,0);assert.equal(nodes.eventOptionTitleFr.value,'Mon atelier');assert.ok(controls.every(control=>!control.disabled));assert.equal(messages[0].type,'error');
-  fail=false;await vm.runInContext('saveAdminEventOption({preventDefault(){}})',context);
-  assert.equal(requests[1].url,'/api/admin/event-options/saved-id');assert.equal(requests[1].options.method,'PUT');
-  const body=JSON.parse(requests[1].options.body);assert.equal(body.price,39.5);assert.equal(body.priceUnit,'group');assert.deepEqual(body.translations.en.includes,['Canvas','Brushes']);assert.equal(body.published,true);
-  assert.equal(resets,1);assert.equal(messages[1].type,'success');assert.ok(controls.every(control=>!control.disabled));
+test('chosen activity reaches the quote request, without setting a price or modifying public events',async()=>{
+ const body={name:'Fixture Guest',email:'guest@example.test',eventName:'Team building',guests:8,address:{line1:'Fixture venue',city:'Ottawa'},servicePath:'expert',expertBrief:'We would like to discuss a group activity.',offeringId:'floral-boxes',notes:'Spring colours',price:1};
+ assert.equal((await api('/event-requests','POST',{...body,offeringId:'unknown'},null,'en')).status,400);
+ const r=await api('/event-requests','POST',body,null,'en');assert.ok([200,201].includes(r.status),JSON.stringify(r.data));
+ const db=server.readDB(),request=db.eventRequests.at(-1);
+ assert.equal(request.offeringId,'floral-boxes');assert.equal(request.offeringTitle,'Floral box painting and decorating');assert.match(request.message,/Selected activity: Floral box painting and decorating/);assert.match(request.message,/Spring colours/);
+ assert.equal(request.quoteAmount,0);assert.equal(request.quotePaymentStatus,'not_created');assert.equal(db.events[0].id,81);
 });
