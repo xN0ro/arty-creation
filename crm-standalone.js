@@ -226,6 +226,19 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       try{return res.json(require('./crm-business-workspace')[handler](readDb(),req.query,req.crmActor.role==='admin'));}catch(error){return res.status(400).json({error:error.message});}
     });
   }
+  app.get('/api/crm/business/sales-analytics',context,member,async(req,res)=>{
+    if(req.crmActor.role!=='admin')return res.sendStatus(403);
+    const reporting=require('./crm-sales-analytics');
+    try{reporting.filters(req.query);}catch(error){return res.status(400).json({error:req.locale==='en'?'Invalid report filters.':'Filtres de rapport invalides.'});}
+    try{
+      const db=readDb(),ids=(db.orders||[]).filter(row=>row.crmQuoteId&&require('./stripe-reconciliation').confirmedPayment(row)).map(row=>String(row.crmQuoteId));
+      let attribution={available:true,quoteOwners:new Map()};
+      if(ids.length){try{if(!app.locals.crmAnalyticsQuoteOwners)throw Error('Unavailable');attribution.quoteOwners=await app.locals.crmAnalyticsQuoteOwners(ids);}catch{attribution.available=false;}}
+      const actor=getSession(req);
+      if(!actor||actor.audience!=='crm'||actor.role!=='admin')return res.sendStatus(403);
+      return res.json(reporting.analytics(db,req.query,attribution));
+    }catch(error){console.error('CRM sales analytics:',error.name);return res.status(503).json({error:req.locale==='en'?'Sales analytics unavailable.':'Statistiques de vente indisponibles.'});}
+  });
   app.get('/api/crm/overview', context, member, (req, res) => {
     const db = readDb();
     res.json(overview(db, req.crmActor, access.forActor(db, req.crmActor)));

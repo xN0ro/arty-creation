@@ -102,6 +102,15 @@ function install(app, { adminOnly, readDb, mutateDb, resolveSession, quotePaymen
     await prepared;
   }
   app.locals.crmDatabaseReady=ready;
+  // Owner-only analytics endpoint calls this read-only lookup after auth.
+  // Keep using the existing pool and schema readiness guard.
+  app.locals.crmAnalyticsQuoteOwners=async ids=>{
+    const valid=[...new Set(ids.filter(id=>typeof id==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)))];
+    if(!valid.length)return new Map();
+    await ready();
+    const {rows}=await pool.query("SELECT q.id::text AS quote_id,r.owner_user_id FROM arty_crm.sales_quote q JOIN arty_crm.sales_record r ON r.id=q.opportunity_id WHERE q.id::text=ANY($1::text[]) AND q.pipeline_id='product' AND r.kind='opportunity'",[valid]);
+    return new Map(rows.map(row=>[String(row.quote_id),String(row.owner_user_id)]));
+  };
 
   function handler(action, staff) {
     return async (req, res) => {

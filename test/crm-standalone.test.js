@@ -403,7 +403,7 @@ test('an issued unsigned private-event quote can be revised using the original l
 
 test('redesign business APIs require a CRM session and owner-only finance/team access',async()=>{
  const owner=await login('owner'),manager=await login('manager');
- for(const path of ['/api/crm/business/team','/api/crm/business/refunds','/api/crm/business/finance']){
+ for(const path of ['/api/crm/business/team','/api/crm/business/refunds','/api/crm/business/finance','/api/crm/business/sales-analytics']){
    assert.equal((await request(path)).status,401);
    assert.equal((await request(path,{cookie:manager})).status,403);
    const response=await request(path,{cookie:owner});assert.equal(response.status,200,path);

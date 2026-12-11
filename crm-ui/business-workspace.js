@@ -67,23 +67,7 @@ async function refunds(host,params){
     button(tr.cells[0],r.reference,()=>openTarget(r.kind==='order'?'orders':'events',r.recordId),{class:'text-button'});if(r.isTest)element('small',tr.cells[0],{class:'pill',text:'Test'});
   }});
 }
-async function finance(host,params){
-  const form=element('form',host,{class:'workspace-toolbar'}),now=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Toronto',year:'numeric',month:'2-digit'}).formatToParts(new Date());
-  const month=field(form,T('Month','Mois'),{value:params.get('month')||now.find(x=>x.type==='year').value+'-'+now.find(x=>x.type==='month').value,attrs:{type:'month',required:''}});
-  const mode=choice(form,T('Environment','Environnement'),modes().filter(([key])=>key!=='all'),params.get('mode')||'live');
-  element('button',form,{type:'submit',class:'button primary',text:T('Refresh','Actualiser')});const results=element('div',host);let epoch=0;
-  async function refresh(){const version=++epoch;results.replaceChildren();const pending=loading(results);try{
-    const report=await api(route+'finance?'+new URLSearchParams({month:month.value,mode:mode.value}));
-    if(version!==epoch||!results.isConnected)return;pending.remove();updateViewParams({month:month.value,mode:mode.value});
-    const metrics=element('div',results,{class:'daily-stats sheet business-metrics'});
-    for(const [title,value] of [[T('Captured','Encaissé'),report.capturedCents],[T('Refunded','Remboursé'),report.refundedCents],[T('Net receipts','Encaissements nets'),report.netCents],[T('Pending refunds','Remboursements en attente'),report.pendingCents]]){const node=element('div',metrics,{text:title});element('strong',node,{text:cash(value)});}
-    const tbody=table(results,[T('Source','Source'),T('Transactions','Transactions'),T('Amount captured','Montant encaissé')]);
-    for(const [key,title] of [['orders',T('Website / product orders','Commandes Web / produits')],['privateEvents',T('Private & corporate events','Événements privés et corporatifs')],['interac',T('Public event Interac tickets','Billets publics Interac')]])row(tbody,[title,report.groups[key].count,cash(report.groups[key].capturedCents)]);
-    element('p',results,{class:'dim',text:T('Recorded captures and refunds in Toronto time, not profit or accounting revenue. Pending refunds are not deducted until completed. Manual bank refunds and unrecorded transactions are excluded.','Encaissements et remboursements enregistrés, heure de Toronto, et non bénéfice ou revenu comptable. Les remboursements en attente ne sont pas déduits. Les remboursements bancaires manuels et transactions non enregistrées sont exclus.')});
-    const actions=element('div',results,{class:'actions'});button(actions,T('View refund history','Voir les remboursements'),()=>navigate('refunds',true,null,{params:{mode:mode.value}}));button(actions,T('View public ticket sales','Voir les ventes de billets'),()=>navigate('publicBookings',true,null,{params:{mode:mode.value}}));
-  }catch(error){if(version===epoch&&results.isConnected)notice(results,error.message);}finally{pending.remove();}}
-  form.onsubmit=e=>{e.preventDefault();void refresh();};await refresh();
-}
+async function finance(host,params){return window.ARTYSalesAnalytics.mount(host,params);}
 async function team(host){
   if(currentUser.role!=='admin')throw Error(T('Owner access required','Accès propriétaire requis'));
   const status=notice(host,''),head=element('div',host,{class:'actions'}),body=element('div',host,{class:'stack'});let grants=[],busy=false;

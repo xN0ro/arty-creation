@@ -49,8 +49,8 @@ const workspaces = {
     ['tickets','support','Tickets','Demandes',['support','support_technical','support_billing']],
   ]],
   reports: ['opportunity','Reports','Rapports',[
-    ['overview','reports','Sales performance','Performance des ventes','crm_dashboard'],
-    ['finance','finance','Financial overview','Aperçu financier','owner'],
+    ['finance','finance','Sales analytics','Statistiques de vente','owner'],
+    ['overview','reports','Pipeline & targets','Filière et objectifs','crm_dashboard'],
   ]],
   settings: ['settings','Settings','Paramètres',[
     ['preferences','settings','Preferences','Préférences'],

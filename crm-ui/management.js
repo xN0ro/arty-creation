@@ -106,7 +106,8 @@
     const month=field(filters,T('Month','Mois'),{value:currentMonth,attrs:{type:'month',required:''}});
     const scope=field(filters,T('Scope','Portée'),{tag:'select'});
     element('option',scope,{value:'0',text:T('My records','Mes dossiers')});
-    if(currentUser.role==='admin'||allowed('crm_manager'))element('option',scope,{value:'1',text:T('My team','Mon équipe')});
+    if(currentUser.role==='admin'||allowed('crm_manager')){element('option',scope,{value:'1',text:currentUser.role==='admin'?T('All salespeople','Tous les vendeurs'):T('My team','Mon équipe')});scope.value='1';}
+    element('p',content,{class:'dim',text:T('This report measures assigned CRM opportunities and monthly targets, not all storefront sales. Company-wide receipts are in Sales analytics.','Ce rapport mesure les opportunités CRM attribuées et les objectifs mensuels, et non toutes les ventes du site. Les encaissements globaux sont dans Statistiques de vente.')});
     const mode=field(filters,T('Payments','Paiements'),{tag:'select'});
     element('option',mode,{value:'live',text:T('Live records','Dossiers réels')});
     element('option',mode,{value:'test',text:T('Test records','Dossiers de test')});
