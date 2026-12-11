@@ -36,6 +36,11 @@ const PAGE_INFO = {
     en: ['About Arty Creation | Paint and Create Together', 'Get to know Arty Creation, its painting kits, personalization studio and workshops in Ottawa and Gatineau.'],
     pageId: 'page-about'
   },
+  gallery: {
+    fr: ['Galerie Arty | Des moments créatifs en images','Découvrez les ateliers, les événements et les créations de la communauté Arty.'],
+    en: ['Arty Gallery | Creative moments in pictures','Explore workshops, events and artwork from the Arty community.'],
+    pageId: 'page-gallery'
+  },
   tutorials: {
     fr: ['Centre d’apprentissage Arty | Tutoriels de peinture', 'Explorez les tutoriels de peinture Arty. Trouvez une vidéo selon votre technique, votre niveau ou votre kit.'],
     en: ['Arty Learning Centre | Painting Tutorials', 'Explore Arty painting tutorials. Find a video by technique, skill level or painting kit.'],
@@ -47,7 +52,7 @@ const PAGE_INFO = {
   event: { pageId: 'page-event' }
 };
 const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
-const HUBS = { '/':'home', '/products':'catalog', '/events':'events', '/contact':'contact', '/a-propos':'about', '/tutorials':'tutorials' };
+const HUBS = { '/':'home', '/products':'catalog', '/events':'events', '/contact':'contact', '/a-propos':'about', '/gallery':'gallery', '/tutorials':'tutorials' };
 const DETAILS = { '/products':'product', '/events':'event', '/collections':'collection', '/tutorials':'tutorial' };
 const LOCALES = { fr:'fr-CA', en:'en-CA' };
 const LEGACY_HOME_TITLES = new Set([
@@ -160,7 +165,7 @@ function schemaFor(config, kind, entity, rawEntity, meta, language) {
         : offer(Number(entity.price) || 0, url, availability)
     };
   }
-  const types = { home:'WebSite', catalog:'CollectionPage', collection:'CollectionPage', events:'CollectionPage', contact:'ContactPage', about:'AboutPage', tutorials:'CollectionPage', tutorial:'WebPage' };
+  const types = { home:'WebSite', catalog:'CollectionPage', collection:'CollectionPage', events:'CollectionPage', contact:'ContactPage', about:'AboutPage', gallery:'CollectionPage', tutorials:'CollectionPage', tutorial:'WebPage' };
   return { '@context':'https://schema.org', '@type':types[kind], name:entity?.name || (kind === 'home' ? config.brandName : meta.title), url, description };
 }
 
@@ -250,6 +255,7 @@ function pageBody(html, kind, entity, meta, language, products, events, shop, qu
     return fillContainer(html, 'contactPageContent', '<div class="contact-shell" aria-busy="true"><header class="contact-hero"><h1>' + heading +
       '</h1><p role="status">' + loading + '</p></header></div>');
   }
+  if(kind==='gallery') return fillContainer(html,'galleryPageContent','<div class="arty-gallery-shell" aria-busy="true"><h1>'+escapeHtml(language==='en'?'The Arty gallery':'La galerie Arty')+'</h1></div>');
   if (kind === 'tutorials' || kind === 'tutorial') {
     const heading = entity?.title || I18n.t('Centre d’apprentissage Arty');
     return fillContainer(html, 'tutorialCentre', '<div class="learn-shell" aria-busy="true"><h1>' + escapeHtml(heading) +

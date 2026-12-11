@@ -31,6 +31,7 @@ function start() {
   const server = require('./core-server');
   const port = process.env.PORT || 3000;
   const listener = server.app.listen(port, () => console.log(`Arty! server → http://localhost:${port}`));
+  server.app.locals.startGallerySync?.(listener);
   server.app.locals.startCrmWorkspaceJobs?.(listener);
   server.app.locals.startCrmAutomationJobs?.(listener);
   server.startPostEventReviews();

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Kits de peinture personnalisés et événements artistiques | Arty!</title>
   <meta name="description" content="Créez à la maison ou vivez une expérience artistique unique lors de nos événements. Nos kits de peinture sont livrés partout au Canada.">
-  <script src="i18n-en.js?v=20261211-learning-library"></script>
+  <script src="i18n-en.js?v=20261211-gallery"></script>
   <script src="i18n-core.js?v=20261118-storefront-1"></script>
   <script src="i18n-client.js?v=20261211-fixed-offers"></script>
   <link rel="stylesheet" href="styles.css?v=20261211-home-copy">
@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="product-storefront.css?v=20261204-options">
   <link rel="stylesheet" href="/product-management.css?v=20261205-catalog-copy">
   <link rel="stylesheet" href="/about-page.css?v=20261211-static-founder">
+  <link rel="stylesheet" href="/gallery-page.css?v=20261211-1">
   <link rel="icon" href="logoarty.png">
   <link rel="stylesheet" href="/post-event-admin.css?v=2">
   <link rel="stylesheet" href="/storefront-header.css?v=20261211-2">
@@ -55,6 +56,7 @@
         <a href="/a-propos" data-public-path="/a-propos" class="nav-main-link" aria-controls="discoverLinks">Découvrir Arty</a>
         <div class="nav-submenu" id="discoverLinks">
           <a href="/a-propos" data-public-path="/a-propos" data-about-link>À propos de nous</a>
+          <a href="/gallery" data-public-path="/gallery" data-gallery-link>Galerie</a>
           <a href="/contact" data-public-path="/contact" data-contact-link>Contactez-nous</a>
         </div>
       </div>
@@ -376,6 +378,9 @@
 <!-- ===================== EVENT DETAIL ===================== -->
 <div class="page" id="page-event"><div class="product-page"><div class="container" id="eventPageContent"></div></div></div>
 
+<!-- ===================== GALLERY ===================== -->
+<div class="page" id="page-gallery"><main id="galleryPageContent"></main></div>
+
 <!-- ===================== TUTORIALS ===================== -->
 <div class="page" id="page-tutorials">
   <main id="tutorialCentre"></main>
@@ -499,6 +504,7 @@
       <div id="adminReviewsPanel" style="display:none"></div>
       <div id="adminCategoriesPanel" style="display:none"></div>
       <div id="adminTutorialsPanel" style="display:none"></div>
+      <div id="adminGalleryPanel" style="display:none"></div>
       <div id="adminLegalPanel" style="display:none"></div>
       <div id="adminFeaturedPanel" style="display:none"></div>
       <div id="adminAnnouncementPanel" style="display:none">
@@ -544,7 +550,7 @@
       <div class="footer-brand"><a href="/" data-public-path="/" class="nav-logo"><img src="logoarty.png" alt="Arty!" class="nav-logo-img"><span class="nav-logo-text">Création</span></a><p>Kits de peinture à faire chez soi. Ateliers guidés à Ottawa et à Gatineau.</p></div>
       <div><h4>Boutique</h4><ul><li><a href="/products" data-public-path="/products">Tous les kits</a></li><li><a href="#/studio">Studio de création</a></li><li><a href="#/checkout">Panier / commande</a></li></ul></div>
       <div><h4>Événements</h4><ul><li><a href="/events" data-public-path="/events">Tous les événements</a></li><li><a href="/events?section=calendar" data-public-path="/events?section=calendar">Calendrier public</a></li><li><a href="#/event-builder">Créer un événement</a></li><li><a href="/avis-publics" id="postEventPublicLink">Avis sur nos ateliers</a></li><li><a href="/events?section=options" data-public-path="/events?section=options">Événements privés et entreprises</a></li></ul></div>
-      <div><h4>Informations</h4><ul><li><a href="/tutorials" data-public-path="/tutorials">Tutoriels</a></li><li><a href="/a-propos" data-public-path="/a-propos">À propos de nous</a></li><li><a href="/contact" data-public-path="/contact">Contact</a></li></ul></div>
+      <div><h4>Informations</h4><ul><li><a href="/tutorials" data-public-path="/tutorials">Tutoriels</a></li><li><a href="/gallery" data-public-path="/gallery">Galerie</a></li><li><a href="/a-propos" data-public-path="/a-propos">À propos de nous</a></li><li><a href="/contact" data-public-path="/contact">Contact</a></li></ul></div>
       <div class="footer-legal"><h4 data-legal-footer-heading>Politiques</h4><ul><li><a href="/legal" data-legal-link="centre">Toutes les politiques</a></li><li><a href="/legal/privacy" data-legal-link="privacy">Confidentialité</a></li><li><a href="/legal/sales" data-legal-link="sales">Conditions de vente</a></li></ul></div>
     </div>
     <div class="footer-bottom"><span>&copy; 2026 Arty!</span><span><a href="/legal/privacy-request" data-legal-link="privacy-request">Demande de confidentialité</a> · <button type="button" class="footer-privacy-choices" data-privacy-preferences>Préférences de confidentialité</button></span></div>
@@ -603,12 +609,13 @@
 <script src="mobile-gestures.js?v=20261205-catalog-copy"></script>
 <script src="mobile.js?v=20261211-header"></script>
 <script src="product-storefront.js?v=20261204-options"></script>
-<script src="app.js?v=20261211-fixed-offers"></script>
+<script src="app.js?v=20261211-gallery"></script>
 <script src="/agreements-client.js?v=20261208-confirmation"></script>
 <script src="/legal-public.js?v=20261205-publish"></script>
 <script src="/legal-admin.js?v=20261205-publish"></script>
 <script src="/quote-admin.js?v=20261205-publish"></script>
 <script src="/about-page.js?v=20261205-catalog-copy"></script>
+<script src="/gallery-page.js?v=20261211-1"></script>
 <script src="/product-management.js?v=20261211-catalog"></script>
 <script src="learning-centre.js?v=20261211-learning-library"></script>
 <script src="bunny-tus.js?v=20261128-bunny"></script>
@@ -644,7 +651,7 @@
 <link rel="stylesheet" href="/admin-public-events.css?v=20261211-1">
 <script src="/admin-public-events.js?v=20261211-phase7"></script>
 <link rel="stylesheet" href="/admin-content-workspace.css?v=20261211-1">
-<script src="/admin-content-workspace.js?v=20261211-1"></script>
-<script src="/admin-shell.js?v=20261211-fixed-offers"></script>
+<script src="/admin-content-workspace.js?v=20261211-gallery"></script>
+<script src="/admin-shell.js?v=20261211-gallery"></script>
 </body>
 </html>

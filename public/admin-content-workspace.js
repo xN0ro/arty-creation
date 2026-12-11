@@ -1,7 +1,7 @@
 /* Phase 5 website content and marketing ownership. Preserve canonical editors and data. */
 (()=>{
 'use strict';
-const shared={marketing:'adminMarketingPanel',campaignLinks:'adminMarketingPanel',seo:'adminMarketingPanel',tracking:'adminMarketingPanel',featured:'adminFeaturedPanel',reviews:'adminReviewsPanel',emailCampaigns:'adminReviewsPanel'};
+const shared={marketing:'adminMarketingPanel',campaignLinks:'adminMarketingPanel',seo:'adminMarketingPanel',tracking:'adminMarketingPanel',featured:'adminFeaturedPanel',gallery:'adminGalleryPanel',reviews:'adminReviewsPanel',emailCampaigns:'adminReviewsPanel'};
 const panelFor=key=>shared[key]||'';
 if(typeof module==='object'&&module.exports){module.exports={panelFor};return;}
 const T=(fr,en)=>I18n.language()==='en'?en:fr;

@@ -2378,5 +2378,6 @@
   "La vidéo principale utilisera automatiquement l’autre langue.": "The main video will automatically use the other language.",
   "Choisissez la langue de la deuxième version.": "Choose the language of the second version.",
   "Les deux versions doivent avoir des langues différentes.": "The two versions must use different languages.",
-  "La deuxième version doit être prête à la lecture avant la publication.": "The second language version must be ready to play before publishing."
+  "La deuxième version doit être prête à la lecture avant la publication.": "The second language version must be ready to play before publishing.",
+  "Galerie": "Gallery"
 };});

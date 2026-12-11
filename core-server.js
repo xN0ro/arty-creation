@@ -3810,6 +3810,8 @@ app.get('/api/site-content/about/teaser', (req, res) => {
 // Retired editor: return 404 rather than the generic storefront HTML fallback.
 app.use('/api/admin/site-content/about', (req,res)=>res.sendStatus(404));
 installTutorialRoutes(app, { fullAdminOnly, readDB, writeDB, publicIndex: getTutorialIndex, uploadThumbnail: uploadProductImage });
+require('./gallery-drive').installGallery(app,{directory:path.join(DATA_DIR,'public-gallery-cache'),fullAdminOnly,
+  rateLimit:createRateLimiter({windowMs:60_000,max:4,scope:'gallery-sync'})});
 
 function productOptionError(fr, en) {
   invalidProduct(I18n.language()==='en' ? en : fr);

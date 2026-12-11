@@ -7,7 +7,7 @@ const groups=[
  {id:'inventory',icon:'box',fr:'Inventaire',en:'Inventory',tabs:[['inventory','Stocks','Stock','inventory']]},
  {id:'events',icon:'calendar',fr:'Événements publics',en:'Public events',tabs:[['events','Événements et billets','Events & tickets',['public_events','events']]]},
  {id:'marketing',icon:'chart',fr:'Marketing',en:'Marketing',tabs:[['marketing','Statistiques','Analytics','marketing'],['campaignLinks','Liens de campagne','Campaign links','marketing'],['discounts','Promotions et codes','Promotions & codes','promotions'],['bundleDeals','Rabais de groupe','Bundle deals','promotions'],['reviews','Avis clients','Customer reviews','owner'],['emailCampaigns','Campagnes courriel','Email campaigns','owner']]},
- {id:'website',icon:'globe',fr:'Site web',en:'Website',tabs:[['announcement','Annonces','Announcements','settings'],['featured','Produits en vedette','Featured products',['settings','products']],['tutorials','Tutoriels','Tutorials','owner'],['seo','SEO et réseaux sociaux','SEO & social previews','marketing'],['legal','Documents juridiques','Legal documents','owner']]},
+ {id:'website',icon:'globe',fr:'Site web',en:'Website',tabs:[['announcement','Annonces','Announcements','settings'],['featured','Produits en vedette','Featured products',['settings','products']],['tutorials','Tutoriels','Tutorials','owner'],['gallery','Galerie','Gallery','owner'],['seo','SEO et réseaux sociaux','SEO & social previews','marketing'],['legal','Documents juridiques','Legal documents','owner']]},
  {id:'settings',icon:'settings',fr:'Paramètres',en:'Settings',tabs:[['commerce','Livraison et taxes','Shipping & taxes','settings'],['tracking','Google et Meta','Google & Meta tracking','marketing']]},
  {id:'transition',icon:'archive',fr:'Outils de transition',en:'Transition tools',tabs:[['orders','Commandes et remboursements','Orders & refunds','orders'],['support','Service à la clientèle','Customer service',['support','support_technical','support_billing']],['access','Accès équipe','Staff access','owner']]}
 ];
@@ -129,6 +129,7 @@ async function activate(key,skipLoad=false){
       hidePanels();closeAdminOrderDetail();window.ArtyTutorialAdmin?.stopPreview();window.ArtyLegalAdmin?.clear();
       const panel=by(custom);if(!panel)throw Error('Section unavailable');panel.style.display='block';
       if(key==='reviews'||key==='emailCampaigns')await window.ArtyPostEventAdmin?.open(key==='reviews'?'reviews':'campaigns');
+      if(key==='gallery')await window.ArtyGallery?.admin();
     }else{
       const node=legacyButton(key);
       if(!node){hidePanels();notice(T('Section indisponible.','Section unavailable.'),true);return;}

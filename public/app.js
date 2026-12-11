@@ -32,7 +32,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   } else if(isShop) {
     if(route.startsWith('#/paintings')) await Promise.all([loadKits(),loadCategories()]);
     else await loadCategories();
-  } else if (route==='#/about') {
+  } else if (route==='#/about'||route==='#/gallery') {
     artyDeferredAboutData=true;
     await setup;
   } else {
@@ -84,6 +84,7 @@ function artyRoute() {
     case 'events': return '#/party' + location.search;
     case 'contact': return '#/contact';
     case 'about': return '#/about';
+    case 'gallery': return '#/gallery';
     case 'tutorials': return '#/tutorials' + location.search;
     case 'tutorial': return '#/tutorials/' + landing.id;
     default: return /^\/(?:en\/)?contact\/?$/.test(location.pathname) ? '#/contact' : '#/';
@@ -95,7 +96,7 @@ async function handleRoute(){
   if(!artyLastRouteAdmin)window.ARTYWebsiteAdmin?.leave();
   const h = artyRoute();
   if (window.ARTYMarketing?.enterPrivateRoute?.(h)) return;
-  if (artyDeferredAboutData && h!=='#/about') {
+  if (artyDeferredAboutData && h!=='#/about' && h!=='#/gallery') {
     artyDeferredAboutData=false;
     await Promise.all([loadKits(),loadCategories(),loadBackgroundStorefrontData()]);
   }
@@ -106,6 +107,8 @@ async function handleRoute(){
   }
   const isTutorial = /^#\/(?:tutorials?|tutoriels?)(?:[/?]|$)/.test(h);
   if (!isTutorial) window.ArtyLearning?.leave();
+  if(h!=='#/gallery')window.ArtyGallery?.leave();
+  document.querySelectorAll('[data-gallery-link]').forEach(link=>{if(h==='#/gallery')link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
   if(h!=='#/admin'){
     window.ArtyTutorialAdmin?.stopPreview();
     window.ArtyLegalAdmin?.clear();
@@ -172,6 +175,7 @@ async function handleRoute(){
   else if(h.startsWith('#/reset-password')){show('page-home');renderHomePage();const token=new URLSearchParams(h.split('?')[1]||'').get('token')||'';openModal('auth','reset');const input=document.getElementById('resetPasswordToken');if(input)input.value=token;if(!token)showToast(I18n.t('Le lien de réinitialisation est incomplet'),'error');window.scrollTo(0,0)}
   else if(h==='#/forgot-password'){show('page-home');renderHomePage();openModal('auth','forgot');window.scrollTo(0,0)}
   else if(h==='#/contact'||h.startsWith('#/contact?')||h==='#contact'){show('page-contact');renderContactPage();window.scrollTo(0,0)}
+  else if(h==='#/gallery'){show('page-gallery');window.ArtyGallery?.show();window.scrollTo(0,0)}
   else if(h==='#/about'){
     if(!document.getElementById('aboutPageContent').firstElementChild || document.querySelector('#aboutPageContent .about-page')?.lang!==I18n.language()){
       location.assign(artyLocalizedPath('/a-propos'));return;
@@ -3297,7 +3301,7 @@ async function loadWebsiteAdminSection(tab){
       if(!can('settings')&&!can('products'))throw Error('Forbidden');await loadAdminFeatured();break;
     case 'marketing':case 'campaignLinks':case 'seo':case 'tracking':
       requirePermission('marketing');await window.ARTYAdminContent.loadMarketing(tab);break;
-    case 'emailCampaigns':if(currentUser?.role!=='admin')throw Error('Forbidden');break;
+    case 'gallery':case 'emailCampaigns':if(currentUser?.role!=='admin')throw Error('Forbidden');break;
     case 'commerce':{
       requirePermission('settings');
       if(!window.ARTYCommerceAdmin)throw Error('Store settings editor unavailable');
