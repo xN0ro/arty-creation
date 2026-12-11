@@ -5,7 +5,7 @@ const groups=[
  {id:'overview',icon:'home',fr:'Vue d’ensemble',en:'Overview',tabs:[['dashboard','Vue d’ensemble','Overview','dashboard']]},
  {id:'catalog',icon:'grid',fr:'Catalogue',en:'Catalog',tabs:[['kits','Produits','Products','products'],['categories','Catégories','Categories','categories'],['studio','Arty Studio','Arty Studio','products'],['eventOptions','Offres événementielles','Event offerings','events']]},
  {id:'inventory',icon:'box',fr:'Inventaire',en:'Inventory',tabs:[['inventory','Stocks','Stock','inventory']]},
- {id:'events',icon:'calendar',fr:'Événements publics',en:'Public events',tabs:[['events','Événements et billets','Events & tickets','events']]},
+ {id:'events',icon:'calendar',fr:'Événements publics',en:'Public events',tabs:[['events','Événements et billets','Events & tickets',['public_events','events']]]},
  {id:'marketing',icon:'chart',fr:'Marketing',en:'Marketing',tabs:[['marketing','Campagnes et statistiques','Campaigns & analytics','marketing'],['discounts','Promotions','Promotions','promotions'],['bundleDeals','Rabais de groupe','Bundle deals','promotions'],['reviews','Avis clients','Customer reviews','owner']]},
  {id:'website',icon:'globe',fr:'Site web',en:'Website',tabs:[['announcement','Annonces et contenu','Announcements & content','settings'],['tutorials','Tutoriels','Tutorials','owner'],['legal','Documents juridiques','Legal documents','owner']]},
  {id:'settings',icon:'settings',fr:'Paramètres',en:'Settings',tabs:[['commerce','Livraison et taxes','Shipping & taxes','settings']]},
@@ -112,6 +112,7 @@ async function refresh(){
 }
 async function activate(key,skipLoad=false){
   if(!allowed(key)||busy||location.hash!=='#/admin')return;
+  if(!skipLoad&&key!==selected&&selected==='events'&&!window.ARTYAdminPublicEvents?.canLeave())return;
   if(!skipLoad&&key!==selected&&window.ARTYAdminCatalog&&!window.ARTYAdminCatalog.canLeave())return;
   if(key==='crm')return window.ARTYCRM?.openAdmin();
   selected=key;urlFor(key);closeMenu();busy=true;paint();notice(T('Chargement…','Loading…'));const marker=++revision;
@@ -125,13 +126,13 @@ async function activate(key,skipLoad=false){
     await Promise.resolve(originalSwitch.call(window,key,node));
     if(key==='dashboard')renderOverview();
     if(registry.get(key).group.id==='transition')notice(T('Outil conservé temporairement pendant le transfert vers le CRM.','This tool is temporarily retained during the CRM migration.'));
-    else if(key==='events')notice(T('Les anciennes demandes privées sont encore accessibles ici pendant la transition.','Legacy private requests remain available here during the transition.'));
+
     else notice();
   }catch(error){notice(T('Impossible d’ouvrir cette section.','Unable to open this section.'),true);console.warn('Website Admin navigation:',error.message);}
   finally{busy=false;paint();}
 }
 async function enter(){entered=true;const key=activeKey();if(!key){hidePanels();paint();notice();return;}await activate(key,true);}
-function leave(){if(!entered&&!selected)return;window.ARTYAdminCatalog?.reset();entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
+function leave(){if(!entered&&!selected)return;window.ARTYAdminPublicEvents?.reset();window.ARTYAdminCatalog?.reset();entered=false;selected='';overview=null;failed='';revision++;closeMenu();const url=new URL(location.href);if(url.searchParams.has('adminTab')){url.searchParams.delete('adminTab');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}
 window.switchAdminTab=function(key,button,...args){
   if(key==='crm')return originalSwitch.call(this,key,button,...args);
   if(registry.has(key))return activate(key);

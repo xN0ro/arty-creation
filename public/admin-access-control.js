@@ -17,7 +17,8 @@ const PERMISSIONS=[
  ['support','Service à la clientèle','Customer support','Renseignements, commandes, événements et aide générale.','General inquiries, orders, events and customer help.'],
  ['support_technical','Assistance technique','Technical support','Uniquement les demandes techniques.','Technical cases only.'],
  ['support_billing','Assistance facturation','Billing support','Uniquement les demandes de facturation.','Billing cases only.'],
- ['events','Événements & billets','Events & tickets','Créer des événements, voir les invités et gérer les billets.','Create events, view guests and manage tickets.'],
+ ['public_events','Événements publics & billets','Public events & tickets','Gérer les ateliers publics, invités et billets, sans accès aux demandes privées.','Manage public workshops, guests and tickets without private request access.'],
+ ['events','Événements (ancien accès)','Events (legacy access)','Ancien accès combiné aux événements publics et privés. Vérifier avant migration.','Legacy combined public/private access. Review before migration.'],
  ['categories','Catégories','Categories','Créer et modifier les catégories de produits.','Create and edit product categories.'],
  ['marketing','Marketing','Marketing','Gérer GA4, Meta Pixel, liens de campagne et paramètres marketing.','Manage GA4, Meta Pixel, campaign links and marketing settings.'],
  ['settings','Paramètres du site','Site settings','Gérer la livraison, les taxes, les annonces et autres paramètres globaux.','Manage shipping, taxes, announcements and other site-wide settings.']
@@ -34,7 +35,7 @@ const TAB_RULES={
  kits:'products',studio:'products',inventory:'inventory',
  discounts:'promotions',bundleDeals:'promotions',
  orders:'orders',support:['support','support_technical','support_billing'],
- events:'events',eventOptions:'events',
+ events:['public_events','events'],eventOptions:'events',
  categories:'categories',
  announcement:'settings',commerce:'settings',
  marketing:'marketing',
@@ -124,7 +125,7 @@ function render(){
 window.openStaffAccessEditor=()=>{editingId='';window.__artyNewStaff=true;render();document.getElementById('staffAccessEditor')?.scrollIntoView({behavior:'smooth',block:'start'})};
 window.closeStaffAccessEditor=()=>{editingId='';window.__artyNewStaff=false;render()};
 window.editStaffAccess=id=>{editingId=id;window.__artyNewStaff=false;render();document.getElementById('staffAccessEditor')?.scrollIntoView({behavior:'smooth',block:'start'})};
-window.staffPreset=preset=>{const sets={sales:['leads'],sales_manager:['leads','crm_dashboard','crm_manager'],marketing:['marketing','events','promotions'],events:['events'],support:['support'],technical:['support_technical'],billing:['support_billing'],clear:[]},wanted=new Set(sets[preset]||[]);document.querySelectorAll('[data-staff-permission]').forEach(input=>input.checked=wanted.has(input.dataset.staffPermission))};
+window.staffPreset=preset=>{const sets={sales:['leads'],sales_manager:['leads','crm_dashboard','crm_manager'],marketing:['marketing','promotions'],events:['public_events'],support:['support'],technical:['support_technical'],billing:['support_billing'],clear:[]},wanted=new Set(sets[preset]||[]);document.querySelectorAll('[data-staff-permission]').forEach(input=>input.checked=wanted.has(input.dataset.staffPermission))};
 window.saveStaffAccess=async()=>{
  const permissions=[...document.querySelectorAll('[data-staff-permission]:checked')].map(input=>input.dataset.staffPermission);
  const name=document.getElementById('staffAccessName')?.value.trim()||'';

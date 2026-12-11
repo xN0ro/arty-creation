@@ -1,6 +1,6 @@
 # Website Admin / CRM separation
 
-Status: Phase 3 catalog and inventory implementation committed; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
+Status: Phase 4 public-event workspace implementation in progress; full browser review and regression verification pending. All subsequent implementation belongs to feature/admin-website-redesign until explicit production approval.
 
 ## Ownership
 
@@ -49,3 +49,6 @@ The responsive Admin shell and bilingual navigation registry are in public/admin
 
 ## Phase 3 implementation notes
 Dedicated product editing mode preserves all existing product field IDs, options, translations, bulk previews and shared templates. Categories use searchable cards and the existing bilingual editor. Stock workspace reads a bounded projection and existing movement history; adjustments use the original stock write endpoint with explicit expected-state checks, integer quantities and reasons. No stock migration or changes to checkout/restock behavior. Studio retains stable option IDs and inactive options, saves a draft only on explicit confirmation, and checks the revision from its existing config endpoint. Deterministic loading fixes the previous asynchronous adapter order and restores the existing shipping/tax editor. Remaining: run full regression and browser/role tests; move featured-products ownership to Website in phase 5; complete public-event and CRM separation in later phases.
+
+## Phase 4 implementation notes
+The Website Admin public-event workspace reads only events and public ticket bookings; the CRM private/corporate event workspace remains canonical. Existing quote functions remain in the code for compatibility but are no longer mounted in the public-event screen. New public_events grants permit public event and attendance endpoints only; existing events grants are grandfathered for both public and CRM workflows pending an explicit review of existing assignments. Marketing and event coordinator presets no longer grant legacy combined access. Staff booking responses omit payment metadata and customer history. Private-event refunds are owner-only, while the remaining legacy order refund migration belongs to Phase 6. The event editor and guest management reuse the original ticket type, email and check-in handlers. Public events with booking history cannot be deleted; cancel or unpublish instead. No event/request data migration, main merge or production deployment. Manual registrations retain the existing e-transfer endpoint. Confirm staff grants, paid registration/capacity, PWA, browser and full regression behavior in staging before production.

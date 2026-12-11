@@ -41,7 +41,7 @@ const workspaces = {
   ]],
   operations: ['orders','Operations','Opérations',[
     ['orders','orders','Orders','Commandes','orders'],
-    ['events','events','Events','Événements',['events','leads']],
+    ['events','events','Private & corporate events','Événements privés et corporatifs',['events','leads']],
   ]],
   service: ['support','Customer service','Service à la clientèle',[
     ['tickets','support','Tickets','Demandes',['support','support_technical','support_billing']],

@@ -478,7 +478,7 @@ function cleanExpiredSessions(db) {
   return db.sessions.length !== before;
 }
 
-const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_purchase_history','crm_exports','account_management','products','inventory','promotions','orders','support','support_technical','support_billing','events','categories','marketing','settings'];
+const ADMIN_PERMISSION_KEYS = ['dashboard','crm_dashboard','customers','leads','crm_manager','crm_purchase_history','crm_exports','account_management','products','inventory','promotions','orders','support','support_technical','support_billing','events','public_events','categories','marketing','settings'];
 
 function normalizeStaffPermissions(value) {
   const allowed = new Set(ADMIN_PERMISSION_KEYS);
@@ -525,7 +525,8 @@ function adminPermissionRequirement(req) {
   if (path.startsWith('discounts') || path.startsWith('bundle-deals')) return 'promotions';
   if (path.startsWith('orders') || path.startsWith('refunds')) return 'orders';
   if (path.startsWith('support-requests') || path.startsWith('support/')) return departmentMail.permissions;
-  if (path.startsWith('events') || path.startsWith('bookings') || path.startsWith('tickets') || path.startsWith('event-requests') || path.startsWith('event-options')) return 'events';
+  if (path.startsWith('events') || path.startsWith('bookings') || path.startsWith('tickets')) return ['public_events','events'];
+  if (path.startsWith('event-requests') || path.startsWith('event-options')) return 'events';
   if (path.startsWith('categories')) return method === 'GET' ? ['categories','products','promotions'] : 'categories';
   if (path.startsWith('marketing-config')) return 'marketing';
   if (path.startsWith('announcement') || path.startsWith('commerce-config') || path.startsWith('site-content/')) return 'settings';
@@ -3959,7 +3960,7 @@ require('./manual-tickets').install({app,adminOnly,readDB,writeDB,ensureBookingT
 app.get('/api/admin/events', adminOnly, async (req, res) => {
   await reconcileExpiredEventSeatHolds();
   const session = getSession(req);
-  if (!sessionHasAdminPermission(session,'events')) return res.sendStatus(session ? 403 : 401);
+  if (!sessionHasAdminPermission(session,['public_events','events'])) return res.sendStatus(session ? 403 : 401);
   const db = readDB();
   res.json((db.events || []).sort((a,b) => new Date((b.date || '') + 'T' + (b.time || '00:00')) - new Date((a.date || '') + 'T' + (a.time || '00:00'))));
 });
@@ -3987,14 +3988,20 @@ app.put('/api/admin/events/:id', adminOnly, (req, res) => {
   writeDB(db);
   res.json({ success: true, event: db.events[i] });
 });
-app.delete('/api/admin/events/:id', adminOnly, (req, res) => { const db=readDB(); db.events=(db.events||[]).filter(e=>e.id!==parseInt(req.params.id)); writeDB(db); res.json({success:true}); });
+app.delete('/api/admin/events/:id', adminOnly, (req, res) => {
+  const db=readDB(),event=(db.events||[]).find(e=>e.id===parseInt(req.params.id));
+  if(!event)return res.sendStatus(404);
+  if(Number(event.bookedSpots)>0||(db.bookings||[]).some(booking=>bookingBelongsToEvent(booking,event)))return res.status(409).json({error:req.locale==='en'?'An event with bookings must be retained. Cancel or unpublish it instead.':'Un événement avec des réservations doit être conservé. Annulez-le ou dépubliez-le.'});
+  db.events=(db.events||[]).filter(e=>e!==event);writeDB(db);res.json({success:true});
+});
 app.get('/api/admin/bookings', adminOnly, (req, res) => {
   const db = readDB();
   const changed = ensureAllBookingTickets(db); if (changed) writeDB(db);
   res.json((db.bookings || [])
     .map(b => ({ ...b, event: findEventForBooking(db, b) }))
     .filter(b => b.event)
-    .sort((a,b) => new Date(b.bookedAt) - new Date(a.bookedAt)));
+    .sort((a,b) => new Date(b.bookedAt) - new Date(a.bookedAt))
+    .map(b=>req.session.role==='admin'?b:require('./admin-public-events').attendanceBooking(b)));
 });
 function updateBookingAttendanceStatus(booking) {
   const checked = (booking.tickets || []).filter(ticket => ticket.status === 'checked_in').reduce((sum,ticket) => sum + Math.max(1,parseInt(ticket.admissions)||1), 0);
@@ -4017,7 +4024,7 @@ app.patch('/api/admin/tickets/:ticketId', adminOnly, (req, res) => {
   if (!record) return res.status(404).json({ error:I18n.t('Billet introuvable') });
   const checkedIn = req.body.checkedIn === true || req.body.checkedIn === 'true';
   if (checkedIn && (!record.event || record.event.status === 'cancelled')) return res.status(400).json({ error:I18n.t('Cet événement est annulé ou indisponible') });
-  if (checkedIn && record.ticket.status === 'cancelled') return res.status(400).json({ error:I18n.t('Ce billet a été annulé') });
+  if (record.ticket.status === 'cancelled') return res.status(400).json({ error:I18n.t('Ce billet a été annulé') });
   record.ticket.status = checkedIn ? 'checked_in' : 'valid';
   record.ticket.checkedInAt = checkedIn ? new Date().toISOString() : '';
   record.ticket.checkedInBy = checkedIn ? (req.session.email || 'admin') : '';
@@ -4035,12 +4042,12 @@ app.post('/api/admin/bookings/:id/resend-ticket', adminOnly, async (req, res) =>
   const latestDB = readDB(); const savedBooking = (latestDB.bookings || []).find(item => String(item.id) === String(booking.id));
   if (savedBooking) { savedBooking.emailDelivery = booking.emailDelivery; writeDB(latestDB); }
   if (result.status !== 'sent') return res.status(503).json({ error:result.error || I18n.t('Courriel non envoyé'), emailStatus:result.status });
-  res.json({ success:true, emailStatus:result.status, booking });
+  res.json({ success:true, emailStatus:result.status, booking:req.session.role==='admin'?booking:require('./admin-public-events').attendanceBooking(booking) });
 });
 app.get('/api/admin/event-requests', adminOnly, async (req, res) => {
-  for (const item of readDB().eventRequests || []) await syncPendingEventRefunds(item);
   const session = getSession(req);
   if (!hasRefundPermission(session,'event')) return res.sendStatus(session ? 403 : 401);
+  for (const item of readDB().eventRequests || []) await syncPendingEventRefunds(item);
   const db = readDB();
   res.json((db.eventRequests||[]).map(item=>item.quoteRefundStatus==='refunded'?{...item,status:'remboursée',quotePaymentStatus:'refunded'}:item.quotePaymentStatus==='paid'?{...item,status:'payée'}:item).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)));
 });
@@ -5229,9 +5236,9 @@ async function listStripeRefunds(reference) {
 }
 
 function hasRefundPermission(session, kind) {
-  // CRM financial writes are owner-only. Keep existing website-admin access
-  // unchanged until explicit finance roles are separately approved.
-  return !!session && (session.role === 'admin' || session.audience!=='crm'&&(session.permissions || []).includes(kind === 'order' ? 'orders' : 'events'));
+  // Public event coordinators never obtain private-event financial privileges.
+  // Legacy order refund access will be migrated with CRM Operations in Phase 6.
+  return !!session && (session.role === 'admin' || kind==='order'&&session.audience!=='crm'&&(session.permissions || []).includes('orders'));
 }
 
 function refundableTarget(target, kind) {
