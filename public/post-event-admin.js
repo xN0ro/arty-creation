@@ -31,7 +31,7 @@
   const score = value => value === null ? '—' : new Intl.NumberFormat(en() ? 'en-CA' : 'fr-CA', {
     maximumFractionDigits: 1, minimumFractionDigits: 1
   }).format(value);
-  let section = 'reviews';
+  let section = 'reviews',workspace = 'reviews';
   let filters = {};
   let data;
   let generation = 0;
@@ -211,10 +211,10 @@
       campaignDirty = false;
       if (data.campaign && !data.campaign.copy[campaignLocale]) campaignLocale = Object.keys(data.campaign.copy)[0];
       panel.innerHTML = `<div class="pea-shell">
-        <header class="pea-header"><div><h2>${t('Avis après événement', 'Post-event reviews')}</h2>
+        <header class="pea-header"><div><h2>${workspace==='campaigns'?t('Campagnes courriel','Email campaigns'):t('Avis après événement','Post-event reviews')}</h2>
           <p>${t('Suivez les avis et les courriels envoyés après vos ateliers.', 'Track workshop feedback and follow-up emails.')}</p></div>
           <button class="pea-button pea-secondary" data-action="refresh" type="button">${t('Actualiser', 'Refresh')}</button></header>
-        <nav class="pea-nav" aria-label="${t('Sections des avis', 'Review sections')}">${Object.entries(tabs()).map(([key, label]) =>
+        <nav class="pea-nav" aria-label="${t('Sections des avis', 'Review sections')}">${Object.entries(tabs()).filter(([key])=>workspace==='campaigns'?['campaigns','deliveries'].includes(key):key!=='campaigns').map(([key, label]) =>
           `<button type="button" data-section="${key}" aria-current="${section === key ? 'page' : 'false'}">${label}</button>`).join('')}</nav>
         <div id="postEventMessage" class="pea-message" role="status"></div>
         ${section === 'reviews' ? overview() + reviewsTable() : section === 'deliveries' ? deliveriesTable() : section === 'automation' ? automation() : emailEditor.campaignPanel(data, campaignLocale)}
@@ -312,9 +312,9 @@
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
     const { section: destination, action, page, event: eventId, moderate, publish, retry, queue } = button.dataset;
-    if (destination) { section = destination; filters = {}; await refresh(); return; }
+    if (destination) { if(!canLeave())return;section = destination; filters = workspace==='campaigns'&&destination==='deliveries'?{channel:'campaign'}:{}; await refresh(); return; }
     if (action === 'new-campaign' || button.dataset.campaign) {
-      selectedCampaign = button.dataset.campaign || '';
+      if(!canLeave())return;selectedCampaign = button.dataset.campaign || '';
       await refresh();
       return;
     }
@@ -402,18 +402,20 @@
     finally { button.disabled = false; }
   }
 
-  function open() {
+  function canLeave(){if(campaignDirty&&!confirm(t('Abandonner les modifications non enregistrées ?','Discard unsaved changes?')))return false;campaignDirty=false;return true;}
+  function open(initial) {
     if (currentUser?.role !== 'admin') return;
+    if(initial==='reviews'||initial==='campaigns'){workspace=initial;section=initial;filters={};selectedCampaign='';campaignDirty=false;}
     const panel = node('adminReviewsPanel');
     if (!panel.dataset.bound) {
       panel.dataset.bound = '1';
       panel.addEventListener('click', handleClick);
       panel.addEventListener('submit', handleSubmit);
       panel.addEventListener('input', event => {
-        if (!selectedCampaign || event.target.form?.id !== 'postEventCampaignForm') return;
+        if (event.target.form?.id !== 'postEventCampaignForm') return;
         campaignDirty = true;
-        node('postEventCampaignRecipients').replaceChildren();
-        for (const button of node('postEventCampaignTest').querySelectorAll('button')) button.disabled = true;
+        node('postEventCampaignRecipients')?.replaceChildren();
+        for (const button of node('postEventCampaignTest')?.querySelectorAll('button')||[]) button.disabled = true;
         showMessage(t('Enregistrez vos modifications avant de vérifier les destinataires.', 'Save your changes before reviewing recipients.'));
       });
       panel.addEventListener('change', event => {
@@ -434,12 +436,12 @@
       });
     }
     node('postEventAdminTab').textContent = t('Avis clients', 'Reviews');
-    void refresh();
+    return refresh();
   }
 
   function clear() {
     generation++;
-    section = 'reviews';
+    section = 'reviews';workspace='reviews';
     filters = {};
     data = undefined;
     selectedEvent = '';
@@ -448,5 +450,5 @@
     node('adminReviewsPanel')?.replaceChildren();
   }
 
-  window.ArtyPostEventAdmin = { open, clear };
+  window.ArtyPostEventAdmin = { open, clear, canLeave };
 })();

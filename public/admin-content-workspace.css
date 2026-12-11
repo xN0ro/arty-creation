@@ -1,0 +1,15 @@
+#adminMarketingPanel [hidden],#adminFeaturedPanel [hidden],#adminCommercePanel [hidden]{display:none!important}
+#adminMarketingPanel[data-marketing-view]:not([data-marketing-view=all]) .marketing-admin-grid{grid-template-columns:minmax(0,1fr)}
+#adminMarketingPanel[data-marketing-view=seo] .marketing-admin-grid{margin-bottom:18px}
+#adminMarketingPanel[data-marketing-view=campaignLinks] .marketing-campaign-card{margin-top:0}
+#adminMarketingPanel .arty-insights{margin-top:12px}
+.arty-content-heading h3{margin:0 0 5px;font-size:1.4rem}
+.arty-content-heading p{color:var(--text-light);margin:0;font-size:.85rem}
+.arty-content-search{display:flex;gap:12px;align-items:center;margin:12px 0}
+.arty-content-search input{width:min(100%,400px);min-width:0;padding:10px 12px;border:1px solid var(--border-light,#ddd);border-radius:10px;background:white;color:inherit}
+.arty-content-search span{color:var(--text-light);font-size:.75rem;white-space:nowrap}
+#adminFeaturedPanel .admin-home-favorites-grid{max-height:65vh;overflow:auto}
+#adminFeaturedPanel .admin-home-favorites-actions{position:sticky;bottom:0;padding:12px 0;background:white}
+#adminMarketingPanel .arty-campaign-results{margin:16px 0;overflow:auto}
+#adminMarketingPanel .marketing-attribution-table{min-width:470px}
+@media(max-width:700px){.arty-content-search{flex-wrap:wrap}.arty-content-search input{width:100%}#adminFeaturedPanel .admin-home-favorites-grid{max-height:none}}

@@ -66,13 +66,14 @@
           <div class="commerce-admin-note warning"><strong>Important :</strong> activez les taxes provinciales séparées seulement si ARTY est inscrit pour les percevoir. Les taux TPS/TVH intégrés suivent les taux canadiens actuels, incluant la Nouvelle-Écosse à 14 %.</div>
         </section>
       </div><div class="commerce-admin-save"><button type="button" class="btn btn-orange" onclick="saveAdminCommerce()">Sauvegarder livraison et taxes</button></div>`;
+    window.ARTYAdminContent?.enhanceCommerce(panel);
     injectCommerceStyles();
   };
   window.saveAdminCommerce=async function(){
     if(!canManageCommerceAdmin())return;
     const overrides=Array.from(document.querySelectorAll('[data-commerce-kit]')).map(input=>({kitId:Number(input.dataset.commerceKit),raw:input.value.trim()})).filter(item=>item.raw!=='').map(item=>({kitId:item.kitId,price:Math.max(0,Number(item.raw)||0)}));
     const payload={version:1,shipping:{enabled:!!document.getElementById('commerceShippingEnabled')?.checked,defaultPrice:Math.max(0,Number(document.getElementById('commerceShippingPrice')?.value)||0),freeShippingEnabled:!!document.getElementById('commerceFreeEnabled')?.checked,freeShippingThreshold:Math.max(0,Number(document.getElementById('commerceFreeThreshold')?.value)||0),canadaOnly:!!document.getElementById('commerceCanadaOnly')?.checked,productOverrides:overrides},taxes:{enabled:!!document.getElementById('commerceTaxesEnabled')?.checked,defaultProvince:document.getElementById('commerceDefaultProvince')?.value||'QC',collectGSTHST:!!document.getElementById('commerceGST')?.checked,collectQST:!!document.getElementById('commerceQST')?.checked,collectBCPST:!!document.getElementById('commerceBCPST')?.checked,collectMBRST:!!document.getElementById('commerceMBRST')?.checked,collectSKPST:!!document.getElementById('commerceSKPST')?.checked}};
-    try{const response=await artyFetch('/api/admin/commerce-config',{method:'PUT',headers:authH(),body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Erreur'));commerceConfig=normalizeConfig(data.config||payload);renderAdminCommerce();showToast(I18n.t('Livraison et taxes sauvegardées'),'success')}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}
+    try{const response=await artyFetch('/api/admin/commerce-config',{method:'PUT',headers:authH(),body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||I18n.t('Erreur'));commerceConfig=normalizeConfig(data.config||payload);window.ARTYAdminContent?.markSaved('commerce');renderAdminCommerce();showToast(I18n.t('Livraison et taxes sauvegardées'),'success')}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}
   };
 
   function checkoutAddress(){return{line1:document.getElementById('coAddress')?.value.trim()||'',city:document.getElementById('coCity')?.value.trim()||'',province:document.getElementById('coProvince')?.value.trim()||commerceConfig.taxes.defaultProvince||'QC',postal:document.getElementById('coPostal')?.value.trim()||'',country:document.getElementById('coCountry')?.value.trim()||'Canada'}}

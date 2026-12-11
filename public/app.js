@@ -155,7 +155,7 @@ async function handleRoute(){
     await loadAdminData();
     await window.ARTYWebsiteAdmin?.enter();
     if(currentUser?.role==='admin'&&new URLSearchParams(location.search).get('staff')==='access')document.getElementById('adminAccessTab')?.click();
-    if (reviewsPanel?.style.display === 'block' && currentUser?.role === 'admin') window.ArtyPostEventAdmin?.open();
+    if (!window.ARTYWebsiteAdmin && reviewsPanel?.style.display === 'block' && currentUser?.role === 'admin') window.ArtyPostEventAdmin?.open();
     if (tutorialPanel?.style.display === 'block') await window.ArtyTutorialAdmin?.open();
     if(currentUser?.role==='admin'&&document.getElementById('adminLegalPanel')?.style.display==='block')window.ArtyLegalAdmin?.open();
     window.scrollTo(0,0)
@@ -1569,10 +1569,10 @@ function stockTagText(k){
 }
 
 async function loadAdminAnalytics(){try{adminAnalyticsPro=await(await artyFetch('/api/admin/analytics',{headers:authH()})).json()}catch{adminAnalyticsPro=null}}
-async function loadAdminDiscounts(){try{adminDiscounts=await(await artyFetch('/api/admin/discounts',{headers:authH()})).json()}catch{adminDiscounts=[]}}
-async function loadAdminBundleDeals(){try{adminBundleDealRules=await(await artyFetch('/api/admin/bundle-deals',{headers:authH()})).json();bundleDealRules=adminBundleDealRules}catch{adminBundleDealRules=[]}}
+async function loadAdminDiscounts(strict=false){try{const r=await artyFetch('/api/admin/discounts',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error('Promotions unavailable');const rows=await r.json();if(!Array.isArray(rows))throw Error('Invalid promotions');adminDiscounts=rows}catch(error){if(strict)throw error;adminDiscounts=[]}}
+async function loadAdminBundleDeals(strict=false){try{const r=await artyFetch('/api/admin/bundle-deals',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error('Bundle deals unavailable');const rows=await r.json();if(!Array.isArray(rows))throw Error('Invalid bundle deals');adminBundleDealRules=rows;bundleDealRules=rows}catch(error){if(strict)throw error;adminBundleDealRules=[]}}
 async function loadAdminRefunds(){try{adminRefunds=await(await artyFetch('/api/admin/refunds',{headers:authH()})).json()}catch{adminRefunds=[]}}
-async function loadAdminAnnouncement(){try{siteAnnouncement=await(await artyFetch('/api/admin/announcement',{headers:authH()})).json();renderSiteAnnouncement()}catch{siteAnnouncement={enabled:false,message:''}}}
+async function loadAdminAnnouncement(strict=false){try{const r=await artyFetch('/api/admin/announcement',{headers:authH(),cache:'no-store'});if(!r.ok)throw Error('Announcement unavailable');const data=await r.json();if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid announcement');siteAnnouncement=data;renderSiteAnnouncement()}catch(error){if(strict)throw error;siteAnnouncement={enabled:false,message:''}}}
 async function loadAdminKits(strict=false){try{const r=await artyFetch('/api/admin/kits',{headers:authH(),cache:'no-store'});if(!r.ok)throw new Error('Catalog unavailable');const rows=await r.json();if(!Array.isArray(rows))throw new Error('Invalid catalog');allKits=rows}catch(error){if(strict)throw error;await loadKits()}}
 async function loadAdminProductTemplates(strict=false){try{const r=await artyFetch('/api/admin/product-templates',{headers:authH(),cache:'no-store'});if(!r.ok)throw new Error('Templates unavailable');const rows=await r.json();if(!Array.isArray(rows))throw new Error('Invalid templates');adminProductTemplates=rows}catch(error){if(strict)throw error;adminProductTemplates=[]}}
 
@@ -1980,23 +1980,36 @@ async function saveHomeFavorites(){
     if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');
     try{sessionStorage.removeItem('arty_home_random_favorite_ids_v1')}catch{}
     showToast(kitIds.length?I18n.t('Kits favoris de la page d’accueil enregistrés.'):I18n.t('Sélection retirée. La page d’accueil affichera 5 kits au hasard.'),'success');
-    await loadAdminData();
-    renderHomePopularKits();
+    window.ARTYAdminContent?.markSaved('featured');
+    if(window.ARTYWebsiteAdmin?.activeKey()==='featured')await loadAdminFeatured();else await loadAdminData();
+    await loadKits();renderHomePopularKits();
   }catch{showToast(I18n.t('Erreur'),'error')}
 }
-function renderAdminKits(){
-  const panel=document.getElementById('adminKitsPanel');if(!panel)return;
-  const canInventory=currentUser?.role==='admin'||(Array.isArray(currentUser?.permissions)&&currentUser.permissions.includes('inventory'));
-  const homeFavoriteCount=allKits.filter(k=>k.homeFavorite===true).length;
-  const homeFavoriteCards=allKits.map(k=>`<label class="admin-home-favorite-card ${k.homeFavorite===true?'selected':''}"><input type="checkbox" data-home-favorite-id="${safeAttr(k.id)}" ${k.homeFavorite===true?'checked':''} onchange="updateHomeFavoriteSelection(this)"><img src="${safeAttr(productImageList(k)[0])}" alt=""><span><strong>${safeText(I18n.field(k,'name'))}</strong><small>${k.inStock!==false?I18n.t('En stock'):I18n.t('Épuisé')}</small></span></label>`).join('');
+let adminFeaturedKits=[];
+async function loadAdminFeatured(){
+  const response=await artyFetch('/api/admin/home-favorite-kits',{headers:authH(),cache:'no-store'});
+  if(!response.ok)throw Error('Featured products unavailable');
+  const rows=await response.json();if(!Array.isArray(rows))throw Error('Invalid featured products');adminFeaturedKits=rows;renderAdminFeatured();
+}
+function renderAdminFeatured(){
+  const panel=document.getElementById('adminFeaturedPanel');if(!panel)return;
+  const homeFavoriteCount=adminFeaturedKits.filter(k=>k.homeFavorite===true).length;
+  const homeFavoriteCards=adminFeaturedKits.map(k=>`<label class="admin-home-favorite-card ${k.homeFavorite===true?'selected':''}"><input type="checkbox" data-home-favorite-id="${safeAttr(k.id)}" ${k.homeFavorite===true?'checked':''} onchange="updateHomeFavoriteSelection(this)"><img src="${safeAttr(productImageList(k)[0])}" alt=""><span><strong>${safeText(I18n.field(k,'name'))}</strong><small>${k.inStock!==false?I18n.t('En stock'):I18n.t('Épuisé')}</small></span></label>`).join('');
+
   panel.innerHTML=I18n.html`
-    <div data-product-workspace class="pm-workspace"></div>
-    <details class="pm-favorites"><summary>Nos kits favoris — page d’accueil</summary>
     <div class="admin-form-card admin-home-favorites-panel">
       <div class="admin-form-head"><div><h3>Nos kits favoris — page d’accueil</h3><p>Sélectionnez jusqu’à 5 produits à afficher dans la section « Nos kits favoris ». Si aucun produit n’est sélectionné, ARTY en choisira automatiquement 5 au hasard.</p></div><strong class="admin-home-favorite-count" id="adminHomeFavoriteCount">${homeFavoriteCount}/5</strong></div>
       <div class="admin-home-favorites-grid" id="adminHomeFavoritesPicker">${homeFavoriteCards||I18n.html('<p class="admin-muted">Aucun produit disponible.</p>')}</div>
       <div class="admin-home-favorites-actions"><button type="button" class="btn btn-orange" onclick="saveHomeFavorites()">Enregistrer les favoris de l’accueil</button></div>
-    </div></details>
+    </div>
+`;
+  window.ARTYAdminContent?.enhanceFeatured(panel);
+}
+function renderAdminKits(){
+  const panel=document.getElementById('adminKitsPanel');if(!panel)return;
+  const canInventory=currentUser?.role==='admin'||(Array.isArray(currentUser?.permissions)&&currentUser.permissions.includes('inventory'));
+  panel.innerHTML=I18n.html`
+    <div data-product-workspace class="pm-workspace"></div>
     <div class="admin-form-card admin-product-editor" hidden>
       <div class="admin-form-head"><h3 id="kitFormTitle">Ajouter un produit</h3><button type="button" class="pm-button" onclick="ArtyProductAdmin.hideEditor()">Fermer</button></div>
       <input type="hidden" id="editKitId">
@@ -2095,7 +2108,7 @@ async function saveAnnouncement(){
     const d=await r.json().catch(()=>({}));
     if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');
     siteAnnouncement=d.announcement||{message,enabled};
-    renderAdminAnnouncement();
+    window.ARTYAdminContent?.markSaved('announcement');renderAdminAnnouncement();
     siteAnnouncement=await (await artyFetch('/api/announcement')).json();
     renderSiteAnnouncement();showToast(I18n.t('Annonce mise à jour'),'success');
   }catch{showToast(I18n.t('Erreur'),'error')}
@@ -2721,8 +2734,8 @@ function switchAdminTab(t,btn){
 function renderAdminBundleDeals(){const panel=document.getElementById('adminBundleDealsPanel');if(!panel)return;const rows=(adminBundleDealRules||[]).map(r=>I18n.html`<tr><td><strong>${safeText(r.label||I18n.t('Rabais forfait'))}</strong><br><span class="admin-muted">${safeText(r.appliesTo||'all')}</span></td><td>${r.minQty||1}+ kits</td><td>${toMoney(r.percent||0)}%</td><td>${I18n.currency(toMoney(r.customTextFee??12))}</td><td><span class="admin-status ${r.active!==false?'ok':'out'}">${r.active!==false?I18n.t('Actif'):I18n.t('Inactif')}</span></td><td><div class="admin-actions"><button class="admin-btn admin-btn-edit" onclick="editBundleDeal(${r.id})">Modifier</button><button class="admin-btn admin-btn-delete" onclick="deleteBundleDeal(${r.id})">Supprimer</button></div></td></tr>`).join('');panel.innerHTML=I18n.html`<div class="admin-form-card"><h3 id="bundleDealFormTitle">Règles de forfait client</h3><p class="admin-help">Ces règles s’appliquent automatiquement quand un client crée un forfait ou un événement. Exemple: 10+ kits = 10%, 20+ kits mariage = 15%.</p><input type="hidden" id="editBundleDealId"><div class="form-row"><div class="form-group"><label>Nom visible</label><input id="bdLabel" placeholder="Ex: Rabais événement 10+"></div><div class="form-group"><label>S’applique à</label><select id="bdApplies"><option value="all">Tous</option><option value="group">Forfaits groupes</option><option value="event">Événements</option><option value="wedding">Mariages</option></select></div></div><div class="form-row"><div class="form-group"><label>Quantité minimum</label><input type="number" id="bdMinQty" min="1" value="10"></div><div class="form-group"><label>Rabais (%)</label><input type="number" id="bdPercent" step="0.1" value="10"></div></div><div class="form-row"><div class="form-group"><label>Frais texte personnalisé ($)</label><input type="number" id="bdTextFee" step="0.01" value="12"></div><div class="form-group"><label>Actif</label><select id="bdActive"><option value="true">Actif</option><option value="false">Inactif</option></select></div></div><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-orange" onclick="saveBundleDeal()">Sauvegarder</button><button class="btn btn-ghost" onclick="resetBundleDealForm()">Réinitialiser</button></div></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Règle</th><th>Minimum</th><th>Rabais</th><th>Texte</th><th>Statut</th><th>Actions</th></tr></thead><tbody>${rows||I18n.html('<tr><td colspan="6" class="admin-muted">Aucune règle. Les forfaits fonctionneront sans rabais.</td></tr>')}</tbody></table></div>`}
 function editBundleDeal(id){const r=(adminBundleDealRules||[]).find(x=>String(x.id)===String(id));if(!r)return;document.getElementById('editBundleDealId').value=r.id;document.getElementById('bdLabel').value=r.label||'';document.getElementById('bdApplies').value=r.appliesTo||'all';document.getElementById('bdMinQty').value=r.minQty||1;document.getElementById('bdPercent').value=r.percent||0;document.getElementById('bdTextFee').value=r.customTextFee??12;document.getElementById('bdActive').value=String(r.active!==false)}
 function resetBundleDealForm(){['editBundleDealId','bdLabel'].forEach(id=>{const el=document.getElementById(id);if(el)el.value=''});if(document.getElementById('bdApplies'))document.getElementById('bdApplies').value='all';if(document.getElementById('bdMinQty'))document.getElementById('bdMinQty').value=10;if(document.getElementById('bdPercent'))document.getElementById('bdPercent').value=10;if(document.getElementById('bdTextFee'))document.getElementById('bdTextFee').value=12;if(document.getElementById('bdActive'))document.getElementById('bdActive').value='true'}
-async function saveBundleDeal(){const id=document.getElementById('editBundleDealId')?.value;const payload={label:document.getElementById('bdLabel')?.value,appliesTo:document.getElementById('bdApplies')?.value,minQty:document.getElementById('bdMinQty')?.value,percent:document.getElementById('bdPercent')?.value,customTextFee:document.getElementById('bdTextFee')?.value,active:document.getElementById('bdActive')?.value==='true'};if(!payload.label)return showToast(I18n.t('Nom de règle requis'),'error');try{const r=await artyFetch(id?`/api/admin/bundle-deals/${id}`:'/api/admin/bundle-deals',{method:id?'PUT':'POST',headers:authH(),body:JSON.stringify(payload)});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');showToast(I18n.t('Règle sauvegardée'),'success');await loadAdminBundleDeals();renderAdminBundleDeals()}catch{showToast(I18n.t('Erreur'),'error')}}
-async function deleteBundleDeal(id){if(!confirm(I18n.t('Supprimer cette règle?')))return;await artyFetch(`/api/admin/bundle-deals/${id}`,{method:'DELETE',headers:authH()});await loadAdminBundleDeals();renderAdminBundleDeals();showToast(I18n.t('Règle supprimée'),'success')}
+async function saveBundleDeal(){const id=document.getElementById('editBundleDealId')?.value;const payload={label:document.getElementById('bdLabel')?.value,appliesTo:document.getElementById('bdApplies')?.value,minQty:document.getElementById('bdMinQty')?.value,percent:document.getElementById('bdPercent')?.value,customTextFee:document.getElementById('bdTextFee')?.value,active:document.getElementById('bdActive')?.value==='true'};if(!payload.label)return showToast(I18n.t('Nom de règle requis'),'error');try{const r=await artyFetch(id?`/api/admin/bundle-deals/${id}`:'/api/admin/bundle-deals',{method:id?'PUT':'POST',headers:authH(),body:JSON.stringify(payload)});const d=await r.json().catch(()=>({}));if(!r.ok)return showToast(d.error||I18n.t('Erreur'),'error');showToast(I18n.t('Règle sauvegardée'),'success');window.ARTYAdminContent?.markSaved('bundleDeals');await loadAdminBundleDeals(true);renderAdminBundleDeals()}catch{showToast(I18n.t('Erreur'),'error')}}
+async function deleteBundleDeal(id){if(!confirm(I18n.t('Supprimer cette règle?')))return;try{const r=await artyFetch(`/api/admin/bundle-deals/${id}`,{method:'DELETE',headers:authH()});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||I18n.t('Erreur'));await loadAdminBundleDeals(true);renderAdminBundleDeals();showToast(I18n.t('Règle supprimée'),'success')}catch(error){showToast(error.message||I18n.t('Erreur'),'error')}}
 
 // Improve admin order item display for client-created bundles/events
 function renderAdminOrders(){
@@ -3243,10 +3256,10 @@ async function loadWebsiteAdminSection(tab){
       await window.ARTYAdminCatalog.loadCategories();renderAdminCategories();break;
     case 'discounts':
       requirePermission('promotions');
-      await Promise.all([loadAdminDiscounts(),loadAdminKits(),loadCategories()]);renderAdminDiscounts();break;
+      await Promise.all([loadAdminDiscounts(true),loadAdminKits(true),window.ARTYAdminCatalog.loadCategories()]);renderAdminDiscounts();break;
     case 'bundleDeals':
       requirePermission('promotions');
-      await loadAdminBundleDeals();renderAdminBundleDeals();break;
+      await loadAdminBundleDeals(true);renderAdminBundleDeals();break;
     case 'events':
       if(!can('public_events')&&!can('events'))throw Error(I18n.t('Accès admin requis'));
       await Promise.all([loadAdminEvents(true),loadAdminBookings(true)]);
@@ -3257,7 +3270,12 @@ async function loadWebsiteAdminSection(tab){
       await loadAdminEventOptions();renderAdminEventOptions();break;
     case 'announcement':
       requirePermission('settings');
-      await loadAdminAnnouncement();renderAdminAnnouncement();break;
+      await loadAdminAnnouncement(true);renderAdminAnnouncement();break;
+    case 'featured':
+      if(!can('settings')&&!can('products'))throw Error('Forbidden');await loadAdminFeatured();break;
+    case 'marketing':case 'campaignLinks':case 'seo':case 'tracking':
+      requirePermission('marketing');await window.ARTYAdminContent.loadMarketing(tab);break;
+    case 'emailCampaigns':if(currentUser?.role!=='admin')throw Error('Forbidden');break;
     case 'commerce':{
       requirePermission('settings');
       if(!window.ARTYCommerceAdmin)throw Error('Store settings editor unavailable');
@@ -3274,7 +3292,7 @@ async function loadWebsiteAdminSection(tab){
       requirePermission('products');
       if(!window.ARTYStudioAdmin)throw Error('Studio editor unavailable');
       await window.ARTYStudioAdmin.load();break;
-    case 'support':case 'marketing':case 'tutorials':case 'legal':case 'reviews':case 'access':case 'crm':break;
+    case 'support':case 'tutorials':case 'legal':case 'reviews':case 'access':case 'crm':break;
   }
 }
 async function loadAdminData(){

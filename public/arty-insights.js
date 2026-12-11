@@ -33,13 +33,13 @@ function css(){
 }
 function card(label,value){return '<div class="arty-stat"><strong>'+safe(value)+'</strong><small>'+safe(label)+'</small></div>'}
 function rows(list){return list?.length?list.map(x=>'<div class="arty-stat-row"><span>'+safe(x.name)+'</span><strong>'+num(x.count)+'</strong></div>').join(''):'<p class="arty-stat-note">'+t('Aucune donnée encore','No data yet')+'</p>'}
-let loading=false;
+let reportGeneration=0;
 async function loadReport(){
  const root=document.getElementById('artyInsights');const out=document.getElementById('artyInsightsReport');
- if(!root||!out||loading)return;loading=true;out.textContent=t('Chargement…','Loading…');
+ if(!root||!out)return;const generation=++reportGeneration;out.textContent=t('Chargement…','Loading…');
  try{
  const res=await artyFetch('/api/admin/marketing-insights?days='+root.querySelector('select').value,{headers:authH()});
- const d=await res.json();if(!res.ok)throw Error(d.error||'Report unavailable');
+ const d=await res.json();if(!res.ok)throw Error(d.error||'Report unavailable');if(generation!==reportGeneration||!out.isConnected)return;
  const c=d.counts||{},max=Math.max(1,...d.timeline.map(x=>x.views));
  const spark=d.timeline.map(x=>'<i title="'+safe(x.date)+' : '+num(x.views)+'" style="height:'+Math.round(100*x.views/max)+'%"></i>').join('');
  out.innerHTML='<div class="arty-stats">'+
@@ -47,25 +47,22 @@ async function loadReport(){
  card(t('Visiteurs uniques quotidiens (cumul)','Daily unique visitors (sum)'),num(d.visitorsDailySum))+card(t('Comptes créés','Accounts created'),num(d.signups))+
  card(t('Connexions','Logins'),num(d.logins))+card(t('Pages événements consultées','Event views'),num(c.view_event))+
  card(t('Ajouts au panier','Adds to cart'),num(c.add_to_cart))+card(t('Débuts de paiement','Checkout starts'),num(c.begin_checkout))+
- card(t('Ventes confirmées','Confirmed sales'),num(d.salesCount))+card(t('Revenus totaux','Total revenue'),money(d.totalRevenue))+
- card(t('Commandes en ligne','Online orders'),num(d.orders))+card(t('Revenus en ligne','Online revenue'),money(d.onlineRevenue??d.revenue))+
- card(t('Revenus Interac','Interac revenue'),money(d.manualRevenue))+
- card(t('Réservations manuelles','Manual bookings'),num(d.manualBookings))+card(t('Places manuelles','Manual admissions'),num(d.manualAdmissions))+'</div>'+
+ card(t('Commandes en ligne payées','Paid online orders'),num(d.orders))+card(t('Ventes en ligne (brut)','Online sales (gross)'),money(d.onlineRevenue??d.revenue))+'</div>'+
  '<div class="arty-stat-grid"><section class="arty-stat-panel"><h4>'+t('Visites quotidiennes','Daily traffic')+'</h4><div class="arty-spark">'+spark+'</div><p class="arty-stat-note">'+safe(d.from)+' — '+safe(d.to)+'</p></section>'+
  '<section class="arty-stat-panel"><h4>'+t('Sources de trafic','Traffic sources')+'</h4>'+rows(d.sources)+'</section>'+
  '<section class="arty-stat-panel"><h4>'+t('Pages populaires','Popular pages')+'</h4>'+rows(d.topPages)+'</section>'+
  '<section class="arty-stat-panel"><h4>'+t('Appareils','Devices')+'</h4>'+rows(d.devices)+'</section></div>'+
- '<p class="arty-stat-note">'+t('Statistiques de visites disponibles seulement depuis l’installation et pour les visiteurs ayant accepté la mesure. Les visiteurs uniques sont cumulés par jour et peuvent se répéter entre jours. Les ventes confirmées comprennent les commandes payées en ligne et les virements Interac vérifiés. Les revenus Interac sont affichés séparément pour la réconciliation.','Visit analytics starts after installation and only includes visitors who consent. Daily uniques are summed and may repeat across days. Confirmed sales combine paid online orders with verified Interac transfers. Interac revenue is also shown separately for reconciliation.')+'</p>';
- }catch(err){out.textContent=err.message}finally{loading=false}
+ '<section class="arty-stat-panel arty-campaign-results"><h4>'+t('Attribution des campagnes','Campaign attribution')+'</h4>'+((d.campaigns||[]).length?'<div class="marketing-attribution-table"><div class="head"><span>'+t('Source','Source')+'</span><span>'+t('Campagne','Campaign')+'</span><span>'+t('Commandes','Orders')+'</span><span>'+t('Ventes attribuées','Attributed sales')+'</span></div>'+d.campaigns.map(row=>'<div><span>'+safe(row.source)+'</span><span>'+safe(row.campaign||'—')+'</span><span>'+num(row.orders)+'</span><strong>'+money(row.attributedRevenue)+'</strong></div>').join('')+'</div>':'<p class="arty-stat-note">'+t('Aucune commande attribuée sur cette période.','No attributed orders in this period.')+'</p>')+'</section>'+
+ '<p class="arty-stat-note">'+t('Les statistiques de visite concernent uniquement les visiteurs ayant accepté la mesure. Les visiteurs uniques sont cumulés par jour. Les ventes en ligne et l’attribution ne constituent pas un rapport financier; les remboursements et rapprochements sont gérés dans le CRM.','Visit statistics include only opted-in visitors. Daily unique visitors are summed. Online sales and attribution are not financial reports; refunds and reconciliation are handled in CRM.')+'</p>';
+ }catch(err){if(generation===reportGeneration&&out.isConnected)out.textContent=err.message}
 }
 window.artyLoadReport=loadReport;
-function addMarketing(){
- const panel=document.getElementById('adminMarketingPanel');
- if(!panel||panel.style.display==='none'||!panel.querySelector('.marketing-admin-head')||panel.querySelector('#artyInsights'))return;
+function addMarketing(panel=document.getElementById('adminMarketingPanel'),explicit=false){
+ if(!panel||(!explicit&&(panel.style.display==='none'||!panel.querySelector('.marketing-admin-head')))||panel.querySelector('#artyInsights'))return;
  const box=document.createElement('section');box.id='artyInsights';box.className='arty-insights';
  box.innerHTML='<div class="arty-insights-head"><div><h3>'+t('Statistiques du site','Website analytics')+'</h3><p>'+t('Visiteurs, conversions, campagnes et ventes','Visitors, conversions, campaigns and sales')+'</p></div><select aria-label="'+t('Période','Period')+'"><option value="7">'+t('7 jours','7 days')+'</option><option value="30" selected>'+t('30 jours','30 days')+'</option><option value="90">'+t('90 jours','90 days')+'</option></select></div><div id="artyInsightsReport"></div>';
  box.querySelector('select').addEventListener('change',loadReport);
- panel.querySelector('.marketing-admin-head').insertAdjacentElement('afterend',box);loadReport();
+ const head=panel.querySelector('.marketing-admin-head');if(head)head.insertAdjacentElement('afterend',box);else panel.append(box);return loadReport();
 }
 function addTickets(){
  const manager=document.getElementById('adminGuestManager');if(!manager||manager.querySelector('#artyManualTicket'))return;
@@ -109,7 +106,8 @@ function addTickets(){
   }catch(err){showToast(err.message,'error');button.disabled=false}
  });
 }
-function refresh(){try{css();addMarketing();addTickets()}catch(err){console.warn('ARTY reporting:',err.message)}}
-function init(){const observer=new MutationObserver(refresh);observer.observe(document.body,{subtree:true,childList:true});refresh()}
+window.ARTYMarketingInsights={mount(panel){css();return addMarketing(panel,true);}};
+function refresh(){try{css();if(!window.ARTYWebsiteAdmin){addMarketing();if(!window.ARTYAdminPublicEvents)addTickets();}}catch(err){console.warn('ARTY reporting:',err.message)}}
+function init(){if(!window.ARTYWebsiteAdmin){const observer=new MutationObserver(refresh);observer.observe(document.body,{subtree:true,childList:true});}refresh()}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();

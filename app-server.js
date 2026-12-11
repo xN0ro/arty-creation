@@ -118,6 +118,11 @@ function installExtensionRoutes(app){
   app.get('/api/marketing-config',(req,res)=>res.json(getMarketingConfig()));
   app.get('/api/admin/marketing-config',adminOnly,(req,res)=>res.json(getMarketingConfig()));
   app.put('/api/admin/marketing-config',adminOnly,(req,res)=>{const db=readDb(),config=marketingCore.normalizeMarketingConfig(req.body||{});db.marketingConfig=config;writeDb(db);res.json({success:true,config})});
+  app.patch('/api/admin/marketing-config',adminOnly,(req,res)=>{
+    const db=readDb();let config;
+    try{config=require('./admin-marketing-workspace').patchMarketing(db.marketingConfig,req.body||{});}catch(error){return res.status(400).json({error:error.message});}
+    db.marketingConfig=config;writeDb(db);res.json({success:true,config});
+  });
   app.get('/api/admin/crm/google-calendar/status',adminOnly,(req,res)=>{
     if(req.extensionSession?.role!=='admin')return res.status(403).json({error:crmError(req,'Accès propriétaire requis','Owner access required')});
     res.json(googleCalendar.status(googleCalendarIntegration(readDb())));

@@ -99,7 +99,7 @@
     window.setArtyLanguage=async function(language){
       const panel=document.getElementById('adminMarketingPanel');const wasMarketing=!!panel&&panel.style.display!=='none';
       const result=await originalLanguage.apply(this,arguments);ensureScaffold();translatePrivacy();
-      if(wasMarketing){const button=document.querySelector('[data-admin-marketing-tab]');if(button)window.switchAdminTab?.('marketing',button)}
+      if(wasMarketing&&!window.ARTYWebsiteAdmin){const button=document.querySelector('[data-admin-marketing-tab]');if(button)window.switchAdminTab?.('marketing',button)}
       return result;
     };
   }

@@ -517,7 +517,8 @@ function adminPermissionRequirement(req) {
   if (path === 'stats' || path === 'analytics' || path === 'website-overview') return 'dashboard';
   if (path === 'storage') return 'settings';
   if (path.startsWith('kits/') && path.endsWith('/inventory')) return 'inventory';
-  if (path === 'kits' || path.startsWith('kits/') || path.startsWith('home-favorite-kits') || path.startsWith('product-images') || path.startsWith('product-templates') || path.startsWith('bundles') || path.startsWith('studio-config')) {
+  if (path === 'home-favorite-kits') return ['settings','products'];
+  if (path === 'kits' || path.startsWith('kits/') || path.startsWith('product-images') || path.startsWith('product-templates') || path.startsWith('bundles') || path.startsWith('studio-config')) {
     if (method === 'GET' && (path === 'kits' || path.startsWith('kits?'))) return ['products','inventory','promotions'];
     return 'products';
   }
@@ -3344,10 +3345,14 @@ app.get('/api/admin/kits', adminOnly, (req, res) => {
   res.json(rows);
 });
 
+app.get('/api/admin/home-favorite-kits',adminOnly,(req,res)=>{
+  const db=readDB();res.set('Cache-Control','no-store');
+  res.json((db.kits||[]).map(kit=>({id:kit.id,name:kit.name,translations:kit.translations,image:kit.image,images:kit.images,homeFavorite:kit.homeFavorite===true,visible:kit.visible!==false,inStock:isKitAvailable(kit)})));
+});
 app.put('/api/admin/home-favorite-kits', adminOnly, (req, res) => {
   const db = readDB();
-  const rawIds = Array.isArray(req.body?.kitIds) ? req.body.kitIds : [];
-  const kitIds = [...new Set(rawIds.map(id => parseInt(id)).filter(Number.isFinite))];
+  if(!Array.isArray(req.body?.kitIds)||req.body.kitIds.some(id=>!Number.isSafeInteger(Number(id))||Number(id)<1))return res.status(400).json({error:I18n.t('Sélection invalide')});
+  const kitIds = [...new Set(req.body.kitIds.map(Number))];
   if (kitIds.length > 5) return res.status(400).json({ error:I18n.t('Vous pouvez sélectionner un maximum de 5 kits favoris pour la page d’accueil.') });
   const existingIds = new Set((db.kits || []).map(kit => Number(kit.id)));
   const invalid = kitIds.find(id => !existingIds.has(Number(id)));
