@@ -45,7 +45,7 @@
     const period=element('h2',toolbar);
     const nav=element('div',toolbar,{class:'actions'});
     let selected=dateKey(params.get('date')),seq=0,dragged=null,calendarAccount={status:'disconnected',calendars:[]};
-    let calendarId=params.get('google')||'primary',filter=params.get('filter')||'',employee=params.get('owner')||'';
+    let calendarId=params.get('google')||'primary',filter=params.get('filter')||'',employee=params.get('owner')||'all';
     button(nav,T('Previous period','Période précédente'),()=>advance(-1),{class:'button calendar-previous',icon:'next',iconOnly:true});
     button(nav,T('Today','Aujourd’hui'),()=>{selected=dateKey();refreshQuery();});
     button(nav,T('Next period','Période suivante'),()=>advance(1),{class:'button',icon:'next',iconOnly:true});
@@ -59,11 +59,11 @@
       google.onchange=()=>{calendarId=google.value;refreshQuery();};
     }
     if(assignee){
-      options(assignee,[['',T('My schedule','Mon horaire')]],employee);
+      options(assignee,[['all',T('All accessible staff','Toute l’équipe accessible')],['mine',T('My schedule','Mon horaire')]],employee);
       assignee.onchange=()=>{employee=assignee.value;refreshQuery();};
       void api(salesPath+'/team').then(data=>{
         if(!assignee.isConnected)return;
-        options(assignee,[['',T('My schedule','Mon horaire')],...data.people.filter(row=>row.email!==currentUser.email)
+        options(assignee,[['all',T('All accessible staff','Toute l’équipe accessible')],['mine',T('My schedule','Mon horaire')],...data.people.filter(row=>row.email!==currentUser.email)
           .map(row=>[row.email,row.name])],employee);
       }).catch(()=>{});
     }
@@ -105,7 +105,7 @@
 
     async function form(entry,preset){
       if(entry?.kind==='event')return openRecordRoute('events',entry.id);
-      if(entry?.kind==='task')return navigate('tasks',true,null,{params:{task:entry.id}});
+      if(entry?.kind==='task')return navigate('tasks',true,null,{params:{task:entry.id,...(!entry.mine&&{team:'1'})}});
       if(entry&&entry.opportunityId&&!entry.canEdit)return openRecordRoute('mail',entry.opportunityId,{tab:'calendar'});
       if(entry&&entry.source!=='google'&&!entry.canEdit)return;
       if(entry?.source==='google'&&!entry.canEdit){
@@ -190,7 +190,7 @@
       const title=entry.title||(entry.source==='google'?T('Untitled Google appointment','Rendez-vous Google sans titre'):source);
       const node=button(parent,title,()=>void form(entry),{class:'calendar-entry'});
       const start=entry.allDay?'':localInput(entry.date).slice(11);
-      const hint=[start,source,entry.syncState&&stateNames()[entry.syncState]].filter(Boolean).join(' · ');
+      const hint=[start,source,entry.assignee,entry.recordName,entry.syncState&&stateNames()[entry.syncState]].filter(Boolean).join(' · ');
       node.dataset.kind=entry.kind;
       node.title=hint?title+' · '+hint:title;
       if(start)element('small',node,{text:start});
@@ -268,7 +268,7 @@
         }
       }
       const firstBusinessHour=matrix.querySelector('[data-hour="8"]');
-      if(firstBusinessHour)scroll.scrollTop=firstBusinessHour.offsetTop-matrix.offsetTop-31;
+      if(firstBusinessHour&&!entries.some(row=>row.allDay))scroll.scrollTop=firstBusinessHour.offsetTop-matrix.offsetTop-31;
     }
     function agenda(entries){
       const panel=element('div',frame,{class:'sheet agenda-list'});
@@ -316,10 +316,10 @@
         }
         return entries.length?entries:[base];
       });
-      const entries=[...linked.values()].map(row=>({...row,allDay:row.kind==='task'})).concat(
+      const entries=[...linked.values()].map(row=>({...row,allDay:row.allDay??row.kind==='task'})).concat(
         cloudRows,...(events.value||[]).map(row=>({...row,kind:'event',day:row.date,
           allDay:!/^\d\d:\d\d$/.test(row.eventTime||''),date:/^\d\d:\d\d$/.test(row.eventTime||'')?row.date+'T'+row.eventTime:row.date})));
-      const filtered=entries.filter(row=>(!filter||row.kind===filter)&&row.day>=query.start&&row.day<=query.end)
+      const filtered=entries.filter(row=>(!filter||row.kind===filter||filter==='followup'&&row.kind==='task')&&row.day>=query.start&&row.day<=query.end)
         .sort((a,b)=>a.day.localeCompare(b.day)||Number(b.allDay)-Number(a.allDay)||(Date.parse(a.date)||0)-(Date.parse(b.date)||0));
       if(!frame.isConnected)return;
       if(isMonth)month(filtered,start);

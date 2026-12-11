@@ -117,7 +117,9 @@ function hub(pool,accounts){
     }while(nextPageToken);
     const seen=new Map(raw.map(item=>[item.id,item])),scope=accounts.checkMember(person.id).scope;
     const owners=[person.id,...scope.people.map(user=>user.id)];
-    const {rows:local}=await pool.query(`SELECT m.* FROM ${table} m LEFT JOIN arty_crm.sales_record r ON r.id=m.opportunity_id
+    const {rows:local}=await pool.query(`SELECT m.*,t.id AS task_id FROM ${table} m
+      LEFT JOIN arty_crm.sales_task t ON t.id=m.id AND t.assignee_user_id=m.user_id
+      LEFT JOIN arty_crm.sales_record r ON r.id=coalesce(m.opportunity_id,t.record_id)
       WHERE m.user_id=$1 AND m.sync_enabled AND (m.calendar_id=$2 OR ($3 AND m.calendar_id='primary'))
       AND (r.id IS NULL OR (r.archived_at IS NULL AND ($4 OR r.owner_user_id=ANY($5::text[]))))
       AND m.status='active' AND (m.provider_id=ANY($6::text[]) OR (m.starts_at<$7 AND m.ends_at>=$8))`,
@@ -132,6 +134,14 @@ function hub(pool,accounts){
           if(![404,410].includes(error.statusCode))throw error;
           remote={id:row.provider_id,status:'cancelled',extendedProperties:{private:{artyWorkspaceId:row.id}}};
         }
+      }
+      if(row.task_id){
+        // The task is the source of truth; never let a Google-side edit
+        // independently change its due date or make the CRM task disappear.
+        if(remote&&row.sync_state!=='pending'&&(remote.status==='cancelled'||remote.etag!==row.provider_etag)){
+          await pool.query(`UPDATE ${table} SET sync_state='attention' WHERE id=$1 AND revision=$2 AND sync_state='synced'`,[row.id,row.revision]);
+        }
+        linked.push({id:row.id,pending:true});continue;
       }
       if(!remote)continue;
       if(row.sync_state==='pending'){linked.push({id:row.id,pending:true});continue;}

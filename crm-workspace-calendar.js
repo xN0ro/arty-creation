@@ -39,7 +39,7 @@ function meetings(pool,connections,googleCalendar) {
   }
   async function list(person,id) {
     await scope(pool,person,id);
-    const {rows}=await pool.query(`SELECT * FROM ${table} WHERE opportunity_id=$1 ORDER BY starts_at DESC,id LIMIT 80`,[id]);
+    const {rows}=await pool.query(`SELECT * FROM ${table} WHERE opportunity_id=$1 AND NOT EXISTS(SELECT 1 FROM arty_crm.sales_task t WHERE t.id=${table}.id) ORDER BY starts_at DESC,id LIMIT 80`,[id]);
     return rows.filter(row=>person.scope.canAssign||row.user_id===person.id).map(row=>output(row,person));
   }
   async function save(person,id,body) {
@@ -51,6 +51,7 @@ function meetings(pool,connections,googleCalendar) {
     const selected=body.sync&&body.revision===0&&body.calendarId?await googleCalendar.pick(person,body.calendarId,true):null;
     return transaction(pool,async client=>{
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1), 4423)',[id]);
+      if((await client.query('SELECT 1 FROM arty_crm.sales_task WHERE id=$1',[id])).rowCount)f.conflict('Edit this follow-up from Tasks.','Modifiez ce suivi depuis les tâches.');
       await scope(client,connections.checkMember(person.id),opportunityId);
       const {rows:[existing]}=await client.query(`SELECT * FROM ${table} WHERE id=$1 FOR UPDATE`,[id]);
       if(existing&&(existing.user_id!==person.id||existing.opportunity_id!==opportunityId))f.missing();
@@ -69,14 +70,14 @@ function meetings(pool,connections,googleCalendar) {
   }
   async function get(person,id){
     const {rows:[row]}=await pool.query(`SELECT * FROM ${table} WHERE id=$1 AND user_id=$2`,[id,person.id]);
-    if(!row)f.missing();
+    if(!row||(await pool.query('SELECT 1 FROM arty_crm.sales_task WHERE id=$1',[id])).rowCount)f.missing();
     await scope(pool,connections.checkMember(person.id),row.opportunity_id);
     return output(row,person);
   }
   async function change(person,id,input,retry=false) {
     return transaction(pool,async client=>{
       const {rows:[row]}=await client.query(`SELECT * FROM ${table} WHERE id=$1 AND user_id=$2 FOR UPDATE`,[id,person.id]);
-      if(!row)f.missing();
+      if(!row||(await client.query('SELECT 1 FROM arty_crm.sales_task WHERE id=$1',[id])).rowCount)f.missing();
       await scope(client,connections.checkMember(person.id),row.opportunity_id);
       f.revision(input,row);
       if(retry&&!row.sync_enabled)f.invalid();
@@ -102,6 +103,11 @@ function meetings(pool,connections,googleCalendar) {
     let link='',state='synced',stamp=row.provider_etag;
     const guard=async person=>{
       await scope(pool,person,row.opportunity_id);
+      const {rows:[task]}=await pool.query('SELECT record_id,assignee_user_id,completed_at FROM arty_crm.sales_task WHERE id=$1',[row.id]);
+      if(task){
+        if(task.assignee_user_id!==person.id||row.status==='active'&&task.completed_at)f.missing();
+        if(task.record_id)await record(pool,person,task.record_id,true);
+      }
       const {rowCount}=await pool.query(`SELECT 1 FROM ${table} WHERE id=$1 AND revision=$2 AND lease_token=$3`,[row.id,row.revision,row.lease_token]);
       if(!rowCount)f.missing();
     };

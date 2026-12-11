@@ -74,6 +74,10 @@ test('linked tasks honor team scope, and stale edits do not reopen completed wor
   assert.equal((await api(rep,'/tasks')).some(row=>row.id===id),true);
   assert.equal((await api(manager,'/tasks?team=1')).some(row=>row.id===id),true);
   assert.equal((await api(other,'/tasks?team=1')).some(row=>row.id===id),false);
+  const range='/calendar-range?'+new URLSearchParams({start:day,end:day,tz:'America/Toronto',owner:'all'});
+  assert((await api(manager,range)).some(row=>row.id===id&&row.allDay&&row.kind==='task'));
+  assert(!(await api(other,range)).some(row=>row.id===id));
+  assert((await api(rep,range)).some(row=>row.id===id));
   await api(other,path,{method:'PUT',body:{...body,revision:1},status:404});
   await api(manager,path,{method:'PUT',body:{...body,revision:1,assignee:other.email},status:403});
   await api(rep,path,{method:'PUT',body:{...body,revision:1,completed:true}});
@@ -82,6 +86,26 @@ test('linked tasks honor team scope, and stale edits do not reopen completed wor
   const workspace=await api(rep,'/records/'+contact.id+'/workspace');
   assert(workspace.opportunities.some(row=>row.id===deal.id));
   await api(other,'/records/'+contact.id+'/workspace',{status:404});
+});
+
+test('timed follow-up remains one CRM task and one calendar entry when edited or completed',async()=>{
+  const deal=await create(rep,{kind:'opportunity',name:'Timed follow-up '+prefix});
+  const id=randomUUID(),path='/tasks/'+id,startsAt=day+'T15:00:00.000Z';
+  const body={recordId:deal.id,title:'Call customer',note:'Synthetic note',dueOn:day,completed:false,revision:0,timeZone:'America/Toronto',
+    schedule:{startsAt,durationMinutes:30,reminderMinutes:15,sync:false}};
+  let task=await api(rep,path,{method:'PUT',body});
+  assert.equal(task.schedule.durationMinutes,30);
+  const range='/calendar-range?'+new URLSearchParams({start:day,end:day,tz:'America/Toronto',owner:'all'});
+  let rows=(await api(manager,range)).filter(row=>row.id===id);
+  assert.equal(rows.length,1);assert.equal(rows[0].allDay,false);assert.equal(rows[0].date,startsAt);assert.equal(rows[0].kind,'task');
+  assert(!(await api(other,range)).some(row=>row.id===id));
+  await api(rep,'/workspace/calendar/'+id,{status:404});
+  task=await api(rep,path,{method:'PUT',body:{...body,revision:task.revision,schedule:{...body.schedule,durationMinutes:45}}});
+  assert.equal(task.schedule.durationMinutes,45);
+  task=await api(rep,path,{method:'PUT',body:{...body,revision:task.revision,completed:true}});
+  assert(!(await api(rep,range)).some(row=>row.id===id));
+  await api(rep,path,{method:'PUT',body:{...body,revision:task.revision,completed:false}});
+  assert.equal((await api(rep,range)).filter(row=>row.id===id).length,1);
 });
 
 test('a CRM-only appointment can be scheduled and cancelled with no connected provider',async()=>{

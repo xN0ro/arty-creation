@@ -2,13 +2,34 @@
 
 const { record, writeHistory } = require('./crm-sales');
 const f = require('./crm-sales-fields');
+const {hash}=require('./google-workspace');
+
+// A timed task uses a reserved meeting with the same UUID. Both write paths
+// take the same advisory lock and reject unrelated UUID collisions.
+const scheduleColumns='m.id AS schedule_id,m.starts_at AS schedule_start,m.ends_at AS schedule_end,m.reminder_minutes AS schedule_reminder,m.sync_enabled AS schedule_sync,m.sync_state AS schedule_state';
+function scheduleView(row){
+  if(!row.schedule_id)return null;
+  return {startsAt:row.schedule_start,durationMinutes:Math.round((+new Date(row.schedule_end)-+new Date(row.schedule_start))/60000),
+    reminderMinutes:row.schedule_reminder,sync:row.schedule_sync,syncState:row.schedule_state};
+}
+function readSchedule(input){
+  const value=f.object(input),raw=f.text(value.startsAt,32),starts=new Date(raw);
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(raw)||!Number.isFinite(+starts))f.invalid();
+  const duration=f.number(value.durationMinutes,1440),reminder=f.number(value.reminderMinutes,10080);
+  if(!duration||typeof value.sync!=='boolean')f.invalid();
+  return {starts,ends:new Date(+starts+duration*60000),reminder,sync:value.sync};
+}
+function taskMeeting(row){
+  return row&&{schedule_id:row.id,schedule_start:row.starts_at,schedule_end:row.ends_at,
+    schedule_reminder:row.reminder_minutes,schedule_sync:row.sync_enabled,schedule_state:row.sync_state};
+}
 
 function taskView(row, ctx) {
   return {
     id: row.id, title: row.title, note: row.note, dueOn: row.due_on,
     completedAt: row.completed_at, revision: row.revision,
     assignee: ctx.people.get(row.assignee_user_id)?.email || '',
-    automated: Boolean(row.source_key),
+    automated: Boolean(row.source_key), schedule:scheduleView(row),
     ...(row.record_id && { record: { id: row.record_id, name: row.record_name, kind: row.record_kind } }),
   };
 }
@@ -37,8 +58,9 @@ function createTasks(pool, authorize, change) {
     const search=f.text(options.search||'',100).toLowerCase();
     if (recordId) await record(pool, ctx, recordId, true);
     const { rows } = await pool.query(
-      "SELECT t.*, t.due_on::text AS due_on, r.name AS record_name, r.kind AS record_kind " +
+      "SELECT t.*, t.due_on::text AS due_on, r.name AS record_name, r.kind AS record_kind, "+scheduleColumns+" " +
       "FROM arty_crm.sales_task t LEFT JOIN arty_crm.sales_record r ON r.id=t.record_id " +
+      "LEFT JOIN arty_crm.workspace_meeting m ON m.id=t.id AND m.kind='followup' AND m.user_id=t.assignee_user_id " +
       "WHERE ($1 OR t.assignee_user_id=ANY($2::text[])) AND ($3 OR t.assignee_user_id=$4) " +
       "AND ($5::uuid IS NULL OR t.record_id=$5) AND ($8 OR (t.completed_at IS NOT NULL)=$6) " +
       "AND ($7='' OR strpos(lower(concat_ws(' ',t.title,t.note,r.name)),$7)>0) " +
@@ -52,7 +74,10 @@ function createTasks(pool, authorize, change) {
 
   async function save(req, id, input) {
     return change(req, async (client, ctx) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),4423)',[id]);
       const { rows: [prior] } = await client.query('SELECT * FROM arty_crm.sales_task WHERE id=$1 FOR UPDATE', [id]);
+      const {rows:[meeting]}=await client.query('SELECT * FROM arty_crm.workspace_meeting WHERE id=$1 FOR UPDATE',[id]);
+      if(meeting&&(!prior||meeting.kind!=='followup'||meeting.user_id!==prior.assignee_user_id))f.conflict('This task identifier is already in use.','Cet identifiant de tâche est déjà utilisé.');
       if (prior && !ctx.scope.owns({ ownerUserId:prior.assignee_user_id })) f.missing();
       const revision = f.number(input.revision, 2147483647);
       const recordId = prior ? prior.record_id : input.recordId ? f.uuid(input.recordId) : null;
@@ -70,6 +95,19 @@ function createTasks(pool, authorize, change) {
       if ((!prior && revision !== 0) || (prior && revision !== prior.revision)) {
         f.conflict('This task has changed. Reopen it and try again.', 'Cette tâche a changé. Rouvrez-la et réessayez.');
       }
+      const scheduled=Object.hasOwn(input,'schedule');
+      const schedule=scheduled?readSchedule(input.schedule):meeting?{starts:meeting.starts_at,ends:meeting.ends_at,reminder:meeting.reminder_minutes,sync:meeting.sync_enabled}:null;
+      if(meeting&&assignee!==meeting.user_id)f.conflict('A scheduled task must stay with its assigned employee.','Une tâche planifiée doit conserver son responsable.');
+      if(meeting&&!scheduled&&prior.due_on&&dueOn!==new Date(prior.due_on).toISOString().slice(0,10))
+        f.conflict('Update the scheduled time together with the due date.','Modifiez aussi l’heure planifiée avec la date.');
+      if(meeting&&meeting.sync_enabled&&!schedule.sync)f.conflict('A synchronized follow-up must be cancelled before removing Google synchronization.','Annulez le suivi synchronisé avant de retirer la synchronisation Google.');
+      if(schedule&&scheduled){
+        const tz=f.text(input.timeZone||'America/Toronto',80);
+        let day;
+        try{day=new Intl.DateTimeFormat('en-CA',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(schedule.starts);
+          day=['year','month','day'].map(type=>day.find(part=>part.type===type).value).join('-');}catch{f.invalid();}
+        if(day!==dueOn)f.invalid();
+      }
       const { rows: [saved] } = await client.query(
         "INSERT INTO arty_crm.sales_task (id,record_id,assignee_user_id,created_by,title,note,due_on,completed_at) " +
         "VALUES ($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8 THEN now() END) " +
@@ -78,11 +116,35 @@ function createTasks(pool, authorize, change) {
         "revision=sales_task.revision+1,updated_at=now() RETURNING *,due_on::text AS due_on",
         [id, recordId, assignee, ctx.actorId, title, note, dueOn, completed]
       );
+      let nextMeeting=meeting;
+      if(schedule){
+        const opportunityId=linked?.kind==='opportunity'?linked.id:null;
+        if(meeting&&meeting.opportunity_id!==opportunityId)f.conflict('This task is linked to another activity.','Cette tâche est liée à une autre activité.');
+        // No second calendar item is created when saving or editing the task.
+        // Keep cancelled rows so the provider can remove the remote event.
+        const rotate=meeting?.status==='cancelled'&&!completed&&meeting.sync_enabled&&meeting.sync_state==='synced';
+        const providerId=meeting&&!rotate?meeting.provider_id:hash('arty-task:'+assignee+':'+id+':'+saved.revision).slice(0,40);
+        if(!meeting||!completed||meeting.status!=='cancelled'){
+          const {rows:[row]}=await client.query(`INSERT INTO arty_crm.workspace_meeting
+            (id,user_id,opportunity_id,title,details,kind,starts_at,ends_at,reminder_minutes,provider_id,sync_enabled,sync_state,status)
+            VALUES ($1,$2,$3,$4,$5,'followup',$6,$7,$8,$9,$10,$11,$12)
+            ON CONFLICT(id) DO UPDATE SET title=excluded.title,details=excluded.details,starts_at=excluded.starts_at,
+              ends_at=excluded.ends_at,reminder_minutes=excluded.reminder_minutes,provider_id=excluded.provider_id,
+              provider_etag=CASE WHEN workspace_meeting.provider_id<>excluded.provider_id THEN NULL ELSE workspace_meeting.provider_etag END,
+              provider_link=CASE WHEN workspace_meeting.provider_id<>excluded.provider_id THEN NULL ELSE workspace_meeting.provider_link END,
+              sync_enabled=excluded.sync_enabled,sync_state=excluded.sync_state,status=excluded.status,
+              revision=workspace_meeting.revision+1,updated_at=now(),next_sync_at=now()
+            WHERE workspace_meeting.user_id=excluded.user_id AND workspace_meeting.kind='followup' RETURNING *`,[id,assignee,opportunityId,title,note,schedule.starts,schedule.ends,schedule.reminder,providerId,schedule.sync,
+              schedule.sync?'pending':'paused',completed?'cancelled':'active']);
+          if(!row)f.conflict('This scheduled activity changed.','Cette activité planifiée a changé.');
+          nextMeeting=row;
+        }
+      }
       if (linked) {
         const action = !prior ? 'taskCreated' : completed && !prior.completed_at ? 'taskCompleted' : 'taskUpdated';
         await writeHistory(client, ctx, linked.id, action, id);
       }
-      return taskView({...saved, record_name:linked?.name, record_kind:linked?.kind}, ctx);
+      return taskView({...saved,...taskMeeting(nextMeeting), record_name:linked?.name, record_kind:linked?.kind}, ctx);
     });
   }
   return { list, save };

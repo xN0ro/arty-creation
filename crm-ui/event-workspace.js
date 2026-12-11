@@ -236,7 +236,7 @@
     }else if(record.phone)element('a',actions,{href:'tel:'+String(record.phone).replace(/[^0-9+]/g,''),class:'button',text:T('Call','Appeler')});
     if(allowed('leads')&&!opportunity?.archived){
       button(actions,T('Add note','Ajouter une note'),()=>void action(async()=>window.ARTYRecord.eventLog(await prepare(false),'note')),{icon:'tasks'});
-      button(actions,T('Follow-up','Suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace})),{icon:'calendar'});
+      button(actions,T('Follow-up','Suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace,followup:true})),{icon:'calendar'});
       if(!record.projectLocked)button(actions,T('New quote','Nouveau devis'),()=>route(record,'newQuote'),{icon:'quotes'});
     }
     if(active==='overview'){
@@ -316,7 +316,7 @@
       else{
         const panel=sectionBox(body,T('Project activity','Activité du projet'),'tasks');
         element('p',panel,{text:T('No recorded activity yet.','Aucune activité consignée.')});
-        if(allowed('leads'))button(panel,T('Add follow-up','Ajouter un suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace})),{icon:'calendar'});
+        if(allowed('leads'))button(panel,T('Add follow-up','Ajouter un suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace,followup:true})),{icon:'calendar'});
       }
       const operations=element('details',body,{class:'panel detail-body event-original'});
       operations.open=detail.tab==='request-status';
