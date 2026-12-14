@@ -35,6 +35,7 @@ function create(db,input,actor,locale,clock=()=>new Date()){
   f.object(input);
   const name=f.text(input.name,140),email=f.text(input.email,240).toLowerCase(),title=f.text(input.title,180);
   const prospect=input.prospect===true&&!title;
+  if(input.language!==undefined&&!['en','fr'].includes(input.language))f.invalid();
   if(!name||(!title&&!prospect)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))f.invalid();
   const phone=f.text(input.phone||'',80),company=f.text(input.company||'',180),message=f.text(input.message||'',3000);
   const preferredDate=f.date(input.preferredDate||''),guests=f.number(input.guests??1,1000);
@@ -43,7 +44,7 @@ function create(db,input,actor,locale,clock=()=>new Date()){
   address.country||='Canada';
   const now=clock(),at=now.toISOString();
   let id=now.getTime();while((db.eventRequests||[]).some(row=>String(row.id)===String(id)))id++;
-  const row={id,reference:'EVT-'+id.toString(36).toUpperCase(),userId:null,locale:locale==='fr'?'fr':'en',name,email,phone,eventType:title,
+  const row={id,reference:'EVT-'+id.toString(36).toUpperCase(),userId:null,locale:input.language||(locale==='fr'?'fr':'en'),name,email,phone,eventType:title,
     preferredDate:prospect?'':preferredDate,eventTime:'',guests,address,location:[address.line1,address.city,address.province,address.postal].filter(Boolean).join(', '),
     servicePath:'expert',inventoryItems:[],customKit:null,expertBrief:message,message,contactPreference:'email',status:'nouvelle',
     adminNote:'',quoteAmount:0,quoteDescription:'',quotePaymentStatus:'not_created',quoteDetails:{company},createdAt:at,updatedAt:at,
