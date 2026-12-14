@@ -88,23 +88,30 @@
       detail.kind==='quote'?'quote':detail.kind==='mail'?(detail.tab||'mail'):(detail.tab||'overview'),
       thread:detail.thread,quoteId:entry?.id},opportunity,quote:entry,lead};
   }
+  function quoteLanguageField(host,value){
+    const select=field(host,T('Quote & email language','Langue du devis et du courriel'),{tag:'select'});
+    for(const [code,label] of [['en','English'],['fr','Français']])element('option',select,{value:code,text:label});
+    select.value=value==='en'?'en':'fr';return select;
+  }
   function requestForm(host,record,expanded=false){
     const panel=element('details',host,{class:'panel detail-body event-original event-edit-details'});
     panel.open=expanded;
-    element('summary',panel,{text:record.prospectOnly?T('Add request details','Ajouter les détails de la demande'):T('Edit request details','Modifier les détails de la demande')});
+    element('summary',panel,{text:record.prospectOnly?T('Add request details','Ajouter les détails de la demande'):T('Edit customer & request details','Modifier le client et la demande')});
     if(record.detailsLocked){
       element('p',panel,{class:'dim',text:T('Details are protected while a payment is in progress or the event is paid, confirmed, completed or closed.','Les détails sont protégés pendant un paiement ou lorsque l’événement est payé, confirmé, terminé ou fermé.')});
-      return;
+      return panel;
     }
     const editing={...record,...record.pendingRequestDetails};
     const form=element('form',panel,{class:'stack'}),grid=element('div',form,{class:'fields'});
     const name=field(grid,T('Request contact name','Nom du contact de la demande'),{value:editing.name,attrs:{required:'',maxlength:140}});
     const phone=field(grid,T('Request phone','Téléphone de la demande'),{value:editing.phone,attrs:{type:'tel',maxlength:80}});
-    const subject=field(grid,T('Requested product, service or event','Produit, service ou événement demandé'),{value:editing.eventType,attrs:{required:'',maxlength:180}});
+    const company=field(grid,T('Business / company name','Nom de l’entreprise'),{value:record.project?.quoteDetails?.company||'',attrs:{maxlength:500}});
+    const quoteLanguage=quoteLanguageField(grid,record.project?.language||record.locale);
+    const subject=field(grid,T('Requested product, service or event','Produit, service ou événement demandé'),{value:editing.eventType,attrs:{...(!record.prospectOnly&&{required:''}),maxlength:180}});
     const dateField=field(grid,T('Event date','Date de l’événement'),{value:(editing.preferredDate||'').slice(0,10),attrs:{type:'date'}});
     const time=field(grid,T('Event time','Heure de l’événement'),{value:(editing.eventTime||'').slice(0,5),attrs:{type:'time'}});
     const guests=field(grid,T('Participants','Participants'),{value:editing.guests||1,attrs:{type:'number',min:1,max:1000,required:''}});
-    element('p',form,{class:'dim',text:T('Email/account identity stays unchanged. Address, company and pricing are edited under Items & quote.','L’identité du compte et le courriel restent inchangés. Modifiez l’adresse, l’entreprise et le prix dans Articles et devis.')});
+    element('p',form,{class:'dim',text:T('Email/account identity stays unchanged. Address and pricing are edited under Items & quote.','L’identité du compte et le courriel restent inchangés. Modifiez l’adresse et le prix dans Articles et devis.')});
     if(record.quoteRevision)element('p',form,{class:'dim',text:T('Save a draft, then publish a revised quote to update the customer link and account.','Enregistrez un brouillon, puis émettez le devis révisé pour actualiser le lien et le compte client.')});
     const status=element('p',form,{class:'notice',role:'status'});
     const save=element('button',form,{class:'button primary',type:'submit',text:record.quoteRevision?T('Save draft changes','Enregistrer les modifications'):T('Save request details','Enregistrer les détails')});
@@ -112,11 +119,12 @@
       event.preventDefault();if(save.disabled||!form.reportValidity())return;
       save.disabled=true;text(status,'');
       try{
-        await api('/api/crm/website/events/'+encodeURIComponent(record.id)+'/details','PUT',{expectedUpdatedAt:record.updatedAt||'',name:name.value,phone:phone.value,eventType:subject.value,preferredDate:dateField.value,eventTime:time.value,guests:Number(guests.value)});
+        await api('/api/crm/website/events/'+encodeURIComponent(record.id)+'/details','PUT',{expectedUpdatedAt:record.updatedAt||'',name:name.value,phone:phone.value,company:company.value,language:quoteLanguage.value,eventType:subject.value,preferredDate:dateField.value,eventTime:time.value,guests:Number(guests.value)});
         if(record.quoteRevision)await route(record,'project');else await refreshWorkspace();
       }catch(e){text(status,e.message);}
       finally{save.disabled=false;}
     };
+    return panel;
   }
   function quoteSummary(host,record){
     const p=record.project||{},lines=p.lines||[];
@@ -151,6 +159,8 @@
     const email=field(grid,T('Email','Courriel'),{attrs:{required:'',type:'email',maxlength:240}});
     const phone=field(grid,T('Phone (optional)','Téléphone (facultatif)'),{attrs:{type:'tel',maxlength:80}});
     const company=field(grid,T('Company (optional)','Entreprise (facultatif)'),{attrs:{maxlength:180}});
+    const quoteLanguage=quoteLanguageField(grid,T('en','fr'));
+    const syncLanguage=()=>{quoteLanguage.closest('label').hidden=category.value!=='event';};category.addEventListener('change',syncLanguage);syncLanguage();
     const title=field(grid,T('What are they requesting?','Que demande le client?'),{wide:true,attrs:{...(!options.lead&&{required:''}),maxlength:180,placeholder:T('e.g. 30 painting kits or corporate workshop','Ex. 30 trousses ou atelier corporatif')}});
     const guests=field(grid,T('Quantity / participants','Quantité / participants'),{value:1,attrs:{type:'number',min:1,max:1000,required:''}});
     const preferredDate=field(grid,T('Requested date (optional)','Date souhaitée (facultatif)'),{attrs:{type:'date'}});
@@ -169,7 +179,7 @@
         const data={prospect:Boolean(options.lead),name:name.value,email:email.value,phone:phone.value,company:company.value,title:title.value,
           guests:Number(guests.value),preferredDate:preferredDate.value,message:message.value,address:Object.fromEntries(Object.entries(address).map(([key,node])=>[key,node.value]))};
         const selected=category.value;
-        const result=selected==='event'?await api('/api/crm/website/events','POST',data):
+        const result=selected==='event'?await api('/api/crm/website/events','POST',{...data,language:quoteLanguage.value}):
           await api(salesPath+'/records','POST',{kind:'opportunity',businessLead:{...data,category:selected}});
         dialog.close();
         await navigate('pipelines',false,{kind:selected==='event'?'events':'opportunity',id:result.id,tab:options.quote?'newQuote':undefined},{params:{pipeline:selected}});
@@ -252,17 +262,18 @@
         describe(pending,[[T('Name','Nom'),d.name],[T('Event','Événement'),d.eventType],[T('Date & time','Date et heure'),[date(d.preferredDate,true),d.eventTime].filter(Boolean).join(' · ')],[T('Participants','Participants'),d.guests]]);
         button(pending,T('Review and publish revised quote','Vérifier et émettre le devis révisé'),()=>route(record,'project'),{class:'button primary'});
       }
-      requestForm(main,record,record.prospectOnly);
+      const requestEditor=requestForm(main,record,record.prospectOnly);
       projectSummary(main,record);
       const message=sectionBox(main,T('Customer message','Message du client'),'inbox');
       element('p',message,{class:'event-message',text:record.originalRequest?.message||record.originalRequest?.expertBrief||T('No additional message.','Aucun message supplémentaire.')});
       original(main,record);
       const customer=sectionBox(side,T('Customer','Client'),'contact');
       element('strong',customer,{class:'event-contact-name',text:record.name||record.email||'—'});
-      const company=record.project?.quoteDetails?.company||opportunity?.parents?.find(x=>x.kind==='company')?.name;
-      describe(customer,[[T('Company','Entreprise'),company||T('Not specified','Non précisée')],[T('Email','Courriel'),record.email||'—'],[T('Phone','Téléphone'),record.phone||'—'],
+      const company=record.project?.quoteDetails?.company??opportunity?.parents?.find(x=>x.kind==='company')?.name;
+      describe(customer,[[T('Company','Entreprise'),company||T('Not specified','Non précisée')],[T('Quote & email language','Langue du devis et du courriel'),(record.project?.language||record.locale)==='en'?'English':'Français'],[T('Email','Courriel'),record.email||'—'],[T('Phone','Téléphone'),record.phone||'—'],
         [T('Preferred contact','Contact préféré'),record.contactPreference==='phone'?T('Phone','Téléphone'):record.contactPreference==='email'?T('Email','Courriel'):'—'],
         [T('Address','Adresse'),addressText(record.project?.address||record.address)||'—']]);
+      if(!record.detailsLocked)button(customer,T('Edit customer details','Modifier les coordonnées'),()=>{requestEditor.open=true;requestEditor.scrollIntoView({block:'start'});requestEditor.querySelector('input')?.focus();},{class:'button',icon:'contact'});
       if(opportunity?.contactId)button(customer,T('Edit customer profile','Modifier le profil client'),()=>openRecordRoute('contact',opportunity.contactId),{class:'button',icon:'contact'});
       if(record.relatedRequests?.length){
         const related=sectionBox(side,T('Other requests from this customer','Autres demandes de ce client'),'quotes');

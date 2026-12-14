@@ -429,7 +429,11 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
     if(!row||!eventAccess(db,actor,row))return res.sendStatus(404);
     try{
       const details=projects.requestDetails(row,req.body);
+      // Validate quote preferences before writing any changes to this lead.
+      if(Object.hasOwn(req.body,'language')&&!['en','fr'].includes(req.body.language))require('./crm-sales-fields').invalid();
+      if(Object.hasOwn(req.body,'company'))require('./crm-sales-fields').text(req.body.company,500);
       const changed=projects.saveRequestDetails(row,details);
+      changed.push(...projects.saveLeadQuotePreferences(db,row,req.body));
       if(changed.length){
         audit.record(db,actor,row.crmRequestDetailsDraft?'event.details.drafted':'event.details.updated','event:'+row.id,{fields:changed});
         writeDb(db);
@@ -474,7 +478,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),prospectOnly:Boolean(row.crmProspectOnly),
         relatedRequests:(db.eventRequests||[]).filter(other=>String(other.id)!==String(row.id)&&row.email&&access.emailKey(other.email)===access.emailKey(row.email)&&eventAccess(db,actor,other)&&!crm.hiddenCrmLeadKeys(db).has('event:'+other.id))
           .sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,20).map(other=>({id:String(other.id),title:other.eventType||other.reference,reference:other.reference,status:requests.stage(other),date:other.createdAt||other.preferredDate})),
-        email:row.email,phone:row.phone,contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
+        email:row.email,phone:row.phone,locale:row.locale==='en'?'en':'fr',contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},
         project:projects.draft(db,row),projectLocked:projects.locked(row),detailsLocked:projects.requestDetailsLocked(row),pendingRequestDetails:row.crmRequestDetailsDraft||null,issuedItems:projects.issuedItems(row,req.locale),
         originalRequest:{name:row.name,email:row.email,phone:row.phone,eventType:row.eventType,preferredDate:row.preferredDate,eventTime:row.eventTime,guests:row.guests,...row.crmOriginalRequestDetails,address:row.address||{},servicePath:row.servicePath,inventoryItems:(row.inventoryItems||[]).map(x=>({kitId:x.kitId,name:x.name,quantity:x.quantity,image:typeof x.image==='string'?x.image.slice(0,1200):''})),message:row.message||'',expertBrief:row.expertBrief||'',customKit:row.customKit?{productLabel:row.customKit.productLabel,sizeLabel:row.customKit.sizeLabel,quantity:row.customKit.quantity,notes:row.customKit.notes,designFiles:['paintedPreview','sourceImage','traceImage'].filter(key=>Boolean(row.customKit[key]))}:null},
         ...(finances && { quoteSubtotal, quoteAmount, quoteShipping, quoteTaxTotal, quoteAddress, quoteDetails, quoteRevision, quoteStage, quotePaymentStatus, paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote,quoteEmailStatus:row.quoteEmailDelivery?.status||'not_sent',refund:commerce.refundView(db,row,'event',actor) }) });

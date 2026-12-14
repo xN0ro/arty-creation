@@ -4151,7 +4151,7 @@ app.post('/api/admin/event-requests/:id/quote-preview',adminOnly,(req,res)=>{
   if(commerceCore.isCanada(pricing.quoteAddress.country)&&!commerceCore.normalizeProvince(pricing.quoteAddress.province))return res.status(400).json({error:I18n.t('Une province canadienne valide est requise pour calculer les taxes')});
   if(req.session.audience==='crm') {
     const draft = applyEventQuotePricing({...request,...(projectMode?input.requestDetails:{})},pricing);
-    if(projectMode)draft.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};else delete draft.quoteProject;
+    if(projectMode){draft.locale=input.quoteLanguage;draft.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};}else delete draft.quoteProject;
     draft.quoteRevision=(Number(request.quoteRevision)||0)+1;
     draft.quoteDescription=legal.text(input.quoteDescription,3000);
     draft.quoteDetails=eventQuoteDetails(input.quoteDetails);
@@ -4347,7 +4347,9 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     });
     const reusableToken=projectMode?reusableEventQuoteToken(request,crmMode):'';
     preserveEventQuoteRevision(request);
+    const priorLocale=request.locale;
     if(projectMode){
+      request.locale=input.quoteLanguage;
       if(projects.publishRequestDetails(request))crmAudit.record(db,latestSession,'event.details.published','event:'+request.id,{revision:(Number(request.quoteRevision)||0)+1});
       request.quoteProject={version:request.crmProjectDraft.version,lines:structuredClone(request.crmProjectDraft.lines)};
     }else delete request.quoteProject;
@@ -4359,6 +4361,8 @@ app.post('/api/admin/event-requests/:id/payment-link', adminOnly, async (req, re
     request.paymentLinkCreatedAt = new Date().toISOString();
     if(!reusableToken){
       request.paymentLinkExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    }
+    if(!reusableToken||priorLocale!==request.locale){
       request.paymentLinkUrl = `${normalizePublicUrl()}/?lang=${request.locale==='en'?'en':'fr'}#/event-quote/${rawToken}`;
     }
     request.quoteRevision = (Number(request.quoteRevision) || (request.quoteHistory?.length ? 1 : 0)) + 1;

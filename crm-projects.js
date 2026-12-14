@@ -36,9 +36,10 @@ function configured(db,id,raw={},defaults=false){
   return {kitId:k.id,name:clean(k.name,160),en:clean(en(k,'name'),160),configuration:result.customData||{},unitCents:f.number(cents(price),1000000)};
 }
 const locked=row=>Boolean(row.quotePaidAt||row.crmCompletedAt||row.quoteConfirmedAt)||['paid','processing','pending','refund_pending','refunded'].includes(row.quotePaymentStatus)||row.status==='fermée';
+const languageOf=(value,fallback)=>{if(value!==undefined&&!['en','fr'].includes(value))f.invalid();return value||(fallback==='en'?'en':'fr');};
 const detailKeys=['company','duration','facilitation','included','conditions','conditionsEn','experience','experienceEn','paymentTerms','paymentTermsEn','cancellations','cancellationsEn','responsibilities','responsibilitiesEn'];
 function draft(db,row){
-  if(row.crmProjectDraft)return row.crmProjectDraft;
+  if(row.crmProjectDraft)return {...row.crmProjectDraft,language:languageOf(row.crmProjectDraft.language,row.locale)};
   const lines=row.quoteProject?.lines?structuredClone(row.quoteProject.lines):
     row.quoteLines?.length?row.quoteLines.map(x=>({kind:'service',name:x.name,en:x.en||'',quantity:x.qty,unitCents:cents(x.unitPrice)})):
     row.inventoryItems?.length?row.inventoryItems.map(x=>{
@@ -46,7 +47,7 @@ function draft(db,row){
       catch{return {kind:'custom',name:x.name||'Kit',en:'',quantity:x.quantity||1,unitCents:null};}
     }):row.customKit?[{kind:'custom',name:row.customKit.productLabel||'Création personnalisée',en:'',quantity:row.customKit.quantity||row.guests||1,unitCents:null,
       spec:[row.customKit.sizeLabel,row.customKit.orientation,row.customKit.notes].filter(Boolean).join(' · ').slice(0,500)}]:[];
-  return {version:0,lines,description:row.quoteDescription||'',adminNote:row.adminNote||'',quoteDetails:row.quoteDetails||{},
+  return {version:0,language:languageOf(undefined,row.locale),lines,description:row.quoteDescription||'',adminNote:row.adminNote||'',quoteDetails:row.quoteDetails||{},
     address:row.quoteAddress||row.address||{line1:row.location||'',country:'Canada'},shippingCents:cents(row.quoteShipping),discountCents:cents(row.quoteDiscount)};
 }
 function normalize(db,row,input){
@@ -72,7 +73,7 @@ function normalize(db,row,input){
   const a=f.object(input.address||{}),address=Object.fromEntries([['line1',240],['city',120],['province',80],['postal',30],['country',80]].map(([k,n])=>[k,clean(a[k],n)]));
   address.country||='Canada';
   return {version:(row.crmProjectDraft?.version||0)+1,savedAt:new Date().toISOString(),baseUpdatedAt:row.updatedAt||'',
-    lines,description:clean(input.description,3000),adminNote:clean(input.adminNote,3000),quoteDetails,address,
+    language:languageOf(input.language,draft(db,row).language),lines,description:clean(input.description,3000),adminNote:clean(input.adminNote,3000),quoteDetails,address,
     shippingCents:f.number(input.shippingCents??0,1000000),discountCents:f.number(input.discountCents??0,99999999)};
 }
 // The published record and its agreement stay unchanged until a revision is issued.
@@ -117,8 +118,29 @@ function requestDetails(row,input){
   const name=f.text(input.name,140),eventType=f.text(input.eventType,180);
   const phone=f.text(input.phone||'',80),preferredDate=f.date(input.preferredDate||'');
   const eventTime=f.text(input.eventTime||'',5),guests=f.number(input.guests,1000);
-  if(!name||!eventType||!guests||(eventTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)))f.invalid();
+  if(!name||(!eventType&&!row.crmProspectOnly)||!guests||(eventTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)))f.invalid();
   return {name,phone,eventType,preferredDate,eventTime,guests};
+}
+// A lead-level edit updates the next quote, never an already issued revision.
+function saveLeadQuotePreferences(db,row,input){
+  const current=draft(db,row);
+  const company=Object.hasOwn(input,'company')?clean(input.company,500):current.quoteDetails?.company||'';
+  const language=languageOf(input.language,current.language);
+  const changed=[];
+  if(company!==(current.quoteDetails?.company||''))changed.push('company');
+  if(language!==current.language)changed.push('language');
+  if(!changed.length)return changed;
+  if(requestDetailsLocked(row))f.conflict('Request details are locked.','Les détails de la demande sont verrouillés.');
+  row.updatedAt=new Date(Math.max(Date.now(),(Date.parse(row.updatedAt)||0)+1)).toISOString();
+  if(!issued(row)){
+    row.quoteDetails={...row.quoteDetails,company};
+    row.locale=language;
+  }
+  if(issued(row)||row.crmProjectDraft){
+    row.crmProjectDraft={...current,language,quoteDetails:{...current.quoteDetails,company},
+      version:current.version+1,savedAt:row.updatedAt,baseUpdatedAt:row.updatedAt};
+  }
+  return changed;
 }
 function lineName(x,lang){
   const cfg=x.configuration||{};
@@ -133,9 +155,9 @@ function quoteInput(row,input){
   if(!p.lines.length||p.lines.some(x=>x.unitCents==null))throw new f.SalesError(400,'Add items and confirm every price.','Ajoutez des articles et confirmez tous les prix.');
   const subtotal=p.lines.reduce((sum,x)=>sum+x.quantity*x.unitCents,0);
   if(subtotal>99999999||p.discountCents>subtotal)f.invalid();
-  return {requestDetails:row.crmRequestDetailsDraft||null,quoteDescription:p.description,adminNote:p.adminNote,quoteDetails:p.quoteDetails,quoteAddress:p.address,
+  return {quoteLanguage:languageOf(p.language,row.locale),requestDetails:row.crmRequestDetailsDraft||null,quoteDescription:p.description,adminNote:p.adminNote,quoteDetails:p.quoteDetails,quoteAddress:p.address,
     quoteShipping:p.shippingCents/100,quoteDiscount:p.discountCents/100,
     quoteLines:p.lines.map(x=>({description:lineName(x,'fr'),descriptionEn:lineName(x,'en'),quantity:x.quantity,unitPrice:x.unitCents/100}))};
 }
 function issuedItems(row,lang){return row.quoteProject?.lines.map(x=>({name:lineName(x,lang),quantity:x.quantity,image:''}))||null;}
-module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems,requestDetails,requestDetailsLocked,effectiveRequestDetails,saveRequestDetails,publishRequestDetails};
+module.exports={catalog,configured,draft,normalize,locked,quoteInput,issuedItems,requestDetails,requestDetailsLocked,effectiveRequestDetails,saveRequestDetails,publishRequestDetails,saveLeadQuotePreferences};
