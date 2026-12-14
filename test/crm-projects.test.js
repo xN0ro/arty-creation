@@ -53,3 +53,28 @@ test('request details can change before a quote and draft revisions preserve pub
  assert.equal(issued.quoteSnapshot.revision,1);
  assert.throws(()=>p.requestDetails({...row,quotePaymentStatus:'paid'},input),e=>e.status===409);
 });
+
+
+test('manual lead language is explicit and editable company and language flow into the next quote',()=>{
+ const board=require('../crm-request-board');
+ const row=board.create({}, {name:'Customer',email:'customer@example.test',title:'Workshop',language:'en'}, {email:'staff@example.test',userId:1},'fr',()=>new Date('2026-12-14T00:00:00Z'));
+ assert.equal(row.locale,'en');
+ assert.deepEqual(p.saveLeadQuotePreferences(db,row,{company:'Example Inc.',language:'fr'}),['company','language']);
+ assert.equal(row.quoteDetails.company,'Example Inc.');
+ assert.equal(row.locale,'fr');
+ assert.throws(()=>p.saveLeadQuotePreferences(db,row,{language:'es'}),e=>e.status===400);
+ const initial=p.draft(db,row);
+ row.crmProjectDraft=p.normalize(db,row,{...initial,language:'en',expectedUpdatedAt:row.updatedAt,lines:[{kind:'service',name:'Atelier',en:'Workshop',quantity:1,unitCents:10000}]});
+ const input={projectVersion:row.crmProjectDraft.version,expectedUpdatedAt:row.updatedAt};
+ assert.equal(p.quoteInput(row,input).quoteLanguage,'en');
+ assert.equal(p.quoteInput(row,input).quoteDetails.company,'Example Inc.');
+ row.quoteRevision=1;row.quotePaymentStatus='ready';row.quoteSnapshot={revision:1};row.locale='en';
+ assert.deepEqual(p.saveLeadQuotePreferences(db,row,{company:'Updated Inc.',language:'fr'}),['company','language']);
+ assert.equal(row.quoteDetails.company,'Example Inc.');
+ assert.equal(row.locale,'en');
+ assert.deepEqual(row.quoteSnapshot,{revision:1});
+ assert.equal(p.draft(db,row).quoteDetails.company,'Updated Inc.');
+ assert.equal(p.quoteInput(row,{projectVersion:row.crmProjectDraft.version,expectedUpdatedAt:row.updatedAt}).quoteLanguage,'fr');
+ assert.equal(row.email,'customer@example.test');
+ assert.throws(()=>p.saveLeadQuotePreferences(db,{...row,quotePaymentStatus:'paid'},{company:'No change'}),e=>e.status===409);
+});
