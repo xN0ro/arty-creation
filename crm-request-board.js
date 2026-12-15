@@ -113,8 +113,6 @@ function combine(db,records,configured,options={}){
 const leadStages=[
  {id:'prospect',en:'New lead',fr:'Nouveau prospect',outcome:'open'},
  {id:'new',en:'Request received',fr:'Demande reçue',outcome:'open'},
- {id:'contacted',en:'Contacted',fr:'Contacté',outcome:'open'},
- {id:'interested',en:'Interested',fr:'Intéressé',outcome:'open'},
  {id:'discussion',en:'In discussion',fr:'En discussion',outcome:'open'},
  {id:'quoted',en:'Quote sent',fr:'Devis envoyé',outcome:'open'},
  {id:'payment',en:'Awaiting payment',fr:'En attente de paiement',outcome:'open'},
@@ -132,11 +130,7 @@ function leadStage(row,event){
    if(actual==='quote')return 'quoted';
    if(details.stage==='lost'||real==='lost')return 'lost';
    if(event.crmProspectStage==='lost')return 'lost';
-   if(event.crmProspectOnly){
-     if(event.crmProspectStage==='interested')return 'interested';
-     if(event.crmProspectStage==='contacted'||row?.prospecting?.lastContact||row?.prospecting?.lastReply||['contacted','qualified','negotiation','interested','meeting'].includes(real))return 'contacted';
-     return 'prospect';
-   }
+   if(event.crmProspectOnly)return 'prospect';
    if(['contacted','qualified','negotiation','interested','meeting'].includes(real)||actual==='working')return 'discussion';
    return 'new';
  }
@@ -169,7 +163,8 @@ function unified(db,records,options={}){
    const lastContact=latest(facts.lastContact,event?.crmProspectContactedAt,...activities.filter(a=>['reached','email_sent','meeting_done','no_answer'].includes(a.outcome)).map(a=>a.at||a.createdAt));
    const lastReply=latest(facts.lastReply,...activities.filter(a=>['reply','replied','customer_replied'].includes(a.outcome)).map(a=>a.at||a.createdAt));
    const followUp=[facts.followUp,row.details?.followUpOn,...(event?.crm?.tasks||[]).filter(t=>t.status==='open').map(t=>t.dueAt)].filter(Boolean).map(v=>String(v).slice(0,10)).sort()[0]||'';
-   const prospecting={lastContact,lastReply,followUp,awaitingReply:Boolean(lastContact&&(!lastReply||lastContact>lastReply))};
+   const status=event?.crmProspectStage==='interested'?'interested':event?.crmProspectStage==='contacted'||lastContact||lastReply?'contacted':'';
+   const prospecting={lastContact,lastReply,followUp,status,awaitingReply:Boolean(lastContact&&(!lastReply||lastContact>lastReply))};
    const enriched={...row,prospecting};
    rows.push({...enriched,actualPipelineStage:row.pipelineStage||'',pipelineStage:leadStage(enriched,event)});
  }
@@ -221,9 +216,10 @@ function unified(db,records,options={}){
    stats.revenueCents+=row.paidRevenueCents||0;
  }
  const filtered=rows.filter(row=>{
-   if(stageFilter&&row.pipelineStage!==stageFilter)return false;
    const a=row.prospecting,active=!['won','lost'].includes(row.pipelineStage);
-   return !activityFilter||({untouched:active&&!a.lastContact&&!a.lastReply,waiting:active&&a.awaitingReply,
+   // Preserve existing saved views that used the two temporary stage IDs.
+   if(stageFilter&&(['contacted','interested'].includes(stageFilter)?!active||a.status!==stageFilter:row.pipelineStage!==stageFilter))return false;
+   return !activityFilter||({contacted:active&&Boolean(a.lastContact||a.lastReply||a.status==='contacted'),interested:active&&a.status==='interested',untouched:active&&!a.lastContact&&!a.lastReply,waiting:active&&a.awaitingReply,
       replied:active&&Boolean(a.lastReply),followup:active&&Boolean(a.followUp),overdue:active&&Boolean(a.followUp&&a.followUp<today),
       nofollowup:active&&!a.followUp,active,closed:!active})[activityFilter]===true;
  });
