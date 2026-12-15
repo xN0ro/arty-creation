@@ -128,6 +128,7 @@
           if(unified){const cell=el('td',row);if(record.canArchive&&!record.archived){const check=el('input',cell,{type:'checkbox','aria-label':record.name});check.onchange=()=>{if(check.checked)selected.add(record.eventId);else selected.delete(record.eventId);};}}
           const leadCell=el('td',row);button(leadCell,record.name,()=>launch(record));
           if(record.company&&record.company!==record.name)el('small',leadCell,{className:'lead-table-sub',textContent:record.company});
+          if(record.prospecting?.status&& !['won','lost'].includes(record.pipelineStage))el('small',leadCell,{className:'lead-table-sub',textContent:record.prospecting.status==='interested'?T('Interested','Intéressé'):T('Contacted','Contacté')});
           if(record.prospecting?.awaitingReply)el('small',leadCell,{className:'lead-table-sub',textContent:T('Awaiting reply','En attente de réponse')});
           const stage=stageChoices(boardPipeline).find(([id])=>id===record.pipelineStage)?.[1]||'';
           el('td',row,{textContent:[stage,progressLabel(record.pipelineProgress)].filter(Boolean).join(' · ')});
@@ -170,6 +171,7 @@
             if (rec.owner) el('small',card,{textContent:rec.owner.name});
             if(rec.details.amountCents!=null)el('strong',card,{className:'deal-value',textContent:money(rec.details.amountCents)});
             if (rec.pipelineProgress) el('small',card,{textContent:progressLabel(rec.pipelineProgress)});
+            if(rec.prospecting?.status&&!['won','lost'].includes(rec.pipelineStage))el('small',card,{className:'lead-prospect-status',textContent:rec.prospecting.status==='interested'?T('Interested','Intéressé'):T('Contacted','Contacté')});
             if(rec.details.followUpOn||rec.details.nextAction)el('small',card,{className:rec.details.followUpOn<response.today?'deal-overdue':'',
               textContent:[rec.details.nextAction,rec.details.followUpOn].filter(Boolean).join(' · ')});
             if(rec.quoteStatus||rec.paymentStatus)el('small',card,{textContent:[rec.quoteStatus&&dealStatus(rec.quoteStatus),rec.paymentStatus&&dealStatus(rec.paymentStatus)].filter(Boolean).join(' · ')});
@@ -372,8 +374,8 @@
     const sorting=state.managed?select(form,T('Sort','Trier'),[['recent',T('Last updated','Dernière mise à jour')],
       ['value',T('Highest value','Valeur la plus élevée')],['action',T('Next follow-up','Prochain suivi')],['name',T('Name','Nom')]],state.sort):null;
     const customer=state.managed&&current.id==='event';
-    const activity=customer?select(form,T('Activity','Activité'),[['',T('All activity','Toutes les activités')],['active',T('Active leads','Prospects actifs')],['untouched',T('Not contacted','Non contactés')],['waiting',T('Contacted, no reply','Contactés, sans réponse')],['replied',T('Replied','Réponse reçue')],['followup',T('Follow-up scheduled','Suivi planifié')],['overdue',T('Overdue follow-up','Suivi en retard')],['nofollowup',T('No follow-up','Sans suivi')],['closed',T('Closed','Fermés')]],state.activity):null;
-    const stage=customer?select(form,T('Stage','Étape'),[['',T('All stages','Toutes les étapes')],['prospect',T('New lead','Nouveau prospect')],['new',T('Request received','Demande reçue')],['contacted',T('Contacted','Contacté')],['interested',T('Interested','Intéressé')],['discussion',T('In discussion','En discussion')],['quoted',T('Quote sent','Devis envoyé')],['payment',T('Awaiting payment','En attente de paiement')],['won',T('Won','Gagné')],['lost',T('Lost','Perdu')]],state.stage):null;
+    const activity=customer?select(form,T('Activity','Activité'),[['',T('All activity','Toutes les activités')],['active',T('Active leads','Prospects actifs')],['untouched',T('Not contacted','Non contactés')],['contacted',T('Contacted','Contactés')],['interested',T('Interested','Intéressés')],['waiting',T('Contacted, no reply','Contactés, sans réponse')],['replied',T('Replied','Réponse reçue')],['followup',T('Follow-up scheduled','Suivi planifié')],['overdue',T('Overdue follow-up','Suivi en retard')],['nofollowup',T('No follow-up','Sans suivi')],['closed',T('Closed','Fermés')]],state.activity):null;
+    const stage=customer?select(form,T('Stage / status','Étape / statut'),[['',T('All stages','Toutes les étapes')],['prospect',T('New lead','Nouveau prospect')],['new',T('Request received','Demande reçue')],['discussion',T('In discussion','En discussion')],['quoted',T('Quote sent','Devis envoyé')],['payment',T('Awaiting payment','En attente de paiement')],['won',T('Won','Gagné')],['lost',T('Lost','Perdu')],['contacted',T('Contacted (status)','Contacté (statut)')],['interested',T('Interested (status)','Intéressé (statut)')]],state.stage):null;
     const visibility=customer?select(form,T('Visibility','Visibilité'),[['active',T('Active list','Liste active')],['archived',T('Archived / deleted','Archivés / supprimés')]],state.visibility):null;
     const period=customer?field(form,T('Created since','Créé depuis'),{type:'date',value:state.period||''}):null;
     submit(form,T('Apply filters','Appliquer les filtres'),async()=>{
