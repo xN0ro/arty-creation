@@ -29,7 +29,7 @@
   }
   function buildPurchasePayload(order){
     if(!order||order.paymentStatus!=='paid'||order.paymentProvider!=='stripe'||
-       order.isTest===true||order.paymentEnvironment==='test'||order.refundStatus==='refunded'||
+       order.isTest===true||order.paymentEnvironment!=='live'||order.refundStatus==='refunded'||
        order.refundStatus==='refund_pending')return null;
     const orderId=safeId(order.id);
     const total=amount(order.total);
@@ -59,5 +59,70 @@
       items:entries.map(item=>({item_id:item.id,item_name:item.event?'Event ticket':'Painting kit',item_category:item.event?'event':'kit',price:item.price,quantity:item.quantity}))
     };
   }
-  return Object.freeze({buildPurchasePayload,cartQuantityForKit,cartQuantityForEvent});
+  // The live cart contains actual configured prices, not just catalog base prices.
+  // Only stable catalog IDs are sent; custom titles and customer information are omitted.
+  function cartEntry(item){
+    if(!item||typeof item!=='object')return null;
+    const event=item.type==='event-ticket';
+    if(!event&&item.type!=='kit')return null;
+    const fallback=event?String(item.id||'').replace(/^event-ticket-/,''):
+      String(item.id||'').match(/^kit-(\d+)-/)?.[1]||String(item.id||'');
+    const raw=event?(item.eventId??item.customData?.eventId??fallback):(item.kitId??item.customData?.kitId??fallback);
+    if(!/^\d+$/.test(String(raw)))return null;
+    const quantity=Math.floor(Number(item.qty));
+    const price=amount(item.price);
+    if(!Number.isSafeInteger(quantity)||quantity<1||quantity>10000||price===null)return null;
+    return {id:'ARTY-'+(event?'EVENT':'PRODUCT')+'-'+raw,quantity,price,event};
+  }
+  function entriesPayload(entries){
+    const valid=entries.filter(Boolean);
+    return {
+      value:amount(valid.reduce((total,item)=>total+item.quantity*item.price,0)),
+      currency:'CAD',content_ids:[...new Set(valid.map(item=>item.id))],
+      contents:valid.map(item=>({id:item.id,quantity:item.quantity,item_price:item.price})),
+      num_items:valid.reduce((total,item)=>total+item.quantity,0),
+      items:valid.map(item=>({item_id:item.id,item_category:item.event?'event':'kit',price:item.price,quantity:item.quantity}))
+    };
+  }
+  function cartPayload(cart){
+    return entriesPayload((Array.isArray(cart)?cart:[]).map(cartEntry));
+  }
+  function addedCartPayload(before,after,kind,id){
+    const wanted='ARTY-'+(kind==='event'?'EVENT':'PRODUCT')+'-'+id;
+    const quantities=new Map();
+    for(const item of Array.isArray(before)?before:[]){
+      const entry=cartEntry(item);
+      if(entry?.id===wanted){
+        const key=String(item.id)+'|'+entry.price;
+        quantities.set(key,(quantities.get(key)||0)+entry.quantity);
+      }
+    }
+    const entries=[];
+    for(const item of Array.isArray(after)?after:[]){
+      const entry=cartEntry(item);
+      if(entry?.id!==wanted)continue;
+      const key=String(item.id)+'|'+entry.price,previous=quantities.get(key)||0;
+      quantities.set(key,Math.max(0,previous-entry.quantity));
+      if(entry.quantity>previous)entries.push({...entry,quantity:entry.quantity-previous});
+    }
+    return entriesPayload(entries);
+  }
+  function metaPayload(payload){
+    const allowedId=id=>/^ARTY-(?:PRODUCT|EVENT)-[A-Za-z0-9_-]{1,100}$/.test(String(id));
+    const ids=(Array.isArray(payload.content_ids)?payload.content_ids:[payload.content_id]).filter(allowedId).slice(0,100);
+    const contents=(Array.isArray(payload.contents)?payload.contents:[]).filter(item=>allowedId(item?.id)&&Number.isSafeInteger(item.quantity)&&item.quantity>0&&amount(item.item_price)!==null)
+      .slice(0,100).map(item=>({id:item.id,quantity:item.quantity,item_price:amount(item.item_price)}));
+    const result={currency:'CAD'};
+    if(ids.length){result.content_ids=[...new Set(ids)];result.content_type='product';}
+    if(contents.length)result.contents=contents;
+    if(Number.isFinite(payload.value)&&payload.value>=0)result.value=amount(payload.value);
+    const quantity=payload.num_items??payload.quantity;
+    if(Number.isSafeInteger(quantity)&&quantity>0)result.num_items=quantity;
+    if(['kit','event','mixed','product'].includes(payload.content_category))result.content_category=payload.content_category;
+    if(['kit','event','mixed'].includes(payload.arty_purchase_category))result.arty_purchase_category=payload.arty_purchase_category;
+    for(const key of ['arty_has_event','arty_has_kit'])if(['yes','no'].includes(payload[key]))result[key]=payload[key];
+    if(/^ARTY-[A-Za-z0-9_-]{1,100}$/.test(String(payload.order_id||'')))result.order_id=payload.order_id;
+    return result;
+  }
+  return Object.freeze({buildPurchasePayload,cartQuantityForKit,cartQuantityForEvent,cartPayload,addedCartPayload,metaPayload});
 });
