@@ -172,7 +172,7 @@
     if(typeof window.fbq==='function')window.fbq('consent',marketing?'grant':'revoke');
     // Do not boot vendor scripts on URLs that can contain customer or campaign data.
     if(analytics||marketing)cleanAdvertisingUrl();
-    if(!location.search && !location.hash){
+    if(!location.search && !location.hash && !privatePage){
       if(analytics)loadGA4();
       if(marketing)loadMeta();
     }
@@ -215,7 +215,7 @@
       if(!row?.payload||Date.now()-row.at>24*60*60*1000)continue;
       const payload=row.payload;
       const wanted=row.providers.filter(p=>(p==='meta'?consent.marketing:consent.analytics)&&!(seen[payload.transaction_id]||[]).includes(p));
-      const sent=track('purchase',payload,wanted)?.delivered||[];
+      const sent=wanted.length?(track('purchase',payload,wanted)?.delivered||[]):[];
       seen[payload.transaction_id]=[...new Set([...(seen[payload.transaction_id]||[]),...sent])];
       const unsent=wanted.filter(p=>!sent.includes(p));
       if(unsent.length)remaining.push({...row,providers:unsent});
@@ -362,7 +362,7 @@
   const originalAdminLoad=window.loadAdminData;if(typeof originalAdminLoad==='function')window.loadAdminData=async function(...args){const result=await originalAdminLoad.apply(this,args);ensureAdminScaffold();return result};
 
   window.ARTYMarketing={
-    track,analyticsEnabled:()=>!isPrivateRoute()&&currentConsent().analytics,registerChoice:()=>serverChoice,
+    track,hasPendingPurchase:()=>pendingPurchases().length>0,analyticsEnabled:()=>!isPrivateRoute()&&currentConsent().analytics,registerChoice:()=>serverChoice,
     contentId,publicUrl:(kind,id)=>{const list=kind==='event'?allEvents:kind==='collection'||kind==='category'?allCategories:allKits;const entity=(list||[]).find(item=>String(item.id)===String(id));return entity?visitorUrl(kind,entity):''},getAttribution:orderAttribution,
     copy:async value=>{try{await navigator.clipboard.writeText(value);showToast?.('Lien copié','success')}catch{prompt('Copier le lien',value)}},
     copyCampaign:()=>{updateCampaignOutput();const value=document.getElementById('marketingCampaignOutput')?.value||'';return window.ARTYMarketing.copy(value)},
@@ -395,7 +395,7 @@
     const choice=currentConsent();
     clearOptionalKeys(choice);
     registerConsent(choice);
-    startProviders();
+    startProviders();flushPendingPurchases();
   });
   window.addEventListener('hashchange',()=>setTimeout(()=>{startProviders();track('page_view');trackCurrentLanding();flushPendingPurchases();},80));
 })();
