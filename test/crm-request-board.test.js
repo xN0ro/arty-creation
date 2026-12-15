@@ -99,3 +99,17 @@ test('pipeline filters recorded outreach and followups before pagination and ret
  assert.equal(p.unified(db,records,opts).stats.contacted,2);
  assert.equal(p.unified(db,records,{...opts,visibility:'archived'}).records[0].eventId,'3');
 });
+
+
+test('prospecting status filters preserve original seven Kanban stages and saved views',()=>{
+ const db={eventRequests:[{id:11,name:'Contacted company',crmProspectOnly:true,crmProspectStage:'contacted',crmProspectContactedAt:'2026-12-14T00:00:00Z'},{id:12,name:'Interested company',crmProspectOnly:true,crmProspectStage:'interested'},{id:13,name:'Website request',eventType:'Workshop'}]};
+ const opts={canRead:()=>true};
+ const all=p.unified(db,[],opts);
+ assert.deepEqual(all.stages.map(s=>s.id),['prospect','new','discussion','quoted','payment','won','lost']);
+ assert.equal(all.stageTotals.prospect.count,2);
+ assert.equal(all.stageTotals.new.count,1);
+ assert.equal(p.unified(db,[],{...opts,activityFilter:'contacted'}).records[0].eventId,'11');
+ assert.equal(p.unified(db,[],{...opts,activityFilter:'interested'}).records[0].eventId,'12');
+ assert.equal(p.unified(db,[],{...opts,stageFilter:'contacted'}).records[0].eventId,'11');
+ assert.equal(p.unified(db,[],{...opts,stageFilter:'interested'}).records[0].eventId,'12');
+});
