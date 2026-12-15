@@ -81,3 +81,21 @@ test('separate lead categories preserve the quote-engine bridge and legacy custo
  assert.deepEqual(result.records.map(row=>row.id).sort(),['manual-link','marked-customer','old-customer','website-link']);
  assert.equal(Object.values(result.stageTotals).reduce((n,x)=>n+x.count,0),4);
 });
+
+
+test('phone-only prospect is captured without inventing quantity',()=>{
+ const actor={userId:4,email:'rep@example.test'};
+ const lead=p.create({}, {name:'Company',email:'',phone:'8195550100',title:'',prospect:true},actor,'en');
+ assert.equal(lead.guests,null);assert.equal(lead.email,'');assert.equal(lead.contactPreference,'phone');
+ assert.throws(()=>p.create({}, {name:'Company',email:'',title:'',prospect:true},actor,'en'));
+});
+test('pipeline filters recorded outreach and followups before pagination and retains archived prospect',()=>{
+ const db={eventRequests:[{id:1,name:'A',crmProspectOnly:true,crmManualRequest:true},{id:2,name:'B',crmProspectOnly:true,crmManualRequest:true},{id:3,name:'Archived',crmManualRequest:true,crmProspectOnly:true}],crmHiddenLeads:[{key:'event:3'}]};
+ const records=[{id:'a',eventId:'1',details:{},prospecting:{lastContact:'2026-12-01T00:00:00Z',followUp:'2026-12-10'}},{id:'b',eventId:'2',details:{},prospecting:{lastContact:'2026-12-01T00:00:00Z',lastReply:'2026-12-02T00:00:00Z'}}];
+ const opts={canRead:()=>true,today:'2026-12-14'};
+ assert.equal(p.unified(db,records,{...opts,activityFilter:'waiting'}).records[0].id,'a');
+ assert.equal(p.unified(db,records,{...opts,activityFilter:'overdue'}).records[0].id,'a');
+ assert.equal(p.unified(db,records,{...opts,activityFilter:'replied'}).records[0].id,'b');
+ assert.equal(p.unified(db,records,opts).stats.contacted,2);
+ assert.equal(p.unified(db,records,{...opts,visibility:'archived'}).records[0].eventId,'3');
+});
