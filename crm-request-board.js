@@ -33,20 +33,21 @@ function board(db,canRead,query={},ownerName=()=> ''){
 }
 function create(db,input,actor,locale,clock=()=>new Date()){
   f.object(input);
-  const name=f.text(input.name,140),email=f.text(input.email,240).toLowerCase(),title=f.text(input.title,180);
-  const prospect=input.prospect===true&&!title;
+  const name=f.text(input.name,140),email=f.text(input.email||'',240).toLowerCase(),title=f.text(input.title||'',180);
+  const prospect=input.prospect===true&&(!title||!input.guests||!email);
   if(input.language!==undefined&&!['en','fr'].includes(input.language))f.invalid();
-  if(!name||(!title&&!prospect)||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))f.invalid();
+  if(!name||(!title&&!prospect)||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))f.invalid();
   const phone=f.text(input.phone||'',80),company=f.text(input.company||'',180),message=f.text(input.message||'',3000);
-  const preferredDate=f.date(input.preferredDate||''),guests=f.number(input.guests??1,1000);
-  if(!guests)f.invalid();
+  if(!email&&(!prospect||!phone.replace(/\D/g,'')))f.invalid();
+  const preferredDate=f.date(input.preferredDate||''),guests=prospect&&input.guests==null?null:f.number(input.guests??1,1000);
+  if(!guests&&!prospect)f.invalid();
   const a=f.object(input.address||{}),address=Object.fromEntries([['line1',240],['city',120],['province',80],['postal',30],['country',80]].map(([key,max])=>[key,f.text(a[key]||'',max)]));
   address.country||='Canada';
   const now=clock(),at=now.toISOString();
   let id=now.getTime();while((db.eventRequests||[]).some(row=>String(row.id)===String(id)))id++;
   const row={id,reference:'EVT-'+id.toString(36).toUpperCase(),userId:null,locale:input.language||(locale==='fr'?'fr':'en'),name,email,phone,eventType:title,
     preferredDate:prospect?'':preferredDate,eventTime:'',guests,address,location:[address.line1,address.city,address.province,address.postal].filter(Boolean).join(', '),
-    servicePath:'expert',inventoryItems:[],customKit:null,expertBrief:message,message,contactPreference:'email',status:'nouvelle',
+    servicePath:'expert',inventoryItems:[],customKit:null,expertBrief:message,message,contactPreference:email?'email':'phone',status:'nouvelle',
     adminNote:'',quoteAmount:0,quoteDescription:'',quotePaymentStatus:'not_created',quoteDetails:{company},createdAt:at,updatedAt:at,
     crmManualRequest:true,crmProspectOnly:prospect,source:'manual',crm:{status:'new',owner:actor.email,ownerUserId:String(actor.userId),createdBy:actor.email,updatedBy:actor.email,updatedAt:at,
       statusHistory:[{status:'new',at,by:actor.email}],tasks:[],activities:[]}};
@@ -112,6 +113,8 @@ function combine(db,records,configured,options={}){
 const leadStages=[
  {id:'prospect',en:'New lead',fr:'Nouveau prospect',outcome:'open'},
  {id:'new',en:'Request received',fr:'Demande reçue',outcome:'open'},
+ {id:'contacted',en:'Contacted',fr:'Contacté',outcome:'open'},
+ {id:'interested',en:'Interested',fr:'Intéressé',outcome:'open'},
  {id:'discussion',en:'In discussion',fr:'En discussion',outcome:'open'},
  {id:'quoted',en:'Quote sent',fr:'Devis envoyé',outcome:'open'},
  {id:'payment',en:'Awaiting payment',fr:'En attente de paiement',outcome:'open'},
@@ -128,7 +131,12 @@ function leadStage(row,event){
    if(actual==='payment')return 'payment';
    if(actual==='quote')return 'quoted';
    if(details.stage==='lost'||real==='lost')return 'lost';
-   if(event.crmProspectOnly)return 'prospect';
+   if(event.crmProspectStage==='lost')return 'lost';
+   if(event.crmProspectOnly){
+     if(event.crmProspectStage==='interested')return 'interested';
+     if(event.crmProspectStage==='contacted'||row?.prospecting?.lastContact||row?.prospecting?.lastReply||['contacted','qualified','negotiation','interested','meeting'].includes(real))return 'contacted';
+     return 'prospect';
+   }
    if(['contacted','qualified','negotiation','interested','meeting'].includes(real)||actual==='working')return 'discussion';
    return 'new';
  }
@@ -149,33 +157,42 @@ function leadCategory(row){
  return ['event','product','partnership'].includes(category)?category:'event';
 }
 function unified(db,records,options={}){
- const {canRead=()=>false,ownerOf=()=>null,term='',ownerId='',sort='recent'}=options;
+ const {canRead=()=>false,ownerOf=()=>null,term='',ownerId='',sort='recent',activityFilter='',stageFilter='',visibility='active',period='',today=new Date().toISOString().slice(0,10)}=options;
  const hidden=crm.hiddenCrmLeadKeys(db),linked=new Map(),manuals=new Map(),rows=[];
  const matches=(...values)=>!term||values.some(v=>String(v||'').toLowerCase().includes(term));
  const ownerMatches=id=>!ownerId||String(id||'')===ownerId;
  function add(row,event){
-   if(!matches(row.name,row.customerName,row.reference,row.details?.email,row.details?.phone,row.details?.interest)||!ownerMatches(row.ownerId))return;
-   rows.push({...row,actualPipelineStage:row.pipelineStage||'',pipelineStage:leadStage(row,event)});
+   if(!matches(row.name,row.customerName,row.reference,row.details?.email,row.details?.phone,row.details?.interest,row.company)||!ownerMatches(row.ownerId))return;
+   if(period&&String(row.createdAt||'').slice(0,10)<period)return;
+   const facts=row.prospecting||{},activities=event?.crm?.activities||[];
+   const latest=(...values)=>values.filter(Boolean).map(v=>new Date(v)).filter(v=>Number.isFinite(+v)).sort((a,b)=>b-a)[0]?.toISOString()||'';
+   const lastContact=latest(facts.lastContact,event?.crmProspectContactedAt,...activities.filter(a=>['reached','email_sent','meeting_done','no_answer'].includes(a.outcome)).map(a=>a.at||a.createdAt));
+   const lastReply=latest(facts.lastReply,...activities.filter(a=>['reply','replied','customer_replied'].includes(a.outcome)).map(a=>a.at||a.createdAt));
+   const followUp=[facts.followUp,row.details?.followUpOn,...(event?.crm?.tasks||[]).filter(t=>t.status==='open').map(t=>t.dueAt)].filter(Boolean).map(v=>String(v).slice(0,10)).sort()[0]||'';
+   const prospecting={lastContact,lastReply,followUp,awaitingReply:Boolean(lastContact&&(!lastReply||lastContact>lastReply))};
+   const enriched={...row,prospecting};
+   rows.push({...enriched,actualPipelineStage:row.pipelineStage||'',pipelineStage:leadStage(enriched,event)});
  }
  for(const row of records){
    if(row.eventId){linked.set(String(row.eventId),row);continue;}
    if(row.manualId){manuals.set(String(row.manualId),row);continue;}
-   if(leadCategory(row)==='event')add(row);
+   if(visibility!=='archived'&&leadCategory(row)==='event')add(row);
  }
  for(const event of db.eventRequests||[]){
-   if(!canRead(event)||hidden.has('event:'+event.id))continue;
+   const archived=hidden.has('event:'+event.id);
+   if(!canRead(event)||(visibility==='archived'?!archived:archived))continue;
    const record=linked.get(String(event.id)),owner=ownerOf(event.crm||{});
-   if(!matches(event.name,event.email,event.reference,event.eventType,record?.name))continue;
+   if(!matches(event.name,event.email,event.phone,event.reference,event.eventType,event.quoteDetails?.company,event.crmProjectDraft?.quoteDetails?.company,record?.name))continue;
    const amount=event.quoteRevision||event.quoteAmount?Math.round(Number(event.quoteAmount||0)*100):record?.details?.amountCents;
    add({...record,id:record?.id||String(event.id),kind:'opportunity',pipeline:record?.pipeline||'event',requestOnly:!record,eventId:String(event.id),
-     name:event.eventType||event.name||event.reference,customerName:event.name||'',reference:event.reference||'',prospectOnly:Boolean(event.crmProspectOnly),
+     name:event.eventType||event.name||event.reference,customerName:event.name||'',company:event.crmProjectDraft?.quoteDetails?.company||event.quoteDetails?.company||'',reference:event.reference||'',prospectOnly:Boolean(event.crmProspectOnly),archived,canArchive:Boolean(event.crmManualRequest&&!event.quoteRevision&&!event.quotePaidAt&&!event.paymentTokenHash&&!event.paymentReference&&!event.quotePaymentSetup),
      owner:record?.owner||(owner?{name:owner.name,email:owner.email}:null),ownerId:record?.ownerId||owner?.id,
      details:{...(record?.details||{}),email:event.email||'',phone:event.phone||'',amountCents:amount??null},
-     quoteStatus:event.quoteStage||record?.quoteStatus||'',paymentStatus:event.quotePaymentStatus||record?.paymentStatus||'',
+     quoteStatus:event.quoteStage||record?.quoteStatus||'',paymentStatus:event.quotePaymentStatus||record?.paymentStatus||'',paidRevenueCents:!event.isTest?Math.round(crm.netEvent(event)*100):0,
      updatedAt:event.updatedAt||record?.updatedAt||event.createdAt||'',createdAt:event.createdAt||record?.createdAt||''},event);
  }
  for(const manual of db.crmLeads||[]){
-   if(manual.convertedEventRequestId||!canRead(manual)||hidden.has('manual:'+manual.id))continue;
+   if(visibility==='archived'||manual.convertedEventRequestId||!canRead(manual)||hidden.has('manual:'+manual.id))continue;
    const record=manuals.get(String(manual.id)),owner=ownerOf(manual.crm||{});
    const status=manual.crm?.status||'new';
    const legacyStage={contacted:'contacted',qualified:'qualified',quote_sent:'quoted',follow_up:'quoted',won:'won',lost:'lost',refunded:'lost'}[status]||'';
@@ -189,11 +206,29 @@ function unified(db,records,options={}){
  rows.sort((a,b)=>{
    if(sort==='value')return value(b)-value(a)||String(a.id).localeCompare(String(b.id));
    if(sort==='name')return String(a.name).localeCompare(String(b.name))||String(a.id).localeCompare(String(b.id));
-   if(sort==='action')return String(a.details?.followUpOn||'9999').localeCompare(String(b.details?.followUpOn||'9999'))||String(a.id).localeCompare(String(b.id));
+   if(sort==='action')return String(a.prospecting.followUp||'9999').localeCompare(String(b.prospecting.followUp||'9999'))||String(a.id).localeCompare(String(b.id));
    return String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))||String(a.id).localeCompare(String(b.id));
  });
+ const stats={total:rows.length,contacted:0,replied:0,awaitingReply:0,followUps:0,overdue:0,quoted:0,won:0,revenueCents:0};
+ for(const row of rows){
+   const a=row.prospecting,active=!['won','lost'].includes(row.pipelineStage);
+   if(a.lastContact||a.lastReply)stats.contacted++;
+   if(a.lastReply)stats.replied++;
+   if(active&&a.awaitingReply)stats.awaitingReply++;
+   if(active&&a.followUp){stats.followUps++;if(a.followUp<today)stats.overdue++;}
+   if(['quoted','payment','won'].includes(row.pipelineStage))stats.quoted++;
+   if(row.pipelineStage==='won')stats.won++;
+   stats.revenueCents+=row.paidRevenueCents||0;
+ }
+ const filtered=rows.filter(row=>{
+   if(stageFilter&&row.pipelineStage!==stageFilter)return false;
+   const a=row.prospecting,active=!['won','lost'].includes(row.pipelineStage);
+   return !activityFilter||({untouched:active&&!a.lastContact&&!a.lastReply,waiting:active&&a.awaitingReply,
+      replied:active&&Boolean(a.lastReply),followup:active&&Boolean(a.followUp),overdue:active&&Boolean(a.followUp&&a.followUp<today),
+      nofollowup:active&&!a.followUp,active,closed:!active})[activityFilter]===true;
+ });
  const stageTotals={};
- for(const row of rows){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
- return {records:rows,stageTotals,stages:leadStages};
+ for(const row of filtered){const total=stageTotals[row.pipelineStage]||={count:0,valueCents:0};total.count++;total.valueCents+=value(row);}
+ return {records:filtered,stageTotals,stages:leadStages,stats};
 }
 module.exports={stage,board,create,stages,eventStage,combine,leadStage,leadCategory,unified,leadStages};

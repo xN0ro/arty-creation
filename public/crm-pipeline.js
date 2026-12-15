@@ -88,7 +88,8 @@
     state.page=1;
     state.renewals=false;
     if(!state.managed)state.q='';
-    state.onState?.({pipeline:id,renewals:'',page:'',requestView:''});
+    state.activity='';state.stage='';state.visibility='active';state.period='';
+    state.onState?.({pipeline:id,renewals:'',page:'',requestView:'',activity:'',stage:'',visibility:'',period:''});
     render();
     await loadBoard();
   }
@@ -99,12 +100,14 @@
      const scrollLeft=block.querySelector('.crm-pipeline-columns')?.scrollLeft||0;
     try {
       const response=await json('/pipelines/'+pipeline.id+'/board?'+new URLSearchParams({
-        q:state.q,page:state.page,renewals:state.renewals?'1':'0',owner:state.owner||'',sort:state.sort||'recent',requests:state.managed?'1':'0',
+        q:state.q,page:state.page,renewals:state.renewals?'1':'0',owner:state.owner||'',sort:state.sort||'recent',requests:state.managed?'1':'0',activity:state.activity||'',stage:state.stage||'',visibility:state.visibility||'active',period:state.period||'',
       }));
       if (request!==state.request || !block.isConnected) return;
       block.replaceChildren();
       const unified=Boolean(state.managed&&pipeline.id==='event'&&response.stages);
       const boardPipeline=unified?{...pipeline,stages:response.stages}:pipeline;
+      if(unified&&response.stats)renderStats(block,response.stats);
+      const selected=new Set();
       const launch=record=>record.eventId&&state.managed?window.ARTYCRM.record('events',String(record.eventId)):
         record.manualId&&state.managed?window.ARTYCRM.record('leads','manual:'+record.manualId):
         record.kind==='lead'&&state.managed?window.ARTYCRM.record('lead',record.id):
@@ -114,6 +117,7 @@
         const scroll=el('div',block,{className:'crm-pipeline-scroll',tabIndex:0,role:'region','aria-label':T('Pipeline table','Tableau de la filière')});
         const table=el('table',scroll,{className:'crm-pipeline-table'});
         const head=el('tr',el('thead',table));
+        if(unified)el('th',head,{textContent:T('Select','Sélect.'),scope:'col'});
         for (const title of [unified?T('Lead','Prospect'):T('Opportunity','Opportunité'),T('Stage','Étape'),T('Owner','Responsable'),T('Estimated revenue','Revenu estimé'),
           T('Next action','Prochaine action'),T('Quote','Devis'),T('Payment','Paiement')]) {
           el('th',head,{textContent:title,scope:'col'});
@@ -121,12 +125,15 @@
         const rows=el('tbody',table);
         for (const record of response.records) {
           const row=el('tr',rows);
-          button(el('td',row),record.name,()=>launch(record));
+          if(unified){const cell=el('td',row);if(record.canArchive&&!record.archived){const check=el('input',cell,{type:'checkbox','aria-label':record.name});check.onchange=()=>{if(check.checked)selected.add(record.eventId);else selected.delete(record.eventId);};}}
+          const leadCell=el('td',row);button(leadCell,record.name,()=>launch(record));
+          if(record.company&&record.company!==record.name)el('small',leadCell,{className:'lead-table-sub',textContent:record.company});
+          if(record.prospecting?.awaitingReply)el('small',leadCell,{className:'lead-table-sub',textContent:T('Awaiting reply','En attente de réponse')});
           const stage=stageChoices(boardPipeline).find(([id])=>id===record.pipelineStage)?.[1]||'';
           el('td',row,{textContent:[stage,progressLabel(record.pipelineProgress)].filter(Boolean).join(' · ')});
           el('td',row,{textContent:record.owner?.name||'—'});
           el('td',row,{textContent:record.details.amountCents==null?'—':money(record.details.amountCents)});
-          el('td',row,{textContent:record.details.nextAction||record.details.followUpOn||'—'});
+          el('td',row,{textContent:record.prospecting?.followUp||record.details.nextAction||record.details.followUpOn||'—'});
           el('td',row,{textContent:dealStatus(record.quoteStatus)});
           el('td',row,{textContent:dealStatus(record.paymentStatus)});
         }
@@ -171,6 +178,7 @@
         }
         columns.scrollLeft=scrollLeft;
       }
+      if(unified&&state.mode==='table'&&state.visibility!=='archived'){const bar=el('div',block,{className:'crm-pipeline-actions'});button(bar,T('Archive selected','Archiver la sélection'),async event=>run(event.currentTarget,async()=>{if(!selected.size||!confirm(T('Archive selected leads?','Archiver les prospects sélectionnés?')))return;let failed=0;for(const id of selected){try{const r=await artyFetch('/api/crm/website/events/'+encodeURIComponent(id)+'/prospect',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'archive'})});if(!r.ok)failed++;}catch{failed++;}}await loadBoard();if(failed)message(T('Some leads could not be archived.','Certains prospects n’ont pas pu être archivés.'),true);}));}
       if (response.records.length===0) el('p',block,{textContent:unified?T('No matching leads.','Aucun prospect correspondant.'):T('No matching opportunities.','Aucune opportunité correspondante.')});
       const pages=el('div',block,{className:'crm-pipeline-actions'});
       if (state.page>1) button(pages,T('Previous','Précédent'),()=>changePage(-1));
@@ -178,6 +186,12 @@
     } catch (error) { if (request===state.request) message(error.message,true); }
   }
 
+  function renderStats(block,s){
+    const wrap=el('section',block,{className:'lead-stats','aria-label':T('Lead statistics','Statistiques des prospects')});
+    for(const [name,value] of [[T('Total leads','Total prospects'),s.total],[T('Contacted','Contactés'),s.contacted],[T('Awaiting reply','En attente de réponse'),s.awaitingReply],[T('Follow-ups','Suivis'),s.followUps],[T('Quotes / advanced','Devis / avancés'),s.quoted],[T('Won','Gagnés'),s.won],[T('Conversion','Conversion'),(s.total?100*s.won/s.total:0).toFixed(1)+'%'],[T('Paid event revenue','Revenus événements payés'),money(s.revenueCents)]]){
+      const item=el('div',wrap,{className:'lead-stat'});el('small',item,{textContent:name});el('strong',item,{textContent:String(value)});
+    }
+  }
   function changePage(delta){state.page+=delta;state.onState?.({page:state.page===1?'':state.page});void loadBoard();}
   function dealStatus(value) {
     return ({
@@ -357,10 +371,16 @@
     ],state.owner):null;
     const sorting=state.managed?select(form,T('Sort','Trier'),[['recent',T('Last updated','Dernière mise à jour')],
       ['value',T('Highest value','Valeur la plus élevée')],['action',T('Next follow-up','Prochain suivi')],['name',T('Name','Nom')]],state.sort):null;
+    const customer=state.managed&&current.id==='event';
+    const activity=customer?select(form,T('Activity','Activité'),[['',T('All activity','Toutes les activités')],['active',T('Active leads','Prospects actifs')],['untouched',T('Not contacted','Non contactés')],['waiting',T('Contacted, no reply','Contactés, sans réponse')],['replied',T('Replied','Réponse reçue')],['followup',T('Follow-up scheduled','Suivi planifié')],['overdue',T('Overdue follow-up','Suivi en retard')],['nofollowup',T('No follow-up','Sans suivi')],['closed',T('Closed','Fermés')]],state.activity):null;
+    const stage=customer?select(form,T('Stage','Étape'),[['',T('All stages','Toutes les étapes')],['prospect',T('New lead','Nouveau prospect')],['new',T('Request received','Demande reçue')],['contacted',T('Contacted','Contacté')],['interested',T('Interested','Intéressé')],['discussion',T('In discussion','En discussion')],['quoted',T('Quote sent','Devis envoyé')],['payment',T('Awaiting payment','En attente de paiement')],['won',T('Won','Gagné')],['lost',T('Lost','Perdu')]],state.stage):null;
+    const visibility=customer?select(form,T('Visibility','Visibilité'),[['active',T('Active list','Liste active')],['archived',T('Archived / deleted','Archivés / supprimés')]],state.visibility):null;
+    const period=customer?field(form,T('Created since','Créé depuis'),{type:'date',value:state.period||''}):null;
     submit(form,T('Apply filters','Appliquer les filtres'),async()=>{
       state.q=search.value; state.page=1; state.renewals=Boolean(reminders?.checked);
       state.owner=staff?.value||'';state.sort=sorting?.value||'recent';
-      state.onState?.({q:state.q,renewals:state.renewals?'1':'',owner:state.owner,sort:state.sort,page:''});
+      state.activity=activity?.value||'';state.stage=stage?.value||'';state.visibility=visibility?.value||'active';state.period=period?.value||'';
+      state.onState?.({q:state.q,renewals:state.renewals?'1':'',owner:state.owner,sort:state.sort,activity:state.activity,stage:state.stage,visibility:state.visibility,period:state.period,page:''});
       await loadBoard();
     });
     if(state.managed){
@@ -386,14 +406,12 @@
     let stored=[];
     try{stored=JSON.parse(localStorage.getItem(key)||'[]');}catch{}
     if(!Array.isArray(stored))stored=[];
-    for(const entry of stored)button(parent,entry.name,()=>{
-      window.ARTYCRM.closeDialog();window.ARTYCRM.pipeline(entry.filters);
-    });
+    for(const entry of stored){const row=el('div',parent,{className:'crm-pipeline-actions'});button(row,entry.name,()=>{window.ARTYCRM.closeDialog();window.ARTYCRM.pipeline(entry.filters);});button(row,T('Remove','Retirer'),()=>{localStorage.setItem(key,JSON.stringify(stored.filter(x=>x.name!==entry.name)));window.ARTYCRM.closeDialog();savedViews();});}
     const form=el('form',parent,{className:'crm-pipeline-actions'});
     const name=field(form,T('View name','Nom de la vue'),{required:true,maxLength:50});
     submit(form,T('Save current view','Enregistrer la vue actuelle'),async()=>{
       const value=name.value.trim();if(!value)return;
-      const filters={pipeline:state.pipeline,q:state.q,sort:state.sort,owner:state.owner,view:state.mode,renewals:state.renewals?'1':''};
+      const filters={pipeline:state.pipeline,q:state.q,sort:state.sort,owner:state.owner,view:state.mode,renewals:state.renewals?'1':'',activity:state.activity||'',stage:state.stage||'',visibility:state.visibility||'active',period:state.period||''};
       const next=[...stored.filter(entry=>entry.name!==value),{name:value,filters}].slice(-12);
       localStorage.setItem(key,JSON.stringify(next));
       savedViews();
@@ -403,7 +421,7 @@
   async function exportBoard() {
     const pages=[];
     for(let page=1;page<=56;page++){
-      const result=await json('/pipelines/'+state.pipeline+'/board?'+new URLSearchParams({q:state.q,owner:state.owner,sort:state.sort,page,renewals:state.renewals?'1':'0',requests:state.managed?'1':'0'}));
+      const result=await json('/pipelines/'+state.pipeline+'/board?'+new URLSearchParams({q:state.q,owner:state.owner,sort:state.sort,page,renewals:state.renewals?'1':'0',requests:state.managed?'1':'0',activity:state.activity||'',stage:state.stage||'',visibility:state.visibility||'active',period:state.period||''}));
       pages.push(...result.records);
       if(!result.more)break;
     }
@@ -424,7 +442,8 @@
       state.pipeline=pipeline||'event';state.page=Number(params.get('page'))||1;
        
       state.q=params.get('q')||'';state.owner=params.get('owner')||'';state.sort=params.get('sort')||'recent';
-      state.mode=params.get('view')==='table'?'table':'board';state.renewals=params.get('renewals')==='1';
+      state.mode=params.get('view')==='board'?'board':params.get('view')==='table'||state.pipeline==='event'?'table':'board';state.renewals=params.get('renewals')==='1';
+      state.activity=params.get('activity')||'';state.stage=params.get('stage')||'';state.visibility=params.get('visibility')||'active';state.period=params.get('period')||'';
     }
     const marker=++state.request;
     state.selectedRequest=(state.selectedRequest||0)+1;

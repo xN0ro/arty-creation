@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const p=require('../crm-projects');
 const db={kits:[{id:1,name:'Kit',price:20,productFacts:{type:'trace'},sizeOptions:[{id:'small',label:'9x12',priceDelta:0},{id:'large',label:'11x14',priceDelta:5}],addOns:[{id:'easel',label:'Chevalet',priceDelta:8}]}]};
-const request={eventType:'Workshop',guests:20,address:{province:'QC',country:'Canada'},inventoryItems:[{kitId:1,name:'Kit',quantity:20}],updatedAt:'fixture'};
+const request={email:'customer@example.test',eventType:'Workshop',guests:20,address:{province:'QC',country:'Canada'},inventoryItems:[{kitId:1,name:'Kit',quantity:20}],updatedAt:'fixture'};
 test('catalog draft imports selections and calculates prices using the storefront resolver',()=>{
  const initial=p.draft(db,request);
  assert.equal(initial.lines[0].kitId,1);

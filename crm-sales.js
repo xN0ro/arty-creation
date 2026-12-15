@@ -334,16 +334,23 @@ function createService(pool, authorize, readDb) {
     const name=String(customer.name||'').trim();
     const phone=String(customer.phone||'').trim();
     const review=()=>f.conflict('Review the customer profile before communicating.','Vérifiez le profil client avant de communiquer.');
-    if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))review();
+    if(!name||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(!email&&!phone.replace(/\D/g,'')))review();
     const normalizePhone=value=>String(value||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
     let contact;
     if(existingId){
       contact=await record(client,ctx,existingId,true);
-      if(contact.kind!=='contact'||contact.details.email!==email)review();
+      if(contact.kind!=='contact'||(contact.details.email&&contact.details.email!==email))review();
+      if(email&&!contact.details.email){
+        const {rows:duplicates}=await client.query("SELECT id FROM "+records+" WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 AND id<>$2 LIMIT 1",[email,contact.id]);
+        if(duplicates.length)review();
+        const updated=f.cleanRecord('contact',{details:{email}},contact);
+        const {rows:[saved]}=await client.query("UPDATE "+records+" SET details=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING *",[contact.id,updated.details]);
+        contact=saved;await writeHistory(client,ctx,contact.id,'updated','email');
+      }
     }else{
       // Serialize under change()'s advisory lock. Never create a second
       // customer with the same email just because the other record is hidden.
-      const {rows}=await client.query("SELECT * FROM "+records+" WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 LIMIT 3",[email]);
+      const {rows}=email?await client.query("SELECT * FROM "+records+" WHERE kind='contact' AND archived_at IS NULL AND details->>'email'=$1 LIMIT 3",[email]):await client.query("SELECT * FROM "+records+" WHERE kind='contact' AND archived_at IS NULL AND details->>'phoneKey'=$1 AND coalesce(details->>'email','')='' LIMIT 3",[phone.replace(/\D/g,'')]);
       const sameOwner=rows.filter(row=>allowed(ctx,row)&&String(row.owner_user_id||'')===String(ownerId||''));
       if(rows.length&&(sameOwner.length!==1||rows.length>1))review();
       contact=sameOwner[0];

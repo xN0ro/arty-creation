@@ -393,6 +393,23 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       return res.status(201).json({id:String(row.id),reference:row.reference});
     }catch(error){if(!error.status)throw error;return res.status(error.status).json({error:req.locale==='fr'?error.fr||error.message:error.message});}
   });
+  app.patch('/api/crm/website/events/:id/prospect',context,member,(req,res)=>{
+    const db=readDb(),actor=req.crmActor,row=(db.eventRequests||[]).find(x=>String(x.id)===req.params.id);
+    if(!row||!access.has(actor,'leads')||!access.forActor(db,actor).owns(row.crm||{}))return res.sendStatus(404);
+    if(!row.crmManualRequest||row.quoteRevision||row.quotePaidAt||row.paymentTokenHash||row.paymentReference||row.quotePaymentSetup)return res.sendStatus(409);
+    const action=req.body?.action,key='event:'+row.id;
+    if(!['archive','delete','restore','contacted','interested','lost','new'].includes(action))return res.sendStatus(400);
+    if(['archive','delete','restore'].includes(action)){
+      db.crmHiddenLeads=(db.crmHiddenLeads||[]).filter(entry=>(typeof entry==='string'?entry:entry.key)!==key);
+      if(action!=='restore')db.crmHiddenLeads.push({key,hiddenAt:new Date().toISOString(),hiddenBy:actor.email,reason:action});
+    }else{
+      if(!row.crmProspectOnly)return res.sendStatus(409);
+      row.crmProspectStage=action;
+      if(action==='contacted')row.crmProspectContactedAt=new Date().toISOString();
+    }
+    audit.record(db,actor,'event.prospect.'+action,key,{});
+    writeDb(db);return res.json({success:true});
+  });
   app.get('/api/crm/catalog',context,member,(req,res)=>{
     if(!access.has(req.crmActor,'events')&&!access.has(req.crmActor,'leads'))return res.sendStatus(403);
     try{return res.json(projects.catalog(readDb(),String(req.query.q||''),String(req.query.id||'')));}
@@ -432,7 +449,15 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
       // Validate quote preferences before writing any changes to this lead.
       if(Object.hasOwn(req.body,'language')&&!['en','fr'].includes(req.body.language))require('./crm-sales-fields').invalid();
       if(Object.hasOwn(req.body,'company'))require('./crm-sales-fields').text(req.body.company,500);
+      const fields=require('./crm-sales-fields');
+      let newEmail;
+      if(Object.hasOwn(req.body,'email')&&!row.email&&row.crmManualRequest&&!row.quoteRevision&&!row.userId){
+        newEmail=fields.text(req.body.email,240).toLowerCase();
+        if(newEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail))fields.invalid();
+      }
+      if(!(row.email||newEmail||details.phone))fields.invalid();
       const changed=projects.saveRequestDetails(row,details);
+      if(newEmail){row.email=newEmail;row.updatedAt=new Date(Math.max(Date.now(),(Date.parse(row.updatedAt)||0)+1)).toISOString();changed.push('email');}
       changed.push(...projects.saveLeadQuotePreferences(db,row,req.body));
       if(changed.length){
         audit.record(db,actor,row.crmRequestDetailsDraft?'event.details.drafted':'event.details.updated','event:'+row.id,{fields:changed});
@@ -475,7 +500,7 @@ function install(app, { readDb, writeDb, getSession, issue, hash, passwordLogin,
         paymentLinkExpiresAt, quoteLines, quoteDiscount, adminNote, updatedAt, quoteConfirmedAt, crmCompletedAt } = row;
       const finances = access.has(actor, 'events') || access.has(actor, 'leads');
       return res.json({ id, name, reference, eventType, preferredDate, eventTime, guests, location, status, quoteDescription,
-        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),prospectOnly:Boolean(row.crmProspectOnly),
+        updatedAt, quoteConfirmedAt, crmCompletedAt, hasAgreement:Boolean(row.quoteAgreement),requestStage:requests.stage(row),manualRequest:Boolean(row.crmManualRequest),prospectOnly:Boolean(row.crmProspectOnly),prospectStage:row.crmProspectStage||'',archived:crm.hiddenCrmLeadKeys(db).has('event:'+row.id),canArchive:Boolean(row.crmManualRequest&&!row.quoteRevision&&!row.quotePaidAt&&!row.paymentTokenHash&&!row.paymentReference&&!row.quotePaymentSetup&&access.has(actor,'leads')&&scope.owns(row.crm||{})),
         relatedRequests:(db.eventRequests||[]).filter(other=>String(other.id)!==String(row.id)&&row.email&&access.emailKey(other.email)===access.emailKey(row.email)&&eventAccess(db,actor,other)&&!crm.hiddenCrmLeadKeys(db).has('event:'+other.id))
           .sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,20).map(other=>({id:String(other.id),title:other.eventType||other.reference,reference:other.reference,status:requests.stage(other),date:other.createdAt||other.preferredDate})),
         email:row.email,phone:row.phone,locale:row.locale==='en'?'en':'fr',contactPreference:row.contactPreference,createdAt:row.createdAt,address:row.address||{},

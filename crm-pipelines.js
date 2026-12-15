@@ -119,6 +119,16 @@ function createPipelines(pool, authorize, change, readDb) {
     if(result.rows.length>2000)throw new f.SalesError(422,'Narrow the board by searching or choosing an owner.','Filtrez le tableau par nom ou par responsable.');
     const db=readDb();
     const display=await applyProgress(pool,ctx,result.rows,db);
+    const prospectFacts=new Map();
+    if(mainRequests&&display.length){
+      const ids=display.map(row=>row.id);
+      const {rows:facts}=await pool.query(`SELECT r.id,
+        (SELECT max(h.happened_at) FROM arty_crm.sales_history h WHERE h.record_id=r.id AND h.action IN ('call','email','meeting','phoneSmsSent','phoneCallCompleted','workspaceMailSent')) AS contact_at,
+        (SELECT max(h.happened_at) FROM arty_crm.sales_history h WHERE h.record_id=r.id AND h.action IN ('workspaceReply','phoneSmsReply')) AS reply_at,
+        (SELECT min(t.due_on)::text FROM arty_crm.sales_task t WHERE t.record_id=r.id AND t.completed_at IS NULL AND ($2 OR t.assignee_user_id=ANY($3::text[]))) AS followup_on
+        FROM arty_crm.sales_record r WHERE r.id=ANY($1::uuid[])`,[ids,ctx.scope.all,ctx.ids]);
+      for(const x of facts)prospectFacts.set(x.id,{lastContact:x.contact_at,lastReply:x.reply_at,followUp:x.followup_on});
+    }
     if (authorize(req).accessKey !== ctx.accessKey) f.missing();
     const totals={};
     for(const row of display){
@@ -133,16 +143,16 @@ function createPipelines(pool, authorize, change, readDb) {
       const event=source?.display.kind==='event'&&eventById.get(String(source.display.id));
       const order=orderByQuote.get(row.quote_id);
       if(managed&&row.legacy_id&&!source)return null;
-      return { ...present(row,ctx),...(managed&&{category:row.lead_category,eventId:event?String(event.id):'',manualId:source?.display.kind==='manual'?String(source.display.id):'',sourceLeadId:row.converted_from_id||'',ownerId:row.owner_user_id||'',customerName:row.details.crmLeadProfile?.name||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
+      return { ...present(row,ctx),...(managed&&{prospecting:prospectFacts.get(row.id),category:row.lead_category,eventId:event?String(event.id):'',manualId:source?.display.kind==='manual'?String(source.display.id):'',sourceLeadId:row.converted_from_id||'',ownerId:row.owner_user_id||'',customerName:row.details.crmLeadProfile?.name||''}),renewOn:row.renew_on||'',agreementStatus:row.agreement_status||'',
         quoteStatus:event?.quoteStage||(row.quote_status==='issued'&&row.expires_on<today?'expired':row.quote_status)||'',
         paymentStatus:event?.quotePaymentStatus||order?.paymentStatus||'' };
     }).filter(Boolean);
     if(mainRequests){
       if(authorize(req).accessKey!==ctx.accessKey)f.missing();
-      const merged=requestBoard.unified(db,output,{term,ownerId,sort,
+      const merged=requestBoard.unified(db,output,{term,ownerId,sort,today,activityFilter:f.text(query.activity||'',32),stageFilter:f.text(query.stage||'',32),visibility:query.visibility==='archived'?'archived':'active',period:f.date(query.period||''),
         canRead:event=>ctx.scope.owns(event.crm||{}),
         ownerOf:meta=>ctx.people.get(String(meta.ownerUserId||''))||[...ctx.people.values()].find(p=>p.email===meta.owner)||null});
-      return {records:merged.records.slice(size*(page-1),size*page),stageTotals:merged.stageTotals,stages:merged.stages,more:merged.records.length>size*page,today};
+      return {records:merged.records.slice(size*(page-1),size*page),stageTotals:merged.stageTotals,stats:merged.stats,stages:merged.stages,more:merged.records.length>size*page,today};
     }
     return {records:output,stageTotals:totals,more:display.length>size*page,today};
   }

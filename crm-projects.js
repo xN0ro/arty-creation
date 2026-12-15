@@ -81,7 +81,7 @@ function normalize(db,row,input){
 const requestDetailsLocked=row=>locked(row)||Boolean(row.paymentReference||row.quotePaymentSetup);
 const requestFields=['name','phone','eventType','preferredDate','eventTime','guests'];
 const issued=row=>Boolean(row.quoteRevision||row.quoteSnapshot||row.quoteAgreement||row.paymentTokenHash);
-const currentDetails=row=>Object.fromEntries(requestFields.map(k=>[k,row[k]??(k==='guests'?1:'')]));
+const currentDetails=row=>Object.fromEntries(requestFields.map(k=>[k,k==='guests'?(row.guests??null):row[k]??'']));
 function effectiveRequestDetails(row){
   return {...currentDetails(row),...(row.crmRequestDetailsDraft||{})};
 }
@@ -98,7 +98,7 @@ function saveRequestDetails(row,details){
   }else{
     rememberOriginal(row);
     Object.assign(row,details);
-    if(row.crmProspectOnly&&details.eventType)row.crmProspectOnly=false;
+    if(row.crmProspectOnly&&details.eventType&&details.guests)row.crmProspectOnly=false;
   }
   row.updatedAt=new Date(Math.max(Date.now(),(Date.parse(row.updatedAt)||0)+1)).toISOString();
   return changed;
@@ -117,8 +117,8 @@ function requestDetails(row,input){
     f.conflict('Request changed or payment/event status prevents editing. Reopen the request.','Demande modifiée ou paiement/statut empêchant la modification. Rouvrez la demande.');
   const name=f.text(input.name,140),eventType=f.text(input.eventType,180);
   const phone=f.text(input.phone||'',80),preferredDate=f.date(input.preferredDate||'');
-  const eventTime=f.text(input.eventTime||'',5),guests=f.number(input.guests,1000);
-  if(!name||(!eventType&&!row.crmProspectOnly)||!guests||(eventTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)))f.invalid();
+  const eventTime=f.text(input.eventTime||'',5),guests=input.guests==null?null:f.number(input.guests,1000);
+  if(!name||(!eventType&&!row.crmProspectOnly)||(!guests&&!row.crmProspectOnly)||(eventTime&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(eventTime)))f.invalid();
   return {name,phone,eventType,preferredDate,eventTime,guests};
 }
 // A lead-level edit updates the next quote, never an already issued revision.
@@ -149,6 +149,7 @@ function lineName(x,lang){
 function quoteInput(row,input){
   const p=row.crmProjectDraft;
   if(row.crmProspectOnly)f.conflict('Add the requested product or service title before issuing a quote.','Ajoutez le titre du produit ou du service demandé avant d’émettre un devis.');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email||''))f.conflict('Add a customer email before issuing a quote.','Ajoutez le courriel du client avant d’émettre un devis.');
   if(locked(row)||!p||input.projectVersion!==p.version||p.baseUpdatedAt!==(row.updatedAt||'')||input.expectedUpdatedAt!==(row.updatedAt||''))
     f.conflict('Project locked or changed. Save a new draft and preview it.','Projet verrouillé ou modifié. Enregistrez un nouveau brouillon et vérifiez le devis.');
   if(row.crmRequestDetailsDraft&&requestDetailsLocked(row))f.conflict('Resolve the payment or event status before revising the details.','Résolvez le paiement ou le statut avant de réviser les détails.');

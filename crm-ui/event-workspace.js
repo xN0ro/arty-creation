@@ -110,7 +110,8 @@
     const subject=field(grid,T('Requested product, service or event','Produit, service ou événement demandé'),{value:editing.eventType,attrs:{...(!record.prospectOnly&&{required:''}),maxlength:180}});
     const dateField=field(grid,T('Event date','Date de l’événement'),{value:(editing.preferredDate||'').slice(0,10),attrs:{type:'date'}});
     const time=field(grid,T('Event time','Heure de l’événement'),{value:(editing.eventTime||'').slice(0,5),attrs:{type:'time'}});
-    const guests=field(grid,T('Participants','Participants'),{value:editing.guests||1,attrs:{type:'number',min:1,max:1000,required:''}});
+    const guests=field(grid,T('Participants','Participants'),{value:editing.guests??'',attrs:{type:'number',min:1,max:1000,...(!record.prospectOnly&&{required:''})}});
+    const email=!record.email&&record.manualRequest?field(grid,T('Customer email','Courriel du client'),{attrs:{type:'email',maxlength:240}}):null;
     element('p',form,{class:'dim',text:T('Email/account identity stays unchanged. Address and pricing are edited under Items & quote.','L’identité du compte et le courriel restent inchangés. Modifiez l’adresse et le prix dans Articles et devis.')});
     if(record.quoteRevision)element('p',form,{class:'dim',text:T('Save a draft, then publish a revised quote to update the customer link and account.','Enregistrez un brouillon, puis émettez le devis révisé pour actualiser le lien et le compte client.')});
     const status=element('p',form,{class:'notice',role:'status'});
@@ -119,7 +120,7 @@
       event.preventDefault();if(save.disabled||!form.reportValidity())return;
       save.disabled=true;text(status,'');
       try{
-        await api('/api/crm/website/events/'+encodeURIComponent(record.id)+'/details','PUT',{expectedUpdatedAt:record.updatedAt||'',name:name.value,phone:phone.value,company:company.value,language:quoteLanguage.value,eventType:subject.value,preferredDate:dateField.value,eventTime:time.value,guests:Number(guests.value)});
+        await api('/api/crm/website/events/'+encodeURIComponent(record.id)+'/details','PUT',{expectedUpdatedAt:record.updatedAt||'',name:name.value,phone:phone.value,...(email&&{email:email.value}),company:company.value,language:quoteLanguage.value,eventType:subject.value,preferredDate:dateField.value,eventTime:time.value,guests:guests.value?Number(guests.value):null});
         if(record.quoteRevision)await route(record,'project');else await refreshWorkspace();
       }catch(e){text(status,e.message);}
       finally{save.disabled=false;}
@@ -156,13 +157,13 @@
     for(const [value,label] of [['event',T('Customer Lead','Prospect client')],['product',T('Wholesale','Vente en gros')],['partnership',T('Partnership','Partenariat')]])element('option',category,{value,text:label});
     category.value=['event','product','partnership'].includes(options.category)?options.category:'event';
     const name=field(grid,T('Customer name','Nom du client'),{attrs:{required:'',maxlength:140}});
-    const email=field(grid,T('Email','Courriel'),{attrs:{required:'',type:'email',maxlength:240}});
+    const email=field(grid,T('Email','Courriel'),{attrs:{...(!options.lead&&{required:''}),type:'email',maxlength:240}});
     const phone=field(grid,T('Phone (optional)','Téléphone (facultatif)'),{attrs:{type:'tel',maxlength:80}});
     const company=field(grid,T('Company (optional)','Entreprise (facultatif)'),{attrs:{maxlength:180}});
     const quoteLanguage=quoteLanguageField(grid,T('en','fr'));
     const syncLanguage=()=>{quoteLanguage.closest('label').hidden=category.value!=='event';};category.addEventListener('change',syncLanguage);syncLanguage();
     const title=field(grid,T('What are they requesting?','Que demande le client?'),{wide:true,attrs:{...(!options.lead&&{required:''}),maxlength:180,placeholder:T('e.g. 30 painting kits or corporate workshop','Ex. 30 trousses ou atelier corporatif')}});
-    const guests=field(grid,T('Quantity / participants','Quantité / participants'),{value:1,attrs:{type:'number',min:1,max:1000,required:''}});
+    const guests=field(grid,T('Quantity / participants','Quantité / participants'),{value:options.lead?'':1,attrs:{type:'number',min:1,max:1000,...(!options.lead&&{required:''})}});
     const preferredDate=field(grid,T('Requested date (optional)','Date souhaitée (facultatif)'),{attrs:{type:'date'}});
     const message=field(form,T('Request notes','Notes de la demande'),{tag:'textarea',attrs:{rows:3,maxlength:3000}});
     const extra=element('details',form,{class:'panel detail-body'});
@@ -170,14 +171,27 @@
     const addressFields=element('div',extra,{class:'fields'}),address={};
     for(const [key,en,fr,max] of [['line1','Street','Rue',240],['city','City','Ville',120],['province','Province','Province',80],['postal','Postal code','Code postal',30],['country','Country','Pays',80]])
       address[key]=field(addressFields,T(en,fr),{value:key==='country'?'Canada':'',attrs:{maxlength:max}});
+    if(options.lead){
+      const more=element('details',form,{class:'panel detail-body'});
+      element('summary',more,{text:T('Additional information (optional)','Informations supplémentaires (facultatives)')});
+      const fields=element('div',more,{class:'fields'});
+      for(const node of [company,title,guests,preferredDate])fields.append(node.closest('label'));
+      more.append(message.closest('label'),extra);
+      const sync=()=>{
+        const quick=category.value==='event';email.required=!quick;guests.required=!quick;
+        if(!quick&&!guests.value)guests.value='1';
+      };
+      category.addEventListener('change',sync);sync();
+    }
     const status=element('p',form,{class:'notice',role:'alert'});
     const save=element('button',form,{type:'submit',class:'button primary',text:options.lead?T('Create lead','Créer le prospect'):T('Create request','Créer la demande')});
     form.onsubmit=async e=>{
       e.preventDefault();if(save.disabled||!form.reportValidity())return;
+      if(!email.value&&!phone.value.trim()){text(status,T('Enter an email or phone number.','Saisissez un courriel ou un téléphone.'));return;}
       save.disabled=true;text(status,'');
       try{
         const data={prospect:Boolean(options.lead),name:name.value,email:email.value,phone:phone.value,company:company.value,title:title.value,
-          guests:Number(guests.value),preferredDate:preferredDate.value,message:message.value,address:Object.fromEntries(Object.entries(address).map(([key,node])=>[key,node.value]))};
+          guests:guests.value?Number(guests.value):null,preferredDate:preferredDate.value,message:message.value,address:Object.fromEntries(Object.entries(address).map(([key,node])=>[key,node.value]))};
         const selected=category.value;
         const result=selected==='event'?await api('/api/crm/website/events','POST',{...data,language:quoteLanguage.value}):
           await api(salesPath+'/records','POST',{kind:'opportunity',businessLead:{...data,category:selected}});
@@ -209,7 +223,12 @@
     const stageBadge=element('div',headline,{class:'event-stage'});
     element('small',stageBadge,{class:'dim',text:T('Request status','Statut de la demande')});
     element('span',stageBadge,{class:'pill event-status',text:record.prospectOnly?T('New lead','Nouveau prospect'):requestStageLabel(record.requestStage)||(statusLabel(record.quoteStage||record.status)||T('Request received','Demande reçue'))});
-    if(allowed('leads'))button(stageBadge,T('Change status','Modifier le statut'),()=>void action(async()=>{
+    if(record.prospectOnly&&allowed('leads')&&!record.archived){
+      const stageChoice=field(stageBadge,T('Prospect stage','Étape du prospect'),{tag:'select'});
+      for(const [value,label] of [['new',T('New lead','Nouveau prospect')],['contacted',T('Contacted','Contacté')],['interested',T('Interested','Intéressé')],['lost',T('Lost','Perdu')]])element('option',stageChoice,{value,text:label});
+      stageChoice.value=record.prospectStage||'new';
+      stageChoice.onchange=()=>void action(async()=>{await api('/api/crm/website/events/'+record.id+'/prospect','PATCH',{action:stageChoice.value});await refreshWorkspace();});
+    }else if(allowed('leads'))button(stageBadge,T('Change status','Modifier le statut'),()=>void action(async()=>{
       const linked=await prepare(false);await route(record,'stage:'+(linked.pipelineStage||'new'));
     }),{class:'text-button'});
     else if(allowed('events'))button(stageBadge,T('Change status','Modifier le statut'),()=>route(record,'request-status'),{class:'text-button'});
@@ -248,6 +267,13 @@
       button(actions,T('Add note','Ajouter une note'),()=>void action(async()=>window.ARTYRecord.eventLog(await prepare(false),'note')),{icon:'tasks'});
       button(actions,T('Follow-up','Suivi'),()=>void action(async()=>window.ARTYOperations.taskEditor({linked:await prepare(false),refresh:refreshWorkspace,followup:true})),{icon:'calendar'});
       if(!record.projectLocked)button(actions,T('New quote','Nouveau devis'),()=>route(record,'newQuote'),{icon:'quotes'});
+    }
+    if(record.canArchive){
+      for(const [key,label] of record.archived?[['restore',T('Restore lead','Restaurer le prospect')]]:[['archive',T('Archive lead','Archiver le prospect')],['delete',T('Delete lead','Supprimer le prospect')]]){
+        button(actions,label,()=>void action(async()=>{if(key!=='restore'&&!confirm(T('Remove this lead from the active list? History is retained.','Retirer ce prospect de la liste active? L’historique est conservé.')))return;
+          await api('/api/crm/website/events/'+record.id+'/prospect','PATCH',{action:key});await navigate('pipelines',false,null,{params:{pipeline:'event'}});
+        }),{class:'button'});
+      }
     }
     if(active==='overview'){
       const columns=element('div',body,{class:'event-columns'});
