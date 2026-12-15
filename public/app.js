@@ -42,6 +42,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   window.addEventListener('hashchange',handleRoute);
   window.addEventListener('popstate',()=>{if(!location.hash && artyRoute().startsWith('#/paintings'))renderPaintingsPage()});
   await handleRoute();
+  try{if(!location.hash&&!location.search&&sessionStorage.getItem('arty_paid_confirmation')==='1'){sessionStorage.removeItem('arty_paid_confirmation');showToast(I18n.language()==='en'?'Payment confirmed. Your order confirmation will arrive by email.':'Paiement confirmé. Votre confirmation de commande sera envoyée par courriel.','success')}}catch{}
   if(isShop) {
     setup.then(()=>{
       localizeCart();updateAuthUI();updateCartUI();renderSiteAnnouncement();initGoogleSignIn();
@@ -1173,6 +1174,7 @@ async function confirmStripePayment(){
       navigate(`#/payment-complete?order=${encodeURIComponent(currentStripeOrder.id)}`);
       return;
     }
+    if(window.ARTYMarketing?.hasPendingPurchase?.()&&openCleanPaidConfirmation())return;
     showOrderSuccess(d.order||currentStripeOrder,I18n.t('Paiement Stripe confirmé. La commande est maintenant marquée comme payée.'));
     renderCheckoutPage();
   }catch(err){
@@ -1184,10 +1186,28 @@ async function confirmStripePayment(){
     renderTicketSeatHoldCountdown();
   }
 }
-function renderPaymentCompletePage(){
+function openCleanPaidConfirmation(){
+  try{sessionStorage.setItem('arty_paid_confirmation','1');location.assign(I18n.language()==='en'?'/en/':'/');return true}catch{return false}
+}
+async function renderPaymentCompletePage(){
   const c=document.getElementById('checkoutPageContent');
   if(!c)return;
   c.innerHTML=I18n.html`<div class="checkout-empty"><div class="section-tag">Paiement</div><h2 class="section-heading">Vérification du <span class="accent">paiement</span></h2><p class="section-sub">Votre banque peut prendre un moment pour confirmer le paiement. Si votre commande contient des billets, ils seront créés et envoyés par courriel uniquement après cette confirmation.</p><a href="#/profile" class="btn btn-orange">Voir mon compte</a></div>`;
+  // Stripe appends the payment intent to the return URL after bank authentication.
+  // Confirm it with the server; never send the return URL or client secret to marketing.
+  const orderId=new URLSearchParams(location.hash.split('?')[1]||'').get('order');
+  const query=new URLSearchParams(location.search);
+  const intentId=query.get('payment_intent');
+  if(!orderId||!/^pi_[A-Za-z0-9_]+$/.test(intentId||''))return;
+  try{
+    const response=await artyFetch('/api/stripe/confirm-order',{method:'POST',headers:authH(),body:JSON.stringify({orderId,paymentIntentId:intentId})});
+    const result=await response.json();
+    if(!response.ok||result.order?.paymentStatus!=='paid')return;
+    cart=[];saveCart();updateCartUI();
+    const ticket=Array.isArray(result.tickets)?result.tickets[0]:null;
+    if(ticket?.code){history.replaceState(history.state,'',location.pathname);navigate('#/ticket/'+encodeURIComponent(ticket.code));return;}
+    openCleanPaidConfirmation();
+  }catch(error){console.warn('Payment return confirmation unavailable',error?.name||'Error')}
 }
 
 // ===== AUTH =====
