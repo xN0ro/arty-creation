@@ -15,7 +15,8 @@
   const ATTRIBUTION_KEY='arty_marketing_attribution_v1';
   const CONSENT_KEY='arty_marketing_consent_v2';
   const CONSENT_VERSION=2;
-  const PURCHASES_KEY='arty_marketing_paid_order_ids_v1';
+  const PURCHASES_KEY='arty_marketing_paid_order_ids_v2';
+  const PENDING_KEY='arty_marketing_pending_purchase_v2';
   let config=clone(FALLBACK),providersStarted=false,serverChoice=Promise.resolve();
   let sessionChoice=null;
   const seenViews=new Set();
@@ -99,7 +100,7 @@
       localStorage.removeItem('arty_marketing_consent_v1');
       if(!choice.marketing) localStorage.removeItem(ATTRIBUTION_KEY);
       if(!choice.analytics){localStorage.removeItem('arty_insights_visitor');sessionStorage.removeItem('arty_insights_session');}
-      if(!choice.marketing&&!choice.analytics) localStorage.removeItem(PURCHASES_KEY);
+      if(!choice.marketing&&!choice.analytics){localStorage.removeItem(PURCHASES_KEY);sessionStorage.removeItem(PENDING_KEY);}
     }catch{}
     const expire=document.cookie.split(';').map(item=>item.split('=')[0].trim()).filter(name=>
       (!choice.marketing && /^_fb[pc]$/.test(name)) || (!choice.analytics && /^_ga(?:_|$)|^_gid$|^_gat(?:_|$)/.test(name)));
@@ -125,7 +126,7 @@
     hideConsent();
     if(consent.marketing&&!before.marketing)captureAttribution();
     startProviders();
-    if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing))track('page_view');
+    if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing)){track('page_view');trackCurrentLanding();flushPendingPurchases();}
     return consent;
   }
   function trackingConfigured(){return true} // ARTY first-party analytics also requires optional consent.
@@ -178,46 +179,85 @@
     providersStarted=providersStarted||!!document.querySelector('script[data-arty-ga4]')||!!window.fbq?.__artyInitialized;
   }
   function metaEventName(name){return({page_view:'PageView',view_item:'ViewContent',view_event:'ViewContent',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',lead:'Lead',purchase:'Purchase'})[name]||''}
-  function track(name,payload={}){
+  function track(name,payload={},only=null){
     const consent=currentConsent();
     if(isPrivateRoute()||(!consent.analytics&&!consent.marketing))return null;
     const event={event:name,content_id:payload.content_id,item_id:payload.item_id,
       value:Number.isFinite(payload.value)?payload.value:undefined,currency:'CAD',quantity:payload.quantity,
-      arty_event_id:randomId(),page_location:location.origin+location.pathname};
-    if(consent.analytics)window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
-    payload=event;if(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function'){const gaPayload={...payload};delete gaPayload.arty_event_id;window.gtag('event',name,gaPayload)}
-    const metaName=metaEventName(name);if(metaName&&consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function'){const metaPayload={content_ids:payload.content_id?[payload.content_id]:payload.content_ids||undefined,contents:payload.contents||undefined,content_name:payload.item_name||payload.page_title||undefined,content_type:'product',content_category:payload.content_category||undefined,value:payload.value,currency:payload.currency||'CAD',num_items:payload.num_items,order_id:payload.order_id,arty_purchase_category:payload.arty_purchase_category,arty_has_event:payload.arty_has_event,arty_has_kit:payload.arty_has_kit};Object.keys(metaPayload).forEach(key=>metaPayload[key]===undefined&&delete metaPayload[key]);window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id})}
-    return event;
+      arty_event_id:payload.arty_event_id||randomId(),page_location:location.origin+location.pathname};
+    const delivered=[];
+    if(consent.analytics&&(!only||only.includes('ga'))){
+      window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
+      if(config.analytics.ga4.enabled&&typeof window.gtag==='function'){
+        const gaPayload={...event,transaction_id:payload.transaction_id,items:payload.items};delete gaPayload.arty_event_id;
+        window.gtag('event',name,gaPayload);delivered.push('ga');
+      }
+    }
+    const metaName=metaEventName(name);
+    if(metaName&&consent.marketing&&(!only||only.includes('meta'))&&config.analytics.meta.enabled&&window.fbq?.__artyInitialized){
+      const metaPayload=window.ARTYPurchase.metaPayload(payload);
+      window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id});delivered.push('meta');
+    }
+    return {...event,delivered};
   }
-  // Only send conversions for server-verified Stripe payments, with visitor consent.
+  // Keep checkout private. Queue only the sanitized paid receipt, never customer data.
+  // Flush once the buyer returns to a clean public URL; use the stable Stripe-order event ID.
+  function pendingPurchases(){
+    try{const rows=JSON.parse(sessionStorage.getItem(PENDING_KEY)||'[]');return Array.isArray(rows)?rows:[]}catch{return []}
+  }
+  function flushPendingPurchases(){
+    if(isPrivateRoute()||location.search||location.hash)return;
+    const consent=currentConsent();
+    let seen={};
+    try{seen=JSON.parse(localStorage.getItem(PURCHASES_KEY)||'{}')||{};}catch{}
+    const remaining=[];
+    for(const row of pendingPurchases()){
+      if(!row?.payload||Date.now()-row.at>24*60*60*1000)continue;
+      const payload=row.payload;
+      const wanted=row.providers.filter(p=>(p==='meta'?consent.marketing:consent.analytics)&&!(seen[payload.transaction_id]||[]).includes(p));
+      const sent=track('purchase',payload,wanted)?.delivered||[];
+      seen[payload.transaction_id]=[...new Set([...(seen[payload.transaction_id]||[]),...sent])];
+      const unsent=wanted.filter(p=>!sent.includes(p));
+      if(unsent.length)remaining.push({...row,providers:unsent});
+    }
+    try{localStorage.setItem(PURCHASES_KEY,JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-100))));sessionStorage.setItem(PENDING_KEY,JSON.stringify(remaining.slice(-20)));}catch{}
+  }
   function reportConfirmedPurchase(order){
     const payload=window.ARTYPurchase?.buildPurchasePayload?.(order);
-    if(!payload||isPrivateRoute())return false;
-    const consent=currentConsent();
-    const metaReady=!!(consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function');
-    const gaReady=!!(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function');
-    if(!metaReady&&!gaReady)return false;
-    let seen=[];
-    try{const saved=JSON.parse(localStorage.getItem(PURCHASES_KEY)||'[]');if(Array.isArray(saved))seen=saved.filter(item=>typeof item==='string').slice(-99)}catch{}
-    if(seen.includes(payload.transaction_id))return false;
+    if(!payload)return false;
+    const consent=currentConsent(),providers=[];
+    if(consent.marketing&&config.analytics.meta.enabled)providers.push('meta');
+    if(consent.analytics&&config.analytics.ga4.enabled)providers.push('ga');
+    if(!providers.length)return false;
     try{
-      track('purchase',payload);
-      seen.push(payload.transaction_id);
-      localStorage.setItem(PURCHASES_KEY,JSON.stringify(seen.slice(-100)));
-      return true;
-    }catch(error){console.warn('ARTY marketing purchase event:',error?.message||error);return false}
+      const pending=pendingPurchases().filter(row=>row.payload?.transaction_id!==payload.transaction_id);
+      pending.push({payload,providers,at:Date.now()});
+      sessionStorage.setItem(PENDING_KEY,JSON.stringify(pending.slice(-20)));
+      flushPendingPurchases();return true;
+    }catch{return false}
   }
-
-  function cartValue(){try{return (cart||[]).reduce((sum,item)=>sum+(Number(item.price)||0)*(Number(item.qty)||1),0)}catch{return 0}}
-  function itemPayload(kind,entity,qty=1){return{content_id:contentId(kind,entity.id),item_id:contentId(kind,entity.id),item_name:entityName(kind,entity),item_category:kind,value:(Number(entity.price)||0)*qty,currency:'CAD',quantity:qty}}
+  function itemPayload(kind,entity,qty=1){return{content_id:contentId(kind,entity.id),item_id:contentId(kind,entity.id),content_category:kind,value:(Number(entity.price)||0)*qty,currency:'CAD',quantity:qty}}
+  function trackEntityView(kind,entity){
+    if(!entity)return;
+    const key=kind+':'+entity.id+':'+location.pathname+':'+location.hash;
+    if(seenViews.has(key))return;
+    const result=track(kind==='event'?'view_event':'view_item',itemPayload(kind,entity));
+    if(result?.delivered?.length)seenViews.add(key);
+  }
+  function trackCurrentLanding(){
+    const route=typeof artyRoute==='function'?artyRoute():location.hash;
+    const match=route.match(/^#\/(product|event)\/(\d+)/);
+    if(match){const list=match[1]==='event'?allEvents:allKits;trackEntityView(match[1],(list||[]).find(item=>String(item.id)===match[2]));}
+  }
 
   function wrapSiteEvents(){
     if(window.__ARTY_MARKETING_WRAPPED__)return;window.__ARTY_MARKETING_WRAPPED__=true;
-    if(typeof window.renderProductPage==='function'){const original=window.renderProductPage;window.renderProductPage=async function(id,...rest){const result=await original.call(this,id,...rest),entity=(allKits||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('product',entity);const key=`product:${id}:${location.pathname}:${location.hash}`;if(!seenViews.has(key)){seenViews.add(key);track('view_item',itemPayload('product',entity))}}return result}}
-    if(typeof window.renderEventPage==='function'){const original=window.renderEventPage;window.renderEventPage=function(id,...rest){const result=original.call(this,id,...rest),entity=(allEvents||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('event',entity);const key=`event:${id}:${location.pathname}:${location.hash}`;if(!seenViews.has(key)){seenViews.add(key);track('view_event',itemPayload('event',entity))}}return result}}
-    if(typeof window.addToCart==='function'){const original=window.addToCart;window.addToCart=function(id,...rest){const before=window.ARTYPurchase?.cartQuantityForKit?.(cart,id)||0,result=original.call(this,id,...rest),after=window.ARTYPurchase?.cartQuantityForKit?.(cart,id)||0,entity=(allKits||[]).find(item=>String(item.id)===String(id));if(result!==false&&entity&&after>before)track('add_to_cart',itemPayload('product',entity,after-before));return result}}
-    if(typeof window.confirmBooking==='function'){const original=window.confirmBooking;window.confirmBooking=function(...args){const eid=document.getElementById('bookingModal')?.dataset.eid,entity=(allEvents||[]).find(item=>String(item.id)===String(eid)),before=window.ARTYPurchase?.cartQuantityForEvent?.(cart,eid)||0,result=original.apply(this,args),after=window.ARTYPurchase?.cartQuantityForEvent?.(cart,eid)||0;if(entity&&after>before)track('add_to_cart',itemPayload('event',entity,after-before));return result}}
-    if(typeof window.goToCheckout==='function'){const original=window.goToCheckout;window.goToCheckout=function(...args){if(Array.isArray(cart)&&cart.length)track('begin_checkout',{value:cartValue(),currency:'CAD',items:cart.map(item=>({item_id:item.kitId?contentId('product',item.kitId):item.eventId?contentId('event',item.eventId):String(item.id),item_name:item.name,price:Number(item.price)||0,quantity:Number(item.qty)||1}))});return original.apply(this,args)}}
+    if(typeof window.renderProductPage==='function'){const original=window.renderProductPage;window.renderProductPage=async function(id,...rest){const result=await original.call(this,id,...rest),entity=(allKits||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('product',entity);trackEntityView('product',entity)}return result}}
+    if(typeof window.renderEventPage==='function'){const original=window.renderEventPage;window.renderEventPage=function(id,...rest){const result=original.call(this,id,...rest),entity=(allEvents||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('event',entity);trackEntityView('event',entity)}return result}}
+    if(typeof window.addToCart==='function'){const original=window.addToCart;window.addToCart=function(id,...rest){const before=clone(cart),result=original.call(this,id,...rest),payload=window.ARTYPurchase.addedCartPayload(before,cart,'product',id);if(result!==false&&payload.num_items)track('add_to_cart',payload);return result}}
+    if(typeof window.confirmBooking==='function'){const original=window.confirmBooking;window.confirmBooking=function(...args){const eid=document.getElementById('bookingModal')?.dataset.eid,before=clone(cart),result=original.apply(this,args),payload=window.ARTYPurchase.addedCartPayload(before,cart,'event',eid);if(payload.num_items)track('add_to_cart',payload);return result}}
+    if(typeof window.goToCheckout==='function'){const original=window.goToCheckout;window.goToCheckout=function(...args){const payload=window.ARTYPurchase.cartPayload(cart);if(payload.num_items)track('begin_checkout',payload);return original.apply(this,args)}}
+
   }
 
 
@@ -345,7 +385,7 @@
     if(choice.marketing)captureAttribution();
     interceptOrderAttribution();wrapSiteEvents();
     await loadMarketingConfig(false);
-    injectStyles();showConsentIfNeeded();startProviders();track('page_view');
+    injectStyles();showConsentIfNeeded();startProviders();track('page_view');trackCurrentLanding();flushPendingPurchases();
     if(location.hash==='#privacy-preferences')window.ARTYMarketing.openConsent();
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,0));else setTimeout(init,0);
@@ -357,5 +397,5 @@
     registerConsent(choice);
     startProviders();
   });
-  window.addEventListener('hashchange',()=>setTimeout(()=>track('page_view',{page_title:document.title,page_location:`${location.origin}${location.pathname}${location.hash}`}),80));
+  window.addEventListener('hashchange',()=>setTimeout(()=>{startProviders();track('page_view');trackCurrentLanding();flushPendingPurchases();},80));
 })();
