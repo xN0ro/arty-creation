@@ -428,7 +428,14 @@ function initializeDB() {
     }
     productOptions.backupBeforeMigration(DB_PATH);
     ensureEventIdentityState(db);
+    let catalogChanges;
+    try {
+      catalogChanges = require('./kit-catalog-20261216').migrate(db, DB_PATH, process.env.RENDER_SERVICE_ID);
+    } catch (error) {
+      console.warn('Kit catalog 20261216 skipped', error.message);
+    }
     writeDB(db);
+    if (catalogChanges) console.info('Kit catalog 20261216 saved', JSON.stringify(catalogChanges));
     return;
   }
 

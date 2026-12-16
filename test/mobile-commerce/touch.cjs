@@ -10,12 +10,12 @@ const kit={id:1,name:'Tournesol à la fenêtre',translations:{en:{name:'Sunflowe
   categoryId:1,price:19.98,effectivePrice:19.98,canvasOptionsEnabled:true,inStock:true,
   image:'/kit.webp',images:['/kit.webp'],publicPath:'/products/test-1',
   sizeOptions:[{id:'big',label:'11 × 14',priceDelta:5},{id:'small',label:'9 × 12',priceDelta:0}],
-  addOns:[{id:'easel',label:'Chevalet en option',translations:{en:{label:'Optional easel'}},priceDelta:7}]};
+  addOns:[{id:'easel',label:'Chevalet en option',translations:{en:{label:'Optional easel'}},priceDelta:8}]};
 const commerce={shipping:{enabled:true,defaultPrice:9.99,freeShippingEnabled:true,freeShippingThreshold:75,canadaOnly:true},
   taxes:{enabled:true,defaultProvince:'QC',collectGSTHST:true,collectQST:true}};
 const config={commerce,stripeConfigured:true,ticketPaymentsConfigured:true,stripeMode:'test',
   stripePublishableKey:'pk_test_fixture',paymentProvider:'stripe'};
-const order={id:'ARTY-TEST-12345678',total:47.43};
+const order={id:'ARTY-TEST-12345678',total:48.56};
 function quote({items,address}){
   const lines=items.map(i=>({...i,lineTotal:i.qty*i.price}));
   const subtotal=lines.reduce((n,i)=>n+i.lineTotal,0);
@@ -77,7 +77,7 @@ async function check(browser,width,height,lang){
     await loc('.cart-qty-control button').last().tap();
     assert.equal(await loc('.cart-qty-control span').innerText(),'2');
     await loc('.cart-qty-control button').first().tap();
-    assert.match(await loc('#cartTotal').innerText(),/31[.,]98/);
+    assert.match(await loc('#cartTotal').innerText(),/32[.,]98/);
     await layout('cart');
     await loc('#cartFooter .btn-orange').tap();
     const create=loc('.checkout-account-actions .btn-orange');
@@ -89,7 +89,7 @@ async function check(browser,width,height,lang){
     await loc('.arty-mobile-checkout-dock').waitFor({state:'hidden'});
     await loc('#authModal .modal-close').first().tap();
     await loc('.arty-mobile-order-summary summary').tap();
-    await loc('.checkout-commerce-total strong').filter({hasText:/48[.,]26/}).waitFor();
+    await loc('.checkout-commerce-total strong').filter({hasText:/49[.,]41/}).waitFor();
     await layout('summary');
     await loc('.arty-mobile-order-summary summary').tap();
     await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
@@ -104,7 +104,7 @@ async function check(browser,width,height,lang){
     await loc('#coPostalMobileError').waitFor();
     assert.equal(orders,0);
     await loc('#coPostal').fill('k1a 0b1');
-    await page.waitForFunction(()=>/47[.,]43/.test(document.querySelector('.arty-mobile-order-summary summary strong')?.textContent));
+    await page.waitForFunction(()=>/48[.,]56/.test(document.querySelector('.arty-mobile-order-summary summary strong')?.textContent));
     await loc('#placeOrderBtn').tap();
     await loc('#coPolicyError').waitFor();assert.equal(orders,0);
     await loc('#coPolicyAccept').check();
