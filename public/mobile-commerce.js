@@ -37,6 +37,9 @@ function restoreDesktop(){
     delete node.dataset.mobileLabel;
   });
   document.querySelectorAll('[data-mobile-invalid]').forEach(clearFieldError);
+  document.querySelectorAll('[data-mobile-required]').forEach(function(field){
+    field.removeAttribute('aria-required');delete field.dataset.mobileRequired;
+  });
   var cart=document.getElementById('cartSidebar');
   if(cart){cart.inert=false;cart.removeAttribute('role');cart.removeAttribute('aria-modal');cart.removeAttribute('aria-label')}
   var checkout=document.querySelector('#cartFooter .btn-orange');
@@ -78,7 +81,7 @@ function enhanceCatalog(){
 }
 function hiddenByOverlay(){
   return document.body.classList.contains('product-lightbox-open')||document.body.classList.contains('mobile-menu-open')||document.body.classList.contains('mobile-filters-open')||
-    !!document.querySelector('.cart-sidebar.open,.modal-overlay.open,.arty-consent-banner.show,.arty-consent-modal.show');
+    !!document.querySelector('.cart-sidebar.open,.modal-overlay.open,.modal-overlay.active,.arty-consent-banner.show,.arty-consent-modal.show');
 }
 function actionInView(button){
   if(!button||!button.getClientRects().length)return false;
@@ -86,7 +89,7 @@ function actionInView(button){
   var announcement=document.getElementById('siteAnnouncement');
   var header=document.getElementById('navbar');
   var top=announcement&&!announcement.hidden?announcement.getBoundingClientRect().bottom:header?header.getBoundingClientRect().bottom:64;
-  return rect.top>=Math.max(0,top)&&rect.bottom<=window.innerHeight-16;
+  return rect.top>=Math.max(0,top)&&rect.bottom<=window.innerHeight+1;
 }
 function productDockVisible(action){
   const header=document.getElementById('navbar')?.getBoundingClientRect().bottom||0;
@@ -142,11 +145,21 @@ function enhanceCart(){
     setAttr(buttons[1],'aria-label',copy('Augmenter la quantité','Increase quantity'));
   });
 }
+function canadianAddress(){
+  return /^(ca|can|canada)$/i.test((document.getElementById('coCountry')?.value||'Canada').trim());
+}
 function setCheckoutAutofill(){
   var attrs={coName:{autocomplete:'name'},coEmail:{autocomplete:'email',inputmode:'email'},coPhone:{autocomplete:'tel',inputmode:'tel'},coAddress:{autocomplete:'street-address'},coCity:{autocomplete:'address-level2'},coProvince:{autocomplete:'address-level1'},coPostal:{autocomplete:'postal-code'},coCountry:{autocomplete:'country-name'}};
   Object.keys(attrs).forEach(function(id){
     var field=document.getElementById(id);if(!field)return;
     Object.keys(attrs[id]).forEach(function(key){setAttr(field,key,attrs[id][key])});
+    var required=['coName','coEmail','coAddress','coCity'].includes(id)||
+      (['coProvince','coPostal'].includes(id)&&canadianAddress());
+    if(required&&!field.hasAttribute('aria-required')){
+      field.dataset.mobileRequired='true';field.setAttribute('aria-required','true');
+    }else if(!required&&field.dataset.mobileRequired){
+      field.removeAttribute('aria-required');delete field.dataset.mobileRequired;
+    }
     var label=field.closest('.form-group')?.querySelector('label');
     if(label&&!label.hasAttribute('data-mobile-label')){label.dataset.mobileLabel=label.getAttribute('for')||'';label.htmlFor=id}
   });
@@ -205,11 +218,14 @@ function validateCheckout(){
   var checks=[
     ['coName',function(field){return !!field.value.trim()},copy('Entrez votre nom complet.','Enter your full name.')],
     ['coEmail',function(field){return typeof validateEmail==='function'?validateEmail(field.value.trim()):/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(field.value.trim())},copy('Entrez un courriel valide.','Enter a valid email address.')],
-    ['coAddress',function(field){return !!field.value.trim()},copy('Entrez votre adresse de livraison.','Enter your shipping address.')]
+    ['coAddress',function(field){return !!field.value.trim()},copy('Entrez votre adresse de livraison.','Enter your shipping address.')],
+    ['coCity',function(field){return !!field.value.trim()},copy('Entrez votre ville.','Enter your city.')],
+    ['coProvince',function(field){return !canadianAddress()||!!field.value.trim()},copy('Choisissez votre province ou territoire.','Select your province or territory.')],
+    ['coPostal',function(field){return !canadianAddress()||/^[a-z]\d[a-z][ -]?\d[a-z]\d$/i.test(field.value.trim())},copy('Entrez un code postal canadien, par exemple A1A 1A1.','Enter a Canadian postal code, for example A1A 1A1.')]
   ];
   var first=null;
   checks.forEach(function(check){var field=document.getElementById(check[0]);if(!field)return;clearFieldError(field);if(!check[1](field)){showFieldError(field,check[2]);if(!first)first=field}});
-  if(first){first.focus({preventScroll:true});first.scrollIntoView({block:'center',behavior:'auto'});return false}
+  if(first){first.focus({preventScroll:true});first.scrollIntoView({block:'center',behavior:'instant'});return false}
   return true;
 }
 function ensureCheckoutDock(){

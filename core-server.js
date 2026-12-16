@@ -5109,7 +5109,14 @@ async function reconcileExpiredEventSeatHolds({ force = false } = {}) {
         });
         if (stripeState.canFulfill(order)) await deliverPaidOrderCommunications(order.id,'checkout-hold-recovery');
       } catch (error) {
-        if(deferMissingPayment(candidate,error))console.warn('[checkout-hold] Missing Stripe reference; automatic retry deferred for 15 minutes. Order',candidate.id);
+        if(deferMissingPayment(candidate,error)){
+          // Inspect the same snapshot as the expiry sweep. Never infer cancellation from a 404.
+          const stockHeld=Boolean(candidate.inventoryReserved && !candidate.inventoryRestocked &&
+            reservedOrderInventory(snapshot,candidate,legacyDebits).length);
+          const seatsHeld=Boolean(candidate.eventSeatsReserved && !candidate.eventSeatsReleased);
+          console.warn('[checkout-hold] Missing Stripe reference; automatic retry deferred for 15 minutes. Order',candidate.id,
+            JSON.stringify({cancelled:candidate.status==='annulée',stockHeld,seatsHeld,reviewRequired:Boolean(candidate.paymentResolution?.required)}));
+        }
         else console.warn('[checkout-hold] Reconciliation failed for order', candidate.id, error.code||error.name);
       }
     }

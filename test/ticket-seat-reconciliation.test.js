@@ -58,6 +58,27 @@ test('expired mixed checkout with successful payment retains inventory and issue
   assert.equal(db.bookings[0].tickets.length,1);
 });
 
+test('missing Stripe reference reports hold flags without releasing or exposing payment data',async t => {
+  h.seed({kits:[h.kit()],events:[h.event()]});
+  const intent=await order([product,ticket]);
+  expire({tickets:true,physical:true});
+  const before=stored();
+  const warn=t.mock.method(console,'warn',()=>{});
+  h.provider.extras.request=call=>{
+    if (call.method==='GET' && call.path.includes('/payment_intents/'))
+      return {status:404,data:{error:{code:'resource_missing',message:'missing '+intent.id}}};
+  };
+  await sweep();
+  const log=warn.mock.calls.find(c=>c.arguments[0].includes('Missing Stripe reference')).arguments;
+  assert.equal(log[1],before.orders[0].id);
+  assert.deepEqual(JSON.parse(log[2]),{cancelled:false,stockHeld:true,seatsHeld:true,reviewRequired:false});
+  assert.ok(!log.join(' ').includes(intent.id));
+  assert.equal(providerCancels(),0);
+  assert.deepEqual(stored().orders,before.orders);
+  assert.equal(stored().kits[0].stockQty,9);
+  assert.equal(stored().events[0].bookedSpots,2);
+});
+
 test('processing and payment-provider timeouts keep both reservations intact',async () => {
   h.seed({events:[h.event()],kits:[h.kit()]});
   const intent=await order([product,ticket]);
