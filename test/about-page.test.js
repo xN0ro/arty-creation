@@ -41,7 +41,8 @@ test('About has localized server-rendered routes, navigation, SEO, and a footer 
     assert.doesNotMatch(html,/<header class="about-hero about-wrap">[\s\S]*?painting-workshop\.webp[\s\S]*?<\/header>/);
     assert.match(html,/"@type":"AboutPage"/);
     const nav = html.match(/<div class="nav-submenu" id="discoverLinks">([\s\S]*?)<\/div>/)[1];
-    assert.equal([...nav.matchAll(/<a href=/g)].length,2);
+    assert.equal([...nav.matchAll(/<a href=/g)].length,3);
+    assert.ok(nav.includes('href="'+(locale.lang==='en'?'/en/gallery':'/gallery')+'"'));
     assert.ok(nav.includes('href="'+locale.url+'"'));
     assert.ok(nav.includes('href="'+(locale.lang==='en'?'/en/contact':'/contact')+'"'));
     assert.doesNotMatch(nav,/<svg|<img/);

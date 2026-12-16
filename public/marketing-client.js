@@ -15,7 +15,8 @@
   const ATTRIBUTION_KEY='arty_marketing_attribution_v1';
   const CONSENT_KEY='arty_marketing_consent_v2';
   const CONSENT_VERSION=2;
-  const PURCHASES_KEY='arty_marketing_paid_order_ids_v1';
+  const PURCHASES_KEY='arty_marketing_paid_order_ids_v2';
+  const PENDING_KEY='arty_marketing_pending_purchase_v2';
   let config=clone(FALLBACK),providersStarted=false,serverChoice=Promise.resolve();
   let sessionChoice=null;
   const seenViews=new Set();
@@ -99,7 +100,7 @@
       localStorage.removeItem('arty_marketing_consent_v1');
       if(!choice.marketing) localStorage.removeItem(ATTRIBUTION_KEY);
       if(!choice.analytics){localStorage.removeItem('arty_insights_visitor');sessionStorage.removeItem('arty_insights_session');}
-      if(!choice.marketing&&!choice.analytics) localStorage.removeItem(PURCHASES_KEY);
+      if(!choice.marketing&&!choice.analytics){localStorage.removeItem(PURCHASES_KEY);sessionStorage.removeItem(PENDING_KEY);}
     }catch{}
     const expire=document.cookie.split(';').map(item=>item.split('=')[0].trim()).filter(name=>
       (!choice.marketing && /^_fb[pc]$/.test(name)) || (!choice.analytics && /^_ga(?:_|$)|^_gid$|^_gat(?:_|$)/.test(name)));
@@ -125,7 +126,7 @@
     hideConsent();
     if(consent.marketing&&!before.marketing)captureAttribution();
     startProviders();
-    if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing))track('page_view');
+    if((consent.analytics&&!before.analytics)||(consent.marketing&&!before.marketing)){track('page_view');trackCurrentLanding();flushPendingPurchases();}
     return consent;
   }
   function trackingConfigured(){return true} // ARTY first-party analytics also requires optional consent.
@@ -171,53 +172,104 @@
     if(typeof window.fbq==='function')window.fbq('consent',marketing?'grant':'revoke');
     // Do not boot vendor scripts on URLs that can contain customer or campaign data.
     if(analytics||marketing)cleanAdvertisingUrl();
-    if(!location.search && !location.hash){
+    if(!location.search && !location.hash && !privatePage){
       if(analytics)loadGA4();
       if(marketing)loadMeta();
     }
     providersStarted=providersStarted||!!document.querySelector('script[data-arty-ga4]')||!!window.fbq?.__artyInitialized;
   }
   function metaEventName(name){return({page_view:'PageView',view_item:'ViewContent',view_event:'ViewContent',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',lead:'Lead',purchase:'Purchase'})[name]||''}
-  function track(name,payload={}){
+  function testingMeta(){
+    try{return Number(sessionStorage.getItem('arty_meta_test_until'))>Date.now()&&currentUser?.role==='admin';}
+    catch{return false}
+  }
+  function track(name,payload={},only=null){
     const consent=currentConsent();
     if(isPrivateRoute()||(!consent.analytics&&!consent.marketing))return null;
     const event={event:name,content_id:payload.content_id,item_id:payload.item_id,
       value:Number.isFinite(payload.value)?payload.value:undefined,currency:'CAD',quantity:payload.quantity,
-      arty_event_id:randomId(),page_location:location.origin+location.pathname};
-    if(consent.analytics)window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
-    payload=event;if(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function'){const gaPayload={...payload};delete gaPayload.arty_event_id;window.gtag('event',name,gaPayload)}
-    const metaName=metaEventName(name);if(metaName&&consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function'){const metaPayload={content_ids:payload.content_id?[payload.content_id]:payload.content_ids||undefined,contents:payload.contents||undefined,content_name:payload.item_name||payload.page_title||undefined,content_type:'product',content_category:payload.content_category||undefined,value:payload.value,currency:payload.currency||'CAD',num_items:payload.num_items,order_id:payload.order_id,arty_purchase_category:payload.arty_purchase_category,arty_has_event:payload.arty_has_event,arty_has_kit:payload.arty_has_kit};Object.keys(metaPayload).forEach(key=>metaPayload[key]===undefined&&delete metaPayload[key]);window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id})}
-    return event;
+      arty_event_id:payload.arty_event_id||randomId(),page_location:location.origin+location.pathname};
+    const delivered=[];
+    if(consent.analytics&&(!only||only.includes('ga'))){
+      window.dispatchEvent(new CustomEvent('arty:marketing-event',{detail:event}));
+      if(config.analytics.ga4.enabled&&typeof window.gtag==='function'){
+        const gaPayload={...event,transaction_id:payload.transaction_id,items:payload.items};delete gaPayload.arty_event_id;
+        window.gtag('event',name,gaPayload);delivered.push('ga');
+      }
+    }
+    const metaName=metaEventName(name);
+    if(metaName&&consent.marketing&&(!only||only.includes('meta'))&&config.analytics.meta.enabled&&window.fbq?.__artyInitialized){
+      const metaPayload=window.ARTYPurchase.metaPayload(payload);
+      if((config.analytics.meta.serverEvents||testingMeta()) && ['PageView','ViewContent','AddToCart','InitiateCheckout'].includes(metaName)){
+        serverChoice.then(()=>{
+          if(!currentConsent().marketing)return;
+          return fetch('/api/marketing/meta-events',{method:'POST',keepalive:true,referrerPolicy:'no-referrer',
+            headers:testingMeta()?authH():{'Content-Type':'application/json'},
+            body:JSON.stringify({name:metaName,id:event.arty_event_id,data:metaPayload})});
+        }).catch(()=>{});
+      }
+      window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id});delivered.push('meta');
+    }
+    return {...event,delivered};
   }
-  // Only send conversions for server-verified Stripe payments, with visitor consent.
+  // Keep checkout private. Queue only the sanitized paid receipt, never customer data.
+  // Flush once the buyer returns to a clean public URL; use the stable Stripe-order event ID.
+  function pendingPurchases(){
+    try{const rows=JSON.parse(sessionStorage.getItem(PENDING_KEY)||'[]');return Array.isArray(rows)?rows:[]}catch{return []}
+  }
+  function flushPendingPurchases(){
+    if(isPrivateRoute()||location.search||location.hash)return;
+    const consent=currentConsent();
+    let seen={};
+    try{seen=JSON.parse(localStorage.getItem(PURCHASES_KEY)||'{}')||{};}catch{}
+    const remaining=[];
+    for(const row of pendingPurchases()){
+      if(!row?.payload||Date.now()-row.at>24*60*60*1000)continue;
+      const payload=row.payload;
+      const wanted=row.providers.filter(p=>(p==='meta'?consent.marketing:consent.analytics)&&!(seen[payload.transaction_id]||[]).includes(p));
+      const sent=wanted.length?(track('purchase',payload,wanted)?.delivered||[]):[];
+      seen[payload.transaction_id]=[...new Set([...(seen[payload.transaction_id]||[]),...sent])];
+      const unsent=wanted.filter(p=>!sent.includes(p));
+      if(unsent.length)remaining.push({...row,providers:unsent});
+    }
+    try{localStorage.setItem(PURCHASES_KEY,JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-100))));sessionStorage.setItem(PENDING_KEY,JSON.stringify(remaining.slice(-20)));}catch{}
+  }
   function reportConfirmedPurchase(order){
     const payload=window.ARTYPurchase?.buildPurchasePayload?.(order);
-    if(!payload||isPrivateRoute())return false;
-    const consent=currentConsent();
-    const metaReady=!!(consent.marketing&&config.analytics.meta.enabled&&typeof window.fbq==='function');
-    const gaReady=!!(consent.analytics&&config.analytics.ga4.enabled&&typeof window.gtag==='function');
-    if(!metaReady&&!gaReady)return false;
-    let seen=[];
-    try{const saved=JSON.parse(localStorage.getItem(PURCHASES_KEY)||'[]');if(Array.isArray(saved))seen=saved.filter(item=>typeof item==='string').slice(-99)}catch{}
-    if(seen.includes(payload.transaction_id))return false;
+    if(!payload)return false;
+    const consent=currentConsent(),providers=[];
+    if(consent.marketing&&config.analytics.meta.enabled)providers.push('meta');
+    if(consent.analytics&&config.analytics.ga4.enabled)providers.push('ga');
+    if(!providers.length)return false;
     try{
-      track('purchase',payload);
-      seen.push(payload.transaction_id);
-      localStorage.setItem(PURCHASES_KEY,JSON.stringify(seen.slice(-100)));
-      return true;
-    }catch(error){console.warn('ARTY marketing purchase event:',error?.message||error);return false}
+      const pending=pendingPurchases().filter(row=>row.payload?.transaction_id!==payload.transaction_id);
+      pending.push({payload,providers,at:Date.now()});
+      sessionStorage.setItem(PENDING_KEY,JSON.stringify(pending.slice(-20)));
+      flushPendingPurchases();return true;
+    }catch{return false}
   }
-
-  function cartValue(){try{return (cart||[]).reduce((sum,item)=>sum+(Number(item.price)||0)*(Number(item.qty)||1),0)}catch{return 0}}
-  function itemPayload(kind,entity,qty=1){return{content_id:contentId(kind,entity.id),item_id:contentId(kind,entity.id),item_name:entityName(kind,entity),item_category:kind,value:(Number(entity.price)||0)*qty,currency:'CAD',quantity:qty}}
+  function itemPayload(kind,entity,qty=1){return{content_id:contentId(kind,entity.id),item_id:contentId(kind,entity.id),content_category:kind,value:(Number(entity.price)||0)*qty,currency:'CAD',quantity:qty}}
+  function trackEntityView(kind,entity){
+    if(!entity)return;
+    const key=kind+':'+entity.id+':'+location.pathname+':'+location.hash;
+    if(seenViews.has(key))return;
+    const result=track(kind==='event'?'view_event':'view_item',itemPayload(kind,entity));
+    if(result?.delivered?.length)seenViews.add(key);
+  }
+  function trackCurrentLanding(){
+    const route=typeof artyRoute==='function'?artyRoute():location.hash;
+    const match=route.match(/^#\/(product|event)\/(\d+)/);
+    if(match){const list=match[1]==='event'?allEvents:allKits;trackEntityView(match[1],(list||[]).find(item=>String(item.id)===match[2]));}
+  }
 
   function wrapSiteEvents(){
     if(window.__ARTY_MARKETING_WRAPPED__)return;window.__ARTY_MARKETING_WRAPPED__=true;
-    if(typeof window.renderProductPage==='function'){const original=window.renderProductPage;window.renderProductPage=async function(id,...rest){const result=await original.call(this,id,...rest),entity=(allKits||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('product',entity);const key=`product:${id}:${location.pathname}:${location.hash}`;if(!seenViews.has(key)){seenViews.add(key);track('view_item',itemPayload('product',entity))}}return result}}
-    if(typeof window.renderEventPage==='function'){const original=window.renderEventPage;window.renderEventPage=function(id,...rest){const result=original.call(this,id,...rest),entity=(allEvents||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('event',entity);const key=`event:${id}:${location.pathname}:${location.hash}`;if(!seenViews.has(key)){seenViews.add(key);track('view_event',itemPayload('event',entity))}}return result}}
-    if(typeof window.addToCart==='function'){const original=window.addToCart;window.addToCart=function(id,...rest){const before=window.ARTYPurchase?.cartQuantityForKit?.(cart,id)||0,result=original.call(this,id,...rest),after=window.ARTYPurchase?.cartQuantityForKit?.(cart,id)||0,entity=(allKits||[]).find(item=>String(item.id)===String(id));if(result!==false&&entity&&after>before)track('add_to_cart',itemPayload('product',entity,after-before));return result}}
-    if(typeof window.confirmBooking==='function'){const original=window.confirmBooking;window.confirmBooking=function(...args){const eid=document.getElementById('bookingModal')?.dataset.eid,entity=(allEvents||[]).find(item=>String(item.id)===String(eid)),before=window.ARTYPurchase?.cartQuantityForEvent?.(cart,eid)||0,result=original.apply(this,args),after=window.ARTYPurchase?.cartQuantityForEvent?.(cart,eid)||0;if(entity&&after>before)track('add_to_cart',itemPayload('event',entity,after-before));return result}}
-    if(typeof window.goToCheckout==='function'){const original=window.goToCheckout;window.goToCheckout=function(...args){if(Array.isArray(cart)&&cart.length)track('begin_checkout',{value:cartValue(),currency:'CAD',items:cart.map(item=>({item_id:item.kitId?contentId('product',item.kitId):item.eventId?contentId('event',item.eventId):String(item.id),item_name:item.name,price:Number(item.price)||0,quantity:Number(item.qty)||1}))});return original.apply(this,args)}}
+    if(typeof window.renderProductPage==='function'){const original=window.renderProductPage;window.renderProductPage=async function(id,...rest){const result=await original.call(this,id,...rest),entity=(allKits||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('product',entity);trackEntityView('product',entity)}return result}}
+    if(typeof window.renderEventPage==='function'){const original=window.renderEventPage;window.renderEventPage=function(id,...rest){const result=original.call(this,id,...rest),entity=(allEvents||[]).find(item=>String(item.id)===String(id));if(entity){updateDocumentMeta('event',entity);trackEntityView('event',entity)}return result}}
+    if(typeof window.addToCart==='function'){const original=window.addToCart;window.addToCart=function(id,...rest){const before=clone(cart),result=original.call(this,id,...rest),payload=window.ARTYPurchase.addedCartPayload(before,cart,'product',id);if(result!==false&&payload.num_items)track('add_to_cart',payload);return result}}
+    if(typeof window.confirmBooking==='function'){const original=window.confirmBooking;window.confirmBooking=function(...args){const eid=document.getElementById('bookingModal')?.dataset.eid,before=clone(cart),result=original.apply(this,args),payload=window.ARTYPurchase.addedCartPayload(before,cart,'event',eid);if(payload.num_items)track('add_to_cart',payload);return result}}
+    if(typeof window.goToCheckout==='function'){const original=window.goToCheckout;window.goToCheckout=function(...args){const payload=window.ARTYPurchase.cartPayload(cart);if(payload.num_items)track('begin_checkout',payload);return original.apply(this,args)}}
+
   }
 
 
@@ -279,10 +331,27 @@
     const panel=document.getElementById('adminMarketingPanel');if(!panel)return;const destinations=campaignDestinations();
     panel.innerHTML=`<div class="marketing-admin-head"><div><span>Acquisition & mesure</span><h3>Marketing</h3><p>Préparez les liens publicitaires, les aperçus sociaux, l’attribution des ventes et les futures connexions GA4 / Meta.</p></div><span class="marketing-ready-badge">Infrastructure prête</span></div>
     <div class="marketing-admin-grid"><section class="admin-form-card" data-marketing-area="seo"><div class="admin-form-head"><div><h3>Configuration du site</h3><p>Ces valeurs contrôlent les liens canoniques et les aperçus partagés.</p></div></div><div class="form-group"><label>URL officielle</label><input id="marketingSiteUrl" value="${safe(config.siteUrl)}"></div><div class="form-group"><label>Titre par défaut</label><input id="marketingDefaultTitle" value="${safe(config.defaultTitle)}"></div><div class="form-group"><label>Description par défaut</label><textarea id="marketingDefaultDescription" rows="3">${safe(config.defaultDescription)}</textarea></div><div class="form-group"><label>Image sociale par défaut</label><input id="marketingDefaultImage" value="${safe(config.defaultSocialImage)}"></div></section>
-    <section class="admin-form-card" data-marketing-area="tracking"><div class="admin-form-head"><div><h3>Google & Meta</h3><p>Vous pouvez enregistrer les identifiants maintenant ou plus tard. Rien ne se charge tant que l’outil n’est pas activé et accepté par le visiteur.</p></div></div><div class="form-row"><div class="form-group"><label>GA4 Measurement ID</label><input id="marketingGa4Id" value="${safe(config.analytics.ga4.measurementId||'')}" placeholder="G-XXXXXXXXXX"></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingGa4Enabled" ${config.analytics.ga4.enabled?'checked':''}> Activer GA4</label></div><div class="form-row"><div class="form-group"><label>Meta Pixel ID</label><input id="marketingMetaId" value="${safe(config.analytics.meta.pixelId||'')}" placeholder="123456789..."></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingMetaEnabled" ${config.analytics.meta.enabled?'checked':''}> Activer Meta Pixel</label></div><div class="form-group"><label>Google Search Console — balise de vérification</label><input id="marketingGoogleVerification" value="${safe(config.verification.google||'')}" placeholder="Valeur content de la balise Google"></div><div class="form-group"><label>Meta — vérification du domaine</label><input id="marketingFacebookVerification" value="${safe(config.verification.facebook||'')}" placeholder="Valeur content de la balise Meta"></div><div class="marketing-note">Meta Conversions API utilisera plus tard un jeton sécurisé côté serveur (Render). Le jeton ne sera jamais placé dans le navigateur ou dans cette page Admin.</div></section></div>
+    <section class="admin-form-card" data-marketing-area="tracking"><div class="admin-form-head"><div><h3>Google & Meta</h3><p>Vous pouvez enregistrer les identifiants maintenant ou plus tard. Rien ne se charge tant que l’outil n’est pas activé et accepté par le visiteur.</p></div></div><div class="form-row"><div class="form-group"><label>GA4 Measurement ID</label><input id="marketingGa4Id" value="${safe(config.analytics.ga4.measurementId||'')}" placeholder="G-XXXXXXXXXX"></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingGa4Enabled" ${config.analytics.ga4.enabled?'checked':''}> Activer GA4</label></div><div class="form-row"><div class="form-group"><label>Meta Pixel ID</label><input id="marketingMetaId" value="${safe(config.analytics.meta.pixelId||'')}" placeholder="123456789..."></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingMetaEnabled" ${config.analytics.meta.enabled?'checked':''}> Activer Meta Pixel</label></div><div class="form-group"><label>Google Search Console — balise de vérification</label><input id="marketingGoogleVerification" value="${safe(config.verification.google||'')}" placeholder="Valeur content de la balise Google"></div><div class="form-group"><label>Meta — vérification du domaine</label><input id="marketingFacebookVerification" value="${safe(config.verification.facebook||'')}" placeholder="Valeur content de la balise Meta"></div><div class="marketing-note">Meta Conversions API utilise un jeton sécurisé côté serveur (Render). Le jeton ne sera jamais placé dans le navigateur ou dans cette page Admin.</div></section></div>
     <section class="admin-form-card marketing-campaign-card" data-marketing-area="campaignLinks"><div class="admin-form-head"><div><h3>Générateur de lien de campagne</h3><p>Créez un lien de suivi vers une page ARTY. La destination choisit la page à ouvrir; le nom de campagne sert seulement à reconnaître les résultats dans vos statistiques.</p></div></div><div class="form-row"><div class="form-group"><label>Destination</label><select id="marketingCampaignDestination">${destinations.map((item,index)=>`<option value="${safe(item.url)}" ${index===0?'selected':''}>${safe(item.label)}</option>`).join('')}</select></div><div class="form-group"><label>Plateforme / source</label><input id="marketingCampaignSource" value="facebook" placeholder="facebook, instagram, google, email"></div></div><div class="form-row"><div class="form-group"><label>Type de trafic</label><input id="marketingCampaignMedium" value="paid_social" placeholder="paid_social, organic_social, email"></div><div class="form-group"><label>Nom de campagne (suivi interne)</label><input id="marketingCampaignName" placeholder="art_brunch_octobre"></div><div class="form-group"><label>Contenu (optionnel)</label><input id="marketingCampaignContent" placeholder="publication_01"></div></div><div class="marketing-note">Le nom de campagne ne change jamais la page de destination. Il sert uniquement à identifier la campagne dans les statistiques.</div><div class="marketing-campaign-output"><input id="marketingCampaignOutput" readonly><button type="button" class="btn btn-ghost btn-sm" onclick="ARTYMarketing.openCampaign()">Tester le lien</button><button type="button" class="btn btn-orange btn-sm" onclick="ARTYMarketing.copyCampaign()">Copier</button></div></section>
     <section class="admin-form-card" data-marketing-area="seo"><div class="admin-form-head"><div><h3>Pages prêtes pour la publicité</h3><p>Chaque produit, événement et catégorie possède un lien public stable, un identifiant marketing et des métadonnées personnalisables.</p></div></div>${pageEntities().map(group=>`<div class="marketing-page-group"><h4>${safe(group.title)}</h4>${group.items.map(entity=>marketingRow(group.kind,entity)).join('')||'<p class="admin-muted">Aucun élément.</p>'}</div>`).join('')}</section>
     <div class="marketing-admin-save"><button type="button" class="btn btn-orange" onclick="saveAdminMarketing()">Sauvegarder le marketing</button></div>`;
+    if(currentUser?.role==='admin'){
+      const button=document.createElement('button');
+      button.type='button';button.className='btn btn-orange';
+      const en=typeof I18n!=='undefined'&&I18n.language?.()==='en';
+      button.textContent=en?'Test Meta for 15 minutes':'Tester Meta pendant 15 minutes';
+      button.onclick=async()=>{
+        if(!currentConsent().marketing)return alert(en?'Accept marketing cookies first.':'Acceptez d’abord les témoins marketing.');
+        button.disabled=true;
+        try{
+          const reply=await artyFetch('/api/admin/marketing/meta-test',{method:'POST',headers:authH(),body:'{}'});
+          if(!reply.ok)throw Error();
+          sessionStorage.setItem('arty_meta_test_until',String((await reply.json()).until));
+          location.assign('/');
+        }catch{button.disabled=false;alert(en?'Test unavailable. Check the Pixel and Render settings.':'Test indisponible. Vérifiez le pixel et les paramètres Render.');}
+      };
+      panel.querySelector('[data-marketing-area="tracking"] .marketing-note')?.append(' ',button);
+    }
     window.ARTYAdminContent?.decorateMarketing(panel,view);
     injectStyles();['marketingCampaignDestination','marketingCampaignSource','marketingCampaignMedium','marketingCampaignName','marketingCampaignContent'].forEach(id=>document.getElementById(id)?.addEventListener('input',updateCampaignOutput));document.getElementById('marketingCampaignDestination')?.addEventListener('change',updateCampaignOutput);updateCampaignOutput();
   };
@@ -322,7 +391,7 @@
   const originalAdminLoad=window.loadAdminData;if(typeof originalAdminLoad==='function')window.loadAdminData=async function(...args){const result=await originalAdminLoad.apply(this,args);ensureAdminScaffold();return result};
 
   window.ARTYMarketing={
-    track,analyticsEnabled:()=>!isPrivateRoute()&&currentConsent().analytics,registerChoice:()=>serverChoice,
+    track,hasPendingPurchase:()=>pendingPurchases().length>0,analyticsEnabled:()=>!isPrivateRoute()&&currentConsent().analytics,registerChoice:()=>serverChoice,
     contentId,publicUrl:(kind,id)=>{const list=kind==='event'?allEvents:kind==='collection'||kind==='category'?allCategories:allKits;const entity=(list||[]).find(item=>String(item.id)===String(id));return entity?visitorUrl(kind,entity):''},getAttribution:orderAttribution,
     copy:async value=>{try{await navigator.clipboard.writeText(value);showToast?.('Lien copié','success')}catch{prompt('Copier le lien',value)}},
     copyCampaign:()=>{updateCampaignOutput();const value=document.getElementById('marketingCampaignOutput')?.value||'';return window.ARTYMarketing.copy(value)},
@@ -345,7 +414,7 @@
     if(choice.marketing)captureAttribution();
     interceptOrderAttribution();wrapSiteEvents();
     await loadMarketingConfig(false);
-    injectStyles();showConsentIfNeeded();startProviders();track('page_view');
+    injectStyles();showConsentIfNeeded();startProviders();track('page_view');trackCurrentLanding();flushPendingPurchases();
     if(location.hash==='#privacy-preferences')window.ARTYMarketing.openConsent();
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,0));else setTimeout(init,0);
@@ -355,7 +424,7 @@
     const choice=currentConsent();
     clearOptionalKeys(choice);
     registerConsent(choice);
-    startProviders();
+    startProviders();flushPendingPurchases();
   });
-  window.addEventListener('hashchange',()=>setTimeout(()=>track('page_view',{page_title:document.title,page_location:`${location.origin}${location.pathname}${location.hash}`}),80));
+  window.addEventListener('hashchange',()=>setTimeout(()=>{startProviders();track('page_view');trackCurrentLanding();flushPendingPurchases();},80));
 })();

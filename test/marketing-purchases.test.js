@@ -50,8 +50,8 @@ test('helper loads before marketing client and tracking requires a paid Stripe c
   assert.match(source,/path==='\/api\/stripe\/confirm-order'/);
   assert.match(source,/response\.clone\(\)\.json\(\)/);
   assert.match(source,/buildPurchasePayload\?\.\(order\)/);
-  assert.match(source,/track\('purchase',payload\)/);
-  assert.match(source,/if\(!metaReady&&!gaReady\)return false/);
+  assert.match(source,/track\('purchase',payload,wanted\)/);
+  assert.match(source,/if\(!providers\.length\)return false/);
 });
 
 test('cart quantity handles configured kit IDs, normal IDs, and ticket IDs without collisions',()=>{
@@ -82,6 +82,34 @@ test('only one marketing client is included and admin fix runs after it',()=>{
   assert.doesNotMatch(loader,/marketing-admin-fix\.js/);
   assert.ok(html.indexOf('marketing-client.js')<html.indexOf('marketing-admin-fix.js'));
   const client=fs.readFileSync(path.join(__dirname,'..','public','marketing-client.js'),'utf8');
-  assert.match(client,/cartQuantityForKit\?\.\(cart,id\)/);
-  assert.match(client,/cartQuantityForEvent\?\.\(cart,eid\)/);
+  assert.match(client,/addedCartPayload\(before,cart,'product',id\)/);
+  assert.match(client,/addedCartPayload\(before,cart,'event',eid\)/);
+});
+
+test('actual configured cart additions and checkout carry correct Meta prices and IDs',()=>{
+  const {addedCartPayload,cartPayload,metaPayload}=require('../public/marketing-purchase-core');
+  const one={id:'kit-4-xl-easel',type:'kit',customData:{kitId:4},qty:1,price:32.99,name:'Private customer text'};
+  const two={...one,qty:3};
+  const ticket={id:'event-ticket-8',type:'event-ticket',customData:{eventId:8},qty:1,price:50};
+  const added=metaPayload(addedCartPayload([one],[two],'product',4));
+  assert.equal(added.value,65.98);
+  assert.equal(added.num_items,2);
+  assert.deepEqual(added.content_ids,['ARTY-PRODUCT-4']);
+  const checkout=metaPayload(cartPayload([two,ticket]));
+  assert.equal(checkout.value,148.97);
+  assert.equal(checkout.num_items,4);
+  assert.deepEqual(checkout.content_ids,['ARTY-PRODUCT-4','ARTY-EVENT-8']);
+  assert.doesNotMatch(JSON.stringify(checkout),/Private customer text/);
+});
+test('purchase Meta parameters retain stable order ID and all catalog items',()=>{
+  const {metaPayload}=require('../public/marketing-purchase-core');
+  const payload=buildPurchasePayload(order({items:[{type:'kit',id:'12',qty:2,price:19.98},{type:'kit',id:'15',qty:1,price:24.99}]}));
+  const event=metaPayload(payload);
+  assert.equal(event.order_id,'ARTY-PAID-001');
+  assert.equal(event.value,67.79);
+  assert.equal(event.currency,'CAD');
+  assert.deepEqual(event.content_ids,['ARTY-PRODUCT-12','ARTY-PRODUCT-15']);
+  assert.equal(event.num_items,3);
+  assert.equal(event.contents.length,2);
+  assert.equal(buildPurchasePayload(order({paymentEnvironment:undefined})),null);
 });
