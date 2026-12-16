@@ -115,7 +115,12 @@ function installExtensionRoutes(app){
   app.get('/api/commerce-config',(req,res)=>res.json(getCommerceConfig()));
   app.get('/api/admin/commerce-config',adminOnly,(req,res)=>res.json(getCommerceConfig()));
   app.put('/api/admin/commerce-config',adminOnly,(req,res)=>{const db=readDb(),config=commerceCore.normalizeCommerceConfig(req.body||{});db.commerceConfig=config;writeDb(db);res.json({success:true,config})});
-  app.get('/api/marketing-config',(req,res)=>res.json(getMarketingConfig()));
+  const conversions=require('./meta-conversions');
+  app.get('/api/marketing-config',(req,res)=>{
+    const config=getMarketingConfig();
+    config.analytics.meta.serverEvents=conversions.enabled(config);
+    res.json(config);
+  });
   app.get('/api/admin/marketing-config',adminOnly,(req,res)=>res.json(getMarketingConfig()));
   app.put('/api/admin/marketing-config',adminOnly,(req,res)=>{const db=readDb(),config=marketingCore.normalizeMarketingConfig(req.body||{});db.marketingConfig=config;writeDb(db);res.json({success:true,config})});
   app.patch('/api/admin/marketing-config',adminOnly,(req,res)=>{

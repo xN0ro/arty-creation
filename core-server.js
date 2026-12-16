@@ -32,6 +32,7 @@ const {resolveProductConfiguration}=require('./product-configuration');
 const projects=require('./crm-projects');
 const about = require('./about-page');
 const privacyConsent = require('./privacy-consent');
+const metaConversions = require('./meta-conversions');
 const legal = require('./legal-register');
 const agreements = require('./agreement-documents');
 const legalRoutes = require('./legal-routes');
@@ -1648,6 +1649,9 @@ app.post('/api/stripe/confirm-order', optionalAuth, async (req, res) => {
     const syncedOrder = syncOrderFromStripePaymentIntent(db, pi, 'client-confirm');
     if (!syncedOrder) return res.status(409).json({error:I18n.t('Paiement non associé à cette commande')});
     writeDB(db);
+    if (pi.status === 'succeeded' && pi.livemode === true && stripeState.canFulfill(syncedOrder)) {
+      void metaConversions.confirmed(req, db.marketingConfig, syncedOrder);
+    }
     const delivery = stripeState.canFulfill(syncedOrder) ? await deliverPaidOrderCommunications(syncedOrder.id, 'stripe-confirmation') : { status:'not_paid', tickets:[] };
     const latestDB = readDB();
     const updated = (latestDB.orders || []).find(o => String(o.id) === orderId) || order;
@@ -3803,6 +3807,19 @@ async function uploadProductImage(req, res) {
 }
 app.post('/api/admin/product-images', adminOnly, uploadProductImage);
 app.post('/api/privacy/preferences',privacyConsent.savePreferences);
+app.post('/api/admin/marketing/meta-test', fullAdminOnly, (req,res)=>{
+  if (!req.get('authorization') || !req.is('application/json')) return res.sendStatus(403);
+  const until=metaConversions.startTest(req.session,readDB().marketingConfig);
+  if (!until) return res.sendStatus(409);
+  res.set('Cache-Control','no-store').json({until});
+});
+app.post('/api/marketing/meta-events',optionalAuth,(req,res)=>{
+  if(req.is('application/json') && req.get('sec-fetch-site')==='same-origin' &&
+     Number(req.get('content-length'))<=16384){
+    try { void metaConversions.storefront(req,()=>readDB().marketingConfig); } catch {}
+  }
+  res.sendStatus(204);
+});
 app.get('/api/site-content/about/teaser', (req, res) => {
   const sections = about.staticAboutSections();
   res.set('Cache-Control','no-cache').json({ html:about.renderTeaser(sections,req.locale) });

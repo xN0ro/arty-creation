@@ -179,6 +179,10 @@
     providersStarted=providersStarted||!!document.querySelector('script[data-arty-ga4]')||!!window.fbq?.__artyInitialized;
   }
   function metaEventName(name){return({page_view:'PageView',view_item:'ViewContent',view_event:'ViewContent',add_to_cart:'AddToCart',begin_checkout:'InitiateCheckout',lead:'Lead',purchase:'Purchase'})[name]||''}
+  function testingMeta(){
+    try{return Number(sessionStorage.getItem('arty_meta_test_until'))>Date.now()&&currentUser?.role==='admin';}
+    catch{return false}
+  }
   function track(name,payload={},only=null){
     const consent=currentConsent();
     if(isPrivateRoute()||(!consent.analytics&&!consent.marketing))return null;
@@ -196,6 +200,14 @@
     const metaName=metaEventName(name);
     if(metaName&&consent.marketing&&(!only||only.includes('meta'))&&config.analytics.meta.enabled&&window.fbq?.__artyInitialized){
       const metaPayload=window.ARTYPurchase.metaPayload(payload);
+      if((config.analytics.meta.serverEvents||testingMeta()) && ['PageView','ViewContent','AddToCart','InitiateCheckout'].includes(metaName)){
+        serverChoice.then(()=>{
+          if(!currentConsent().marketing)return;
+          return fetch('/api/marketing/meta-events',{method:'POST',keepalive:true,referrerPolicy:'no-referrer',
+            headers:testingMeta()?authH():{'Content-Type':'application/json'},
+            body:JSON.stringify({name:metaName,id:event.arty_event_id,data:metaPayload})});
+        }).catch(()=>{});
+      }
       window.fbq('track',metaName,metaPayload,{eventID:event.arty_event_id});delivered.push('meta');
     }
     return {...event,delivered};
@@ -319,10 +331,27 @@
     const panel=document.getElementById('adminMarketingPanel');if(!panel)return;const destinations=campaignDestinations();
     panel.innerHTML=`<div class="marketing-admin-head"><div><span>Acquisition & mesure</span><h3>Marketing</h3><p>Préparez les liens publicitaires, les aperçus sociaux, l’attribution des ventes et les futures connexions GA4 / Meta.</p></div><span class="marketing-ready-badge">Infrastructure prête</span></div>
     <div class="marketing-admin-grid"><section class="admin-form-card" data-marketing-area="seo"><div class="admin-form-head"><div><h3>Configuration du site</h3><p>Ces valeurs contrôlent les liens canoniques et les aperçus partagés.</p></div></div><div class="form-group"><label>URL officielle</label><input id="marketingSiteUrl" value="${safe(config.siteUrl)}"></div><div class="form-group"><label>Titre par défaut</label><input id="marketingDefaultTitle" value="${safe(config.defaultTitle)}"></div><div class="form-group"><label>Description par défaut</label><textarea id="marketingDefaultDescription" rows="3">${safe(config.defaultDescription)}</textarea></div><div class="form-group"><label>Image sociale par défaut</label><input id="marketingDefaultImage" value="${safe(config.defaultSocialImage)}"></div></section>
-    <section class="admin-form-card" data-marketing-area="tracking"><div class="admin-form-head"><div><h3>Google & Meta</h3><p>Vous pouvez enregistrer les identifiants maintenant ou plus tard. Rien ne se charge tant que l’outil n’est pas activé et accepté par le visiteur.</p></div></div><div class="form-row"><div class="form-group"><label>GA4 Measurement ID</label><input id="marketingGa4Id" value="${safe(config.analytics.ga4.measurementId||'')}" placeholder="G-XXXXXXXXXX"></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingGa4Enabled" ${config.analytics.ga4.enabled?'checked':''}> Activer GA4</label></div><div class="form-row"><div class="form-group"><label>Meta Pixel ID</label><input id="marketingMetaId" value="${safe(config.analytics.meta.pixelId||'')}" placeholder="123456789..."></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingMetaEnabled" ${config.analytics.meta.enabled?'checked':''}> Activer Meta Pixel</label></div><div class="form-group"><label>Google Search Console — balise de vérification</label><input id="marketingGoogleVerification" value="${safe(config.verification.google||'')}" placeholder="Valeur content de la balise Google"></div><div class="form-group"><label>Meta — vérification du domaine</label><input id="marketingFacebookVerification" value="${safe(config.verification.facebook||'')}" placeholder="Valeur content de la balise Meta"></div><div class="marketing-note">Meta Conversions API utilisera plus tard un jeton sécurisé côté serveur (Render). Le jeton ne sera jamais placé dans le navigateur ou dans cette page Admin.</div></section></div>
+    <section class="admin-form-card" data-marketing-area="tracking"><div class="admin-form-head"><div><h3>Google & Meta</h3><p>Vous pouvez enregistrer les identifiants maintenant ou plus tard. Rien ne se charge tant que l’outil n’est pas activé et accepté par le visiteur.</p></div></div><div class="form-row"><div class="form-group"><label>GA4 Measurement ID</label><input id="marketingGa4Id" value="${safe(config.analytics.ga4.measurementId||'')}" placeholder="G-XXXXXXXXXX"></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingGa4Enabled" ${config.analytics.ga4.enabled?'checked':''}> Activer GA4</label></div><div class="form-row"><div class="form-group"><label>Meta Pixel ID</label><input id="marketingMetaId" value="${safe(config.analytics.meta.pixelId||'')}" placeholder="123456789..."></div><label class="catalog-check marketing-enable"><input type="checkbox" id="marketingMetaEnabled" ${config.analytics.meta.enabled?'checked':''}> Activer Meta Pixel</label></div><div class="form-group"><label>Google Search Console — balise de vérification</label><input id="marketingGoogleVerification" value="${safe(config.verification.google||'')}" placeholder="Valeur content de la balise Google"></div><div class="form-group"><label>Meta — vérification du domaine</label><input id="marketingFacebookVerification" value="${safe(config.verification.facebook||'')}" placeholder="Valeur content de la balise Meta"></div><div class="marketing-note">Meta Conversions API utilise un jeton sécurisé côté serveur (Render). Le jeton ne sera jamais placé dans le navigateur ou dans cette page Admin.</div></section></div>
     <section class="admin-form-card marketing-campaign-card" data-marketing-area="campaignLinks"><div class="admin-form-head"><div><h3>Générateur de lien de campagne</h3><p>Créez un lien de suivi vers une page ARTY. La destination choisit la page à ouvrir; le nom de campagne sert seulement à reconnaître les résultats dans vos statistiques.</p></div></div><div class="form-row"><div class="form-group"><label>Destination</label><select id="marketingCampaignDestination">${destinations.map((item,index)=>`<option value="${safe(item.url)}" ${index===0?'selected':''}>${safe(item.label)}</option>`).join('')}</select></div><div class="form-group"><label>Plateforme / source</label><input id="marketingCampaignSource" value="facebook" placeholder="facebook, instagram, google, email"></div></div><div class="form-row"><div class="form-group"><label>Type de trafic</label><input id="marketingCampaignMedium" value="paid_social" placeholder="paid_social, organic_social, email"></div><div class="form-group"><label>Nom de campagne (suivi interne)</label><input id="marketingCampaignName" placeholder="art_brunch_octobre"></div><div class="form-group"><label>Contenu (optionnel)</label><input id="marketingCampaignContent" placeholder="publication_01"></div></div><div class="marketing-note">Le nom de campagne ne change jamais la page de destination. Il sert uniquement à identifier la campagne dans les statistiques.</div><div class="marketing-campaign-output"><input id="marketingCampaignOutput" readonly><button type="button" class="btn btn-ghost btn-sm" onclick="ARTYMarketing.openCampaign()">Tester le lien</button><button type="button" class="btn btn-orange btn-sm" onclick="ARTYMarketing.copyCampaign()">Copier</button></div></section>
     <section class="admin-form-card" data-marketing-area="seo"><div class="admin-form-head"><div><h3>Pages prêtes pour la publicité</h3><p>Chaque produit, événement et catégorie possède un lien public stable, un identifiant marketing et des métadonnées personnalisables.</p></div></div>${pageEntities().map(group=>`<div class="marketing-page-group"><h4>${safe(group.title)}</h4>${group.items.map(entity=>marketingRow(group.kind,entity)).join('')||'<p class="admin-muted">Aucun élément.</p>'}</div>`).join('')}</section>
     <div class="marketing-admin-save"><button type="button" class="btn btn-orange" onclick="saveAdminMarketing()">Sauvegarder le marketing</button></div>`;
+    if(currentUser?.role==='admin'){
+      const button=document.createElement('button');
+      button.type='button';button.className='btn btn-orange';
+      const en=typeof I18n!=='undefined'&&I18n.language?.()==='en';
+      button.textContent=en?'Test Meta for 15 minutes':'Tester Meta pendant 15 minutes';
+      button.onclick=async()=>{
+        if(!currentConsent().marketing)return alert(en?'Accept marketing cookies first.':'Acceptez d’abord les témoins marketing.');
+        button.disabled=true;
+        try{
+          const reply=await artyFetch('/api/admin/marketing/meta-test',{method:'POST',headers:authH(),body:'{}'});
+          if(!reply.ok)throw Error();
+          sessionStorage.setItem('arty_meta_test_until',String((await reply.json()).until));
+          location.assign('/');
+        }catch{button.disabled=false;alert(en?'Test unavailable. Check the Pixel and Render settings.':'Test indisponible. Vérifiez le pixel et les paramètres Render.');}
+      };
+      panel.querySelector('[data-marketing-area="tracking"] .marketing-note')?.append(' ',button);
+    }
     window.ARTYAdminContent?.decorateMarketing(panel,view);
     injectStyles();['marketingCampaignDestination','marketingCampaignSource','marketingCampaignMedium','marketingCampaignName','marketingCampaignContent'].forEach(id=>document.getElementById(id)?.addEventListener('input',updateCampaignOutput));document.getElementById('marketingCampaignDestination')?.addEventListener('change',updateCampaignOutput);updateCampaignOutput();
   };
