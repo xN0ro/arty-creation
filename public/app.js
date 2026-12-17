@@ -1017,7 +1017,8 @@ function showCheckoutAgreementError(message){
   error.textContent=message;
   error.hidden=false;
   checkbox.setAttribute('aria-invalid','true');
-  checkbox.focus();
+  checkbox.focus({preventScroll:true});
+  checkbox.scrollIntoView({block:'center',behavior:'instant'});
 }
 
 async function placeOrder(){
