@@ -7,6 +7,7 @@ const { I18n, catalog, withLocale } = require('./localization');
 const lifecycle = require('./event-lifecycle');
 const ticketPricing = require('./public/ticket-pricing-core');
 const productsUI = require('./public/product-storefront');
+const { merchantFeed } = require('./google-merchant-feed');
 const aboutPage = require('./about-page');
 const { normalizeCommerceConfig } = require('./commerce-core');
 
@@ -270,6 +271,11 @@ function pageHtml(config, kind, rawEntity, urlPath, language, products, events, 
   const meta = pages[language];
   const entity = catalog(rawEntity, language);
   const schema = schemaFor(config, kind, entity, rawEntity, meta, language);
+  if (kind === 'product' && query.get('size') && query.get('size') === entity.defaultSizeId) {
+    const variantUrl = new URL(meta.url);
+    variantUrl.searchParams.set('size',entity.defaultSizeId);
+    schema.url = schema.offers.url = variantUrl.href;
+  }
   const landing = { kind, id:entity?.id, path:urlPath, pages };
   if (shop) landing.shop=shop;
   if (kind === 'event' && lifecycle.eventIsFinished(entity)) landing.pastEvent = rawEntity;
@@ -351,7 +357,14 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
 
     return withLocale(language, () => {
       const products = ['home','catalog','collection','product'].includes(kind) ? getPublicKits(db) : [];
-      if (kind === 'product') entity = withProductTutorials(products.find(kit => kit.id === entity.id),getTutorialIndex());
+      if (kind === 'product') {
+        const product = products.find(kit => kit.id === entity.id);
+        if (!product) return res.status(404).type('text').send(language === 'en' ? 'Page not found' : 'Page introuvable');
+        entity = withProductTutorials(product,getTutorialIndex());
+        // Scope the preselection to this page, including its JSON-LD and initial browser data.
+        const size = productsUI.variants(product).find(option => option.id === query.get('size'));
+        if (size) entity = { ...entity, defaultSizeId:size.id };
+      }
       if (kind === 'event') entity = publicEventView(entity, config);
       const events = kind === 'events' ? getPublicEvents(db) : [];
       let shop;
@@ -373,6 +386,18 @@ function installStorefrontPages(app, { readDB, getPublicKits, getPublicEvents, p
   for (const [urlPath, kind] of Object.entries(HUBS)) register(urlPath, kind);
   app.get(['/about','/en/about','/fr/about'], (req,res)=>serve('about',req,res));
   for (const [urlPath, kind] of Object.entries(DETAILS)) register(urlPath + '/:slug', kind);
+  app.get('/google-merchant-feed.tsv', (_req, res) => {
+    res.set('Cache-Control','no-store').set('X-Robots-Tag','noindex').type('text/plain');
+    try {
+      const db = readDB();
+      const config = marketing.normalizeMarketingConfig(db.marketingConfig);
+      const feed = withLocale('en', () => merchantFeed(getPublicKits(db), config.siteUrl));
+      res.set('Content-Language','en-CA').send(feed);
+    } catch (error) {
+      console.error('Merchant feed unavailable:',error.message);
+      res.status(503).send('Product feed temporarily unavailable');
+    }
+  });
   app.get('/sitemap.xml', (_req, res) => {
     const db = readDB();
     const config = marketing.normalizeMarketingConfig(db.marketingConfig);
