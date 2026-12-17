@@ -170,7 +170,12 @@
     };
     const fb=click('fbclid');
     if(fb&&config.analytics.meta.enabled&&location.protocol==='https:'){
-      try{document.cookie='_fbc=fb.1.'+Date.now()+'.'+fb+'; Path=/; Max-Age=7776000; SameSite=Lax; Secure';}catch{}
+      try{
+        const saved=/(?:^|;\s*)_fbc=fb\.\d\.(\d{13})\.([A-Za-z0-9_-]{8,300})(?:;|$)/.exec(document.cookie);
+        const age=saved?Date.now()-Number(saved[1]):-1;
+        if(saved?.[2]!==fb||age<0||age>7776000000)
+          document.cookie='_fbc=fb.1.'+Date.now()+'.'+fb+'; Path=/; Max-Age=7776000; SameSite=Lax; Secure';
+      }catch{}
     }
     if(choice.analytics&&config.analytics.ga4.enabled){
       const landing=new URL(url.pathname,url.origin);
@@ -181,14 +186,29 @@
       if(landing.search)googleLanding=landing.href;
     }
   }
+  // Preserve the public section jump even if the storefront router starts later.
+  // No free-form or repeated section values may reach advertising scripts.
+  function publicEventSection(url){
+    if(!/^\/(?:en\/)?events\/?$/.test(url.pathname))return '';
+    const sections=url.searchParams.getAll('section');
+    return sections.length===1&&['options','team','calendar','occasions'].includes(sections[0])?sections[0]:'';
+  }
+  function safeTagLocation(){
+    if(location.hash||isPrivateRoute())return false;
+    if(!location.search)return true;
+    const section=publicEventSection(new URL(location.href));
+    return !!section&&location.search==='?section='+section;
+  }
   function cleanAdvertisingUrl(){
     if(isPrivateRoute()||location.hash||!location.search)return;
     const url=new URL(location.href);
     const allowed=new Set(['lang','gbraid','wbraid','gad_source','gad_campaignid','gad_adgroupid','utm_id','utm_source_platform','utm_source','utm_medium','utm_campaign','utm_term','utm_content','fbclid','gclid','msclkid']);
+    const section=publicEventSection(url);
+    if(section)allowed.add('section');
     if([...url.searchParams.keys()].some(key=>!allowed.has(key)))return;
     captureAdClick(url,currentConsent());
-    url.search='';
-    history.replaceState(history.state,'',url.href);
+    url.search=section?'?section='+section:'';
+    if(url.href!==location.href)history.replaceState(history.state,'',url.href);
   }
   function startProviders(){
     const choice=currentConsent(),privatePage=isPrivateRoute();
@@ -200,7 +220,7 @@
     if(typeof window.fbq==='function')window.fbq('consent',marketing?'grant':'revoke');
     // Do not boot vendor scripts on URLs that can contain customer or campaign data.
     if(analytics||marketing)cleanAdvertisingUrl();
-    if(!location.search && !location.hash && !privatePage){
+    if(safeTagLocation()){
       if(analytics)loadGA4();
       if(marketing)loadMeta();
     }
@@ -251,7 +271,7 @@
     try{const rows=JSON.parse(sessionStorage.getItem(PENDING_KEY)||'[]');return Array.isArray(rows)?rows:[]}catch{return []}
   }
   function flushPendingPurchases(){
-    if(isPrivateRoute()||location.search||location.hash)return;
+    if(!safeTagLocation())return;
     const consent=currentConsent();
     let seen={};
     try{seen=JSON.parse(localStorage.getItem(PURCHASES_KEY)||'{}')||{};}catch{}
@@ -268,6 +288,10 @@
     try{localStorage.setItem(PURCHASES_KEY,JSON.stringify(Object.fromEntries(Object.entries(seen).slice(-100))));sessionStorage.setItem(PENDING_KEY,JSON.stringify(remaining.slice(-20)));}catch{}
   }
   function reportConfirmedPurchase(order){
+    // Match the server's 24-hour receipt window. Old Stripe returns must
+    // not become new purchases after local storage is cleared.
+    const age=Date.now()-Date.parse(order?.paidAt);
+    if(!Number.isFinite(age)||age< -300000||age>86400000)return false;
     const payload=window.ARTYPurchase?.buildPurchasePayload?.(order);
     if(!payload)return false;
     const consent=currentConsent(),providers=[];
@@ -316,7 +340,8 @@
     const meta=choice.marketing&&config.analytics.meta.enabled;
     if(!ga&&!meta)return false;
     try{
-      sessionStorage.setItem(LEAD_KEY,JSON.stringify({reference:data.reference,at:Date.now(),ga,meta}));
+      const metaEventId=meta?data.metaEventId:undefined;
+      sessionStorage.setItem(LEAD_KEY,JSON.stringify({reference:data.reference,at:Date.now(),ga,meta,metaEventId}));
       location.replace((I18n.language()==='en'?'/en':'')+'/events');
       return true;
     }catch{try{sessionStorage.removeItem(LEAD_KEY);}catch{}return false;}
@@ -339,8 +364,10 @@
     const providers=[];
     if(receipt.ga===true)providers.push('ga');
     if(receipt.meta===true)providers.push('meta');
+    const id=receipt.metaEventId;
     receipt=null;
-    track('generate_lead',{},providers);
+    const payload=typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)?{arty_event_id:id}:{};
+    track('generate_lead',payload,providers);
   }
   function interceptOrderAttribution(){
     if(typeof window.artyFetch!=='function'||window.artyFetch.__marketingWrapped)return;const original=window.artyFetch;
@@ -351,9 +378,14 @@
         try{
           const body=JSON.parse(options.body);
           delete body.marketingAttribution;
+          delete body.metaLeadReceipt;
           if(currentConsent().marketing){
             await serverChoice;
-            if(currentConsent().marketing)body.marketingAttribution=orderAttribution();
+            if(currentConsent().marketing){
+              body.marketingAttribution=orderAttribution();
+              if(path==='/api/event-requests'&&location.hash==='#/event-builder'&&config.analytics.meta.enabled)
+                body.metaLeadReceipt=true;
+            }
           }
           options={...options,body:JSON.stringify(body)};
         }catch{}
@@ -361,7 +393,7 @@
       const response=await original.call(this,input,options);
       if(response?.ok&&method==='POST'&&path==='/api/contact')track('lead',{lead_type:'contact',currency:'CAD'});
       if(response?.ok&&method==='POST'&&path==='/api/stripe/confirm-order'){
-        try{const confirmed=await response.clone().json();if(confirmed?.success===true)reportConfirmedPurchase(confirmed.order)}catch(error){console.warn('ARTY purchase receipt:',error?.message||error)}
+        try{const confirmed=await response.clone().json();if(confirmed?.success===true&&confirmed.stripeStatus==='succeeded')reportConfirmedPurchase(confirmed.order)}catch(error){console.warn('ARTY purchase receipt:',error?.message||error)}
       }
       return response;
     };wrapped.__marketingWrapped=true;window.artyFetch=wrapped;

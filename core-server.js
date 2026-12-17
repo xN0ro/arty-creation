@@ -2903,8 +2903,9 @@ app.post('/api/event-requests', optionalAuth, async (req, res) => {
   db.eventRequests.push(request);
   crmCore.syncEventWorkflow(db, request.id, 'request_created', 'system:event-request');
   writeDB(db);
+  const metaEventId = metaConversions.acceptedLead(req, db.marketingConfig);
   const delivery = await deliverEventRequestEmails(request);
-  res.json({ success:true, reference:request.reference, emailStatus:delivery.customer });
+  res.json({ success:true, reference:request.reference, emailStatus:delivery.customer, metaEventId });
 });
 
 // Return the existing secure link only to the verified owner, never in the account listing.
