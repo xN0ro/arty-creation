@@ -6,7 +6,8 @@ const browser=await require('playwright')[engine].launch(engine==='webkit'?{}:{e
 const root=path.resolve(__dirname,'../../public');
 async function run(lang,analytics,marketing){
 const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844},locale:lang+'-CA',serviceWorkers:'block'});
-const sends=[],errors=[];let accepted=false;
+const sends=[],errors=[],requests=[];
+const metaEventId='18e20110-37cd-4aa6-83a9-89fce058d452';let accepted=false;
 page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(6500);
 await page.exposeFunction('reportTag',args=>sends.push(args));
 await page.addInitScript(({lang,analytics,marketing})=>{
@@ -18,7 +19,8 @@ await page.addInitScript(({lang,analytics,marketing})=>{
 await page.route('**/*',r=>{
  const url=new URL(r.request().url()),p=url.pathname;
  if(url.hostname!=='arty.test')return r.abort();
- if(p==='/api/event-requests')return r.fulfill(accepted?{json:{success:true,reference:'EVT-ABC123',emailStatus:'sent'}}:{status:400,json:{error:'Fixture error'}});
+ if(p==='/api/event-requests')requests.push(r.request().postDataJSON().metaLeadReceipt);
+ if(p==='/api/event-requests')return r.fulfill(accepted?{json:{success:true,metaEventId:marketing?metaEventId:undefined,reference:'EVT-ABC123',emailStatus:'sent'}}:{status:400,json:{error:'Fixture error'}});
  if(p.startsWith('/api/'))return r.fulfill({json:({'/api/config':{},'/api/marketing-config':{analytics:{ga4:{enabled:true,measurementId:'G-TEST123'},meta:{enabled:true,pixelId:'123456789',serverEvents:true}}}})[p]||[]});
  if(p.endsWith('/events'))return r.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(root,'index.html'),'utf8').replace('<head>','<head><base href="/">')});
  const f=path.join(root,p);
@@ -26,8 +28,10 @@ await page.route('**/*',r=>{
 });
 try{
 const dest='https://arty.test/'+(lang==='en'?'en/':'')+'events';
-await page.goto(dest+'?gad_source=1&gad_campaignid=99999&gclid=GoogleTest_123&fbclid=FacebookTest_123&utm_content=HiddenValue');
+await page.goto(dest+'?section=options&gad_source=1&gad_campaignid=99999&gclid=GoogleTest_123&fbclid=FacebookTest_123&utm_content=HiddenValue');
 await page.waitForFunction(()=>document.querySelector('#artyMarketingStyles')&&document.querySelector('#page-party.active'));
+if(analytics||marketing)assert.equal(page.url(),dest+'?section=options');
+assert.equal(sends.filter(x=>x[2]==='PageView').length,Number(marketing));
 const clickGa=JSON.stringify(sends.filter(x=>x[0]==='ga')).includes('GoogleTest_123');
 assert.equal(clickGa,analytics&&marketing);assert.equal((await page.context().cookies()).some(c=>c.name==='_fbc'&&c.value.endsWith('.FacebookTest_123')),marketing);
 await page.locator(lang==='en'?'.event-options-grid .event-option-card:last-child button':'.event-builder-promo-card button').tap();
@@ -42,6 +46,8 @@ await page.locator('.event-quote-success').filter({hasText:'EVT-ABC123'}).waitFo
 if(analytics||marketing){
  await page.waitForURL(dest);await page.waitForFunction(()=>document.querySelector('#artyMarketingStyles'));await page.reload();await page.waitForFunction(()=>document.querySelector('#artyMarketingStyles'));
 }
+assert.deepEqual(requests,[marketing||undefined,marketing||undefined]);
+if(marketing)assert.equal(sends.find(x=>x[2]==='Lead')?.[4]?.eventID,metaEventId);
 const count=k=>sends.filter(x=>x[2]===k).length;
 assert.equal(count('generate_lead'),Number(analytics));assert.equal(count('Lead'),Number(marketing));
 assert.doesNotMatch(JSON.stringify(sends),/EVT-ABC123|secret|Sensitive|FacebookTest|HiddenValue/i);

@@ -1,5 +1,6 @@
 'use strict';
 const {isIP}=require('node:net');
+const {randomUUID}=require('node:crypto');
 const {preferences}=require('./privacy-consent');
 const {buildPurchasePayload,metaPayload}=require('./public/marketing-purchase-core');
 
@@ -52,13 +53,13 @@ async function send(config,user,name,id,custom,code){
   const now=Date.now();
   const key=name+':'+id;
   if(recent.get(key)>now)return;
-  remember(recent,key,now+(name==='Purchase'?86400000:300000));
+  remember(recent,key,now+(['Purchase','Lead'].includes(name)?86400000:300000));
   try{
     // Never include checkout URLs, query strings, hashes or arbitrary client fields.
     const origin=new URL(config.siteUrl).origin;
     if(!origin.startsWith('https://'))throw Error();
     const event={event_name:name,event_time:Math.floor(now/1000),event_id:id,
-      action_source:'website',event_source_url:origin+'/',user_data:user,custom_data:custom};
+      action_source:'website',event_source_url:origin+(name==='Lead'?'/events':'/'),user_data:user,custom_data:custom};
     const body={data:[event]};
     if(code)body.test_event_code=code;
     const response=await fetch('https://graph.facebook.com/v25.0/'+process.env.META_PIXEL_ID+'/events',{
@@ -89,6 +90,21 @@ function confirmed(req,config,order){
   }catch{console.warn('Meta purchase skipped');}
 }
 
+// Only the committed event-request handler can issue a Lead. The flag indicates
+// a client that can reuse the receipt ID, never permission on its own.
+function acceptedLead(req,config){
+  try{
+    if(req.body?.metaLeadReceipt!==true||!preferences(req).marketing)return;
+    const code=testCode(req.session);
+    if(!(code?configured(config):enabled(config)))return;
+    const user=userData(req);
+    if(!user)return;
+    const id=randomUUID();
+    void send(config,user,'Lead',id,{},code);
+    return id;
+  }catch{console.warn('Meta lead skipped');}
+}
+
 function storefront(req,getConfig){
   const code=testCode(req.session);
   if((!code&&process.env.META_CAPI_ENABLED!=='true')||!preferences(req).marketing)return;
@@ -112,4 +128,4 @@ function storefront(req,getConfig){
   return send(config,user,name,id,custom,code);
 }
 
-module.exports={enabled,confirmed,storefront,startTest};
+module.exports={enabled,confirmed,acceptedLead,storefront,startTest};

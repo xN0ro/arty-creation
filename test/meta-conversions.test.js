@@ -127,3 +127,30 @@ test('only consenting requests forward a well-formed recent Meta click cookie',a
   assert.equal(calls.length,3);
   assert.deepEqual(calls.map(c=>c.body.data[0].user_data.fbc),[value,undefined,undefined]);
 });
+
+test('a saved inquiry issues one anonymous Lead receipt and ignores client event IDs',()=>{
+  const req=request();
+  req.body={metaLeadReceipt:true,metaEventId:randomUUID(),email:'secret@example.org',reference:'EVT-ABC123',notes:'private'};
+  const id=capi.acceptedLead(req,config);
+  assert.match(id,/^[0-9a-f-]{36}$/);
+  assert.notEqual(id,req.body.metaEventId);
+  assert.equal(calls.length,1);
+  const [lead]=calls[0].body.data;
+  assert.equal(lead.event_name,'Lead');
+  assert.equal(lead.event_id,id);
+  assert.equal(lead.event_source_url,'https://creationarty.com/events');
+  assert.deepEqual(lead.custom_data,{});
+  assert.doesNotMatch(calls[0].options.body,/secret|EVT-ABC123|private|email|phone/);
+});
+test('Lead requires both signed advertising consent and a receipt-aware client',()=>{
+  const denied=request(false);
+  denied.body.metaLeadReceipt=true;
+  assert.equal(capi.acceptedLead(denied,config),undefined);
+  assert.equal(capi.acceptedLead(request(),config),undefined);
+  const req=request();
+  req.body.metaLeadReceipt=true;
+  assert.equal(capi.acceptedLead(req,{}),undefined);
+  process.env.META_CAPI_ENABLED='false';
+  assert.equal(capi.acceptedLead(req,config),undefined);
+  assert.equal(calls.length,0);
+});
