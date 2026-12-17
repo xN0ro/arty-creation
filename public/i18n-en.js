@@ -1,6 +1,7 @@
 /* English catalog. French source messages are stable keys. */
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.ARTY_EN=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){return {
   "Cinq expériences créatives pour vos événements corporatifs, fêtes, anniversaires et rencontres entre amis ou en famille. Choisissez votre activité et recevez un devis personnalisé.": "Five creative experiences for corporate events, parties, birthdays and gatherings with friends or family. Choose your activity and receive a personalized quote.",
+  "Activité d’entreprise": "Corporate activity",
   "Activité choisie": "Selected activity",
   "Choisissez une œuvre à peindre chez vous. Consultez le contenu et les formats de chaque kit.": "Pick a painting to make at home. See what’s in each kit and choose your canvas size.",
   "Si vous avez choisi une toile sans dessin prétracé, utilisez le papier carbone pour reproduire les contours du modèle. Sur une toile prétracée, vous pouvez commencer à peindre tout de suite.": "If you chose an untraced canvas, use the carbon paper to transfer the outline of the design. With a pre-traced canvas, you can start painting right away.",
