@@ -41,7 +41,15 @@ document.addEventListener('DOMContentLoaded',async()=>{
   localizeCart();initNavbar();updateAuthUI();updateCartUI();renderSiteAnnouncement();initGoogleSignIn();initAuthValidation();
   window.addEventListener('hashchange',handleRoute);
   window.addEventListener('popstate',()=>{if(!location.hash && artyRoute().startsWith('#/paintings'))renderPaintingsPage()});
-  await handleRoute();
+  const eventReference=window.ARTYMarketing?.eventReference;
+  if(eventReference&&!location.hash&&!location.search){
+    eventQuoteConfirmation={reference:eventReference};
+    document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+    show('page-event-builder');
+    renderEventBuilderPage();
+    eventQuoteConfirmation=null;
+    window.scrollTo(0,0);
+  }else await handleRoute();
   try{if(!location.hash&&!location.search&&sessionStorage.getItem('arty_paid_confirmation')==='1'){sessionStorage.removeItem('arty_paid_confirmation');showToast(I18n.language()==='en'?'Payment confirmed. Your order confirmation will arrive by email.':'Paiement confirmé. Votre confirmation de commande sera envoyée par courriel.','success')}}catch{}
   if(isShop) {
     setup.then(()=>{
@@ -168,7 +176,10 @@ async function handleRoute(){
   else if(h==='#/custom-photo'||h==='#/custom-bag'){navigate('#/studio');return}
   else if(h.startsWith('#/studio')){prepareDesignStudioRoute(h);show('page-design-studio');document.getElementById('mainFooter').style.display='none';document.body.classList.add('design-studio-open');renderDesignStudioPage();window.scrollTo(0,0)}
   else if(h==='#/bundle-builder'){show('page-bundle-builder');renderBundleBuilderPage();window.scrollTo(0,0)}
-  else if(h==='#/event-builder'){show('page-event-builder');renderEventBuilderPage();window.scrollTo(0,0)}
+  else if(h==='#/event-builder'){
+    restoreEventSelection();
+    show('page-event-builder');renderEventBuilderPage();window.scrollTo(0,0);
+  }
   else if(h.startsWith('#/event-quote/')){show('page-event-quote');await renderEventQuotePaymentPage(decodeURIComponent(h.split('/')[2]?.split('?')[0]||''));window.scrollTo(0,0)}
   else if(isTutorial){show('page-tutorials');window.ArtyLearning.show(h);window.scrollTo(0,0)}
   else if(h==='#/checkout'){show('page-checkout');renderCheckoutPage();window.scrollTo(0,0)}
@@ -418,7 +429,22 @@ function handlePartySection(hash){
     if(section==='team'||section==='options')scrollToTeamEvents();
   },240);
 }
+// The privacy boundary reloads the page before displaying a quote form.
+// Carry only the public button selection across it, never the form fields.
+function restoreEventSelection(){
+  let selection;
+  try{
+    selection=JSON.parse(sessionStorage.getItem('arty_event_selection')||'null');
+    sessionStorage.removeItem('arty_event_selection');
+  }catch{return;}
+  if(!selection||!Number.isFinite(selection.at)||Math.abs(Date.now()-selection.at)>60000)return;
+  if(selection.corporate)prefillPrivateEventType('Activité d’entreprise');
+  else if(selection.id&&typeof selectEventOption==='function')selectEventOption(selection.id);
+}
 function prefillPrivateEventType(type,offering=null){
+  if(typeof location!=='undefined'&&location.hash!=='#/event-builder'&&(offering?.id||type==='Activité d’entreprise')){
+    try{sessionStorage.setItem('arty_event_selection',JSON.stringify({at:Date.now(),corporate:!offering,id:offering?.id}));}catch{}
+  }
   if(eventQuoteConfirmation)resetEventQuoteBuilder();
   eventBuilderState.step=1;
   eventBuilderState.eventName=I18n.t(String(type||''));
@@ -3729,7 +3755,7 @@ renderEventBuilderPage=function(){
   if(!eventBuilderState.email&&currentUser?.email)eventBuilderState.email=currentUser.email;
   if(!eventBuilderState.hostName&&currentUser?.name)eventBuilderState.hostName=currentUser.name;
   if(!eventBuilderState.phone&&currentUser?.phone)eventBuilderState.phone=currentUser.phone;
-  if(eventQuoteConfirmation){container.innerHTML=I18n.html`<div class="event-quote-success"><span>${eventExperienceIcon('check')}</span><div class="section-tag">Demande envoyée</div><h2>Votre projet est entre bonnes mains.</h2><p>La demande <strong>${safeText(eventQuoteConfirmation.reference)}</strong> a été transmise à l’équipe ARTY. Une confirmation a été envoyée à votre courriel.</p><div><strong>Prochaine étape</strong><span>Nous vérifierons les détails et communiquerons avec vous pour confirmer le devis. Aucun paiement ne sera demandé avant votre accord.</span></div><button class="btn btn-orange" type="button" onclick="resetEventQuoteBuilder()">Créer une autre demande</button><button class="btn btn-ghost" type="button" onclick="navigate('#/party')">Retour aux événements</button></div>`;return}
+  if(eventQuoteConfirmation){container.innerHTML=I18n.html`<div class="event-quote-success"><span>${eventExperienceIcon('check')}</span><div class="section-tag">Demande envoyée</div><h2>Votre projet est entre bonnes mains.</h2><p>La demande <strong>${safeText(eventQuoteConfirmation.reference)}</strong> a été transmise à l’équipe ARTY. Une confirmation a été envoyée à votre courriel.</p><div><strong>Prochaine étape</strong><span>Nous vérifierons les détails et communiquerons avec vous pour confirmer le devis. Aucun paiement ne sera demandé avant votre accord.</span></div><button class="btn btn-orange" type="button" onclick="location.hash==='#/event-builder'?resetEventQuoteBuilder():navigate('#/event-builder')">Créer une autre demande</button><button class="btn btn-ghost" type="button" onclick="navigate('#/party')">Retour aux événements</button></div>`;return}
   const stepHTML=eventBuilderState.step===1?eventDetailsStepHTML():eventBuilderState.step===2?eventSolutionStepHTML():eventProjectStepHTML();
   container.innerHTML=I18n.html`<div class="event-quote-hero"><div><div class="section-tag">Événement sur mesure</div><h1>Créons une expérience qui vous ressemble.</h1><p>Décrivez votre événement, choisissez votre façon de créer et recevez une proposition préparée par l’équipe ARTY.</p></div><div class="event-quote-hero-note"><strong>Demande de devis</strong><span>Aucun article ne sera ajouté au panier.</span></div></div><div class="event-builder-progress event-quote-progress"><button type="button" class="${eventBuilderState.step===1?'active':''}" onclick="goEventQuoteStep(1)"><span>1</span>Détails</button><button type="button" class="${eventBuilderState.step===2?'active':''}" onclick="goEventQuoteStep(2)"><span>2</span>Solution</button><button type="button" class="${eventBuilderState.step===3?'active':''}" onclick="goEventQuoteStep(3)"><span>3</span>Projet</button></div><div class="event-quote-builder-layout"><section class="builder-main-card event-quote-main">${stepHTML}${window.ArtyLegalLinks?.links(['private-events','privacy'])||''}<div class="builder-nav-actions"><button type="button" class="btn btn-ghost" onclick="goEventQuoteStep(eventBuilderState.step-1)" ${eventBuilderState.step===1?'disabled':''}>Retour</button><button type="button" id="eventFinalActionBtn" class="btn ${eventBuilderState.step===3?'btn-orange':'btn-teal'}" onclick="eventNextAction()">${eventBuilderState.step===3?I18n.t('Demander mon devis'):I18n.t('Continuer')}</button></div></section><aside class="builder-summary-card event-quote-summary" id="eventQuoteBuilderSummary">${eventQuoteSummaryHTML()}</aside></div>`;
   initScrollEffects();
@@ -3746,7 +3772,8 @@ function initEventCustomCanvas(){
 async function submitEventQuoteRequest(){
   const items=eventQuoteSelectedItems(),sizeInfo=eventCustomSizeInfo(),payload={name:eventBuilderState.hostName,email:eventBuilderState.email,phone:eventBuilderState.phone,eventName:eventBuilderState.eventName,offeringId:eventBuilderState.offeringId||'',preferredDate:eventBuilderState.date,eventTime:eventBuilderState.eventTime,guests:eventBuilderState.guests,address:eventBuilderState.address,servicePath:eventBuilderState.servicePath,contactPreference:eventBuilderState.contactPreference,notes:eventBuilderState.notes,inventoryItems:items.map(item=>({kitId:item.kit.id,quantity:item.qty})),customKit:eventBuilderState.servicePath==='custom'?{size:eventStudioDesign?.size||eventBuilderState.customKit?.size,sizeLabel:sizeInfo.label,quantity:Number(eventBuilderState.customKit?.quantity)||eventBuilderState.guests,notes:eventBuilderState.customKit?.notes||'',productType:eventStudioDesign?.productType||'',productLabel:eventStudioDesign?.productLabel||'',orientation:eventStudioDesign?.orientation||'',imageCount:eventStudioDesign?.imageCount||0,textCount:eventStudioDesign?.textCount||0,elementCount:eventStudioDesign?.elementCount||0,paintedPreview:eventStudioDesign?.paintedPreview||'',sourceImage:eventCustomSourceData,traceImage:eventCustomTraceData}:null,expertBrief:eventBuilderState.expertBrief};
   const button=document.getElementById('eventFinalActionBtn');if(button){button.disabled=true;button.textContent=I18n.t('Envoi en cours...')}
-  try{const response=await artyFetch('/api/event-requests',{method:'POST',headers:{'Content-Type':'application/json',...(currentUser?authH():{})},body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)return showToast(data.error||I18n.t('Impossible d’envoyer la demande'),'error');eventQuoteConfirmation={reference:data.reference,emailStatus:data.emailStatus};renderEventBuilderPage();window.scrollTo({top:0,behavior:'smooth'})}catch(error){console.error(error);showToast(I18n.t('Erreur lors de l’envoi de la demande'),'error')}finally{if(button){button.disabled=false;button.textContent=I18n.t('Demander mon devis')}}
+  try{const response=await artyFetch('/api/event-requests',{method:'POST',headers:{'Content-Type':'application/json',...(currentUser?authH():{})},body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)return showToast(data.error||I18n.t('Impossible d’envoyer la demande'),'error');if(window.ARTYMarketing?.openEventReceipt?.(data))return;
+    eventQuoteConfirmation={reference:data.reference,emailStatus:data.emailStatus};renderEventBuilderPage();window.scrollTo({top:0,behavior:'smooth'})}catch(error){console.error(error);showToast(I18n.t('Erreur lors de l’envoi de la demande'),'error')}finally{if(button){button.disabled=false;button.textContent=I18n.t('Demander mon devis')}}
 }
 function submitBuiltEventRequest(){if(validateEventQuoteStep(3))submitEventQuoteRequest()}
 function resetEventQuoteBuilder(){eventBuilderState={step:1,eventName:'',guests:10,date:'',eventTime:'',address:{line1:'',city:'',province:'QC',postal:'',country:'Canada'},hostName:currentUser?.name||'',email:currentUser?.email||'',phone:currentUser?.phone||'',notes:'',contactPreference:'email',servicePath:'inventory',selected:{},customKit:{size:'moyen',quantity:10,notes:''},expertBrief:''};eventCustomSourceData='';eventCustomTraceData='';eventStudioDesign=null;eventStudioDraftState=null;eventQuoteConfirmation=null;renderEventBuilderPage();window.scrollTo({top:0,behavior:'smooth'})}

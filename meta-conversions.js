@@ -43,6 +43,8 @@ function userData(req){
   const data={client_user_agent:ua.slice(0,512),client_ip_address:req.ip};
   const fbp=/(?:^|;\s*)_fbp=(fb\.\d\.\d{10,13}\.\d{1,30})(?:;|$)/.exec(req.headers.cookie||'');
   if(fbp)data.fbp=fbp[1];
+  const fbc=/(?:^|;\s*)_fbc=(fb\.\d\.(\d{13})\.[A-Za-z0-9_-]{8,300})(?:;|$)/.exec(req.headers.cookie||'');
+  if(fbc&&Number(fbc[2])<=Date.now()+300000&&Number(fbc[2])>=Date.now()-90*86400000)data.fbc=fbc[1];
   return data;
 }
 
