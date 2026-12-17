@@ -116,3 +116,14 @@ test('test mode only forwards consenting owner activity for 15 minutes',async t=
   await capi.storefront({...request(),session},()=>config);
   assert.equal(calls.length,5);
 });
+
+test('only consenting requests forward a well-formed recent Meta click cookie',async()=>{
+  const value='fb.1.'+Date.now()+'.TestClick_012345';
+  for(const [marketing,cookie] of [[false,value],[true,value],[true,'fb.1.1000000000000.TestClick_012345'],[true,value+'@example.org']]){
+    const req=request(marketing);
+    req.headers.cookie+='; _fbc='+cookie;
+    await capi.storefront(req,()=>config);
+  }
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls.map(c=>c.body.data[0].user_data.fbc),[value,undefined,undefined]);
+});
