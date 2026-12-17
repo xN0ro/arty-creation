@@ -34,7 +34,7 @@ await page.locator(lang==='en'?'.event-options-grid .event-option-card:last-chil
 await page.locator('#page-event-builder.active input').first().waitFor();
 await page.waitForFunction(()=>document.querySelector('#artyMarketingStyles')&&!window.fbq.__artyInitialized);
 assert.equal(await page.locator('script[data-arty-ga4]').count(),0);
-if(lang==='en')assert.ok(await page.locator('#page-event-builder.active input').first().inputValue(),'corporate selection lost');
+if(lang==='en')assert.equal(await page.locator('#page-event-builder.active input').first().inputValue(),'Corporate activity');
 async function submit(){await page.evaluate(()=>{Object.assign(eventBuilderState,{servicePath:'expert',hostName:'Sensitive Person',email:'secret@example.test',eventName:'SecretEvent',expertBrief:'Secret creative concept',guests:10,address:{line1:'secret address'},customKit:{size:'moyen',quantity:10}});return submitEventQuoteRequest()})}
 await submit();assert.equal(sends.filter(x=>['Lead','generate_lead'].includes(x[2])).length,0);
 accepted=true;await submit().catch(e=>{if(!e.message.includes('context was destroyed'))throw e});
