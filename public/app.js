@@ -442,7 +442,7 @@ function restoreEventSelection(){
   else if(selection.id&&typeof selectEventOption==='function')selectEventOption(selection.id);
 }
 function prefillPrivateEventType(type,offering=null){
-  if(location.hash!=='#/event-builder'&&(offering?.id||type==='Activité d’entreprise')){
+  if(typeof location!=='undefined'&&location.hash!=='#/event-builder'&&(offering?.id||type==='Activité d’entreprise')){
     try{sessionStorage.setItem('arty_event_selection',JSON.stringify({at:Date.now(),corporate:!offering,id:offering?.id}));}catch{}
   }
   if(eventQuoteConfirmation)resetEventQuoteBuilder();
