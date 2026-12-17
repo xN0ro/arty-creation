@@ -105,9 +105,25 @@ async function check(browser,width,height,lang){
     assert.equal(orders,0);
     await loc('#coPostal').fill('k1a 0b1');
     await page.waitForFunction(()=>/48[.,]56/.test(document.querySelector('.arty-mobile-order-summary summary strong')?.textContent));
+    await loc('#coNotes').fill('Ring once');
+    await loc('#coPolicyAccept').check();
+    await loc('button[onclick*="openCart"]:visible').first().tap();
+    await loc('.cart-qty-control button').last().tap();
+    await loc('.arty-mobile-order-summary summary strong').filter({hasText:/85[.,]82/}).waitFor();
+    await loc('.cart-qty-control button').first().tap();
+    await page.keyboard.press('Escape');
+    await loc('.arty-mobile-order-summary summary strong').filter({hasText:/48[.,]56/}).waitFor();
+    for(const [id,value] of Object.entries({coName:'Mobile Test',coEmail:'test@example.test',coAddress:'1 Test St',coCity:'Ottawa',coProvince:'ON',coPostal:'k1a 0b1',coNotes:'Ring once'})){
+      assert.equal(await loc('#'+id).inputValue(),value,id);
+    }
+    assert.equal(await loc('#coPolicyAccept').isChecked(),false);
     await loc('#placeOrderBtn').tap();
     await loc('#coPolicyError').waitFor();assert.equal(orders,0);
     await loc('#coPolicyAccept').check();
+    await page.evaluate(()=>{ window.testStripe=window.Stripe; delete window.Stripe; });
+    await loc('#placeOrderBtn').tap();
+    assert.equal(orders,0);
+    await page.evaluate(()=>{ window.Stripe=window.testStripe; });
     await loc('#placeOrderBtn').tap();
     await loc('#stripePayBtn').waitFor();
     await layout('pay');

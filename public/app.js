@@ -899,7 +899,22 @@ function renderCartItems(){
   document.getElementById('cartTotal').textContent=`${I18n.currency(getTotal().toFixed(2))}`;
 }
 function checkout(){goToCheckout()}
-function refreshCheckoutIfOpen(){if((window.location.hash||'')==='#/checkout')renderCheckoutPage()}
+function refreshCheckoutIfOpen(){
+  if(location.hash!=='#/checkout')return;
+  // A cart edit rebuilds the summary and the form. Restore only the current
+  // buyer's text fields before the province selector and quote are mounted.
+  // Never persist the draft or carry an agreement over to a changed order.
+  const draft=new Map();
+  for(const id of ['coName','coEmail','coPhone','coAddress','coCity','coProvince','coPostal','coCountry','coNotes']){
+    const field=document.getElementById(id);
+    if(field)draft.set(id,field.value);
+  }
+  renderCheckoutPage();
+  for(const [id,value] of draft){
+    const field=document.getElementById(id);
+    if(field)field.value=value;
+  }
+}
 function validateEmail(email){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email||'').trim())}
 function marketingOptInMarkup(id){
   if (!marketingSignup) return '';
@@ -1026,6 +1041,9 @@ async function placeOrder(){
   if(!checkbox?.checked)return showCheckoutAgreementError(english?'Accept the terms of sale to continue.':'Acceptez les conditions de vente pour continuer.');
   const btn=document.getElementById('placeOrderBtn');
   if(!btn||btn.disabled)return;
+  if(stripeConfigured && typeof window.Stripe!=='function'){
+    return showToast(I18n.t('Stripe ne s’est pas chargé. Rechargez la page.'),'error');
+  }
   const payload={items:cart,total:getTotal(),customer:{name,email,phone},address:{line1:address,city,province,postal,country,notes},checkoutMode:currentUser?'account':'guest',...selectedMarketingOptIn('coMarketingOptIn')};
   const marketingCheckbox=document.getElementById('coMarketingOptIn');
   if(marketingCheckbox)marketingCheckbox.disabled=true;
