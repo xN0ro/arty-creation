@@ -56,7 +56,10 @@ test('the public pages use the same item IDs, and the optional easel is outside 
   h.seed({kits:[legacy]});
   const en=await h.api('/kits/42',{headers:{'X-Arty-Language':'en'}});
   const fr=await h.api('/kits/42',{headers:{'X-Arty-Language':'fr'}});
-  assert.equal(en.data.includedItems.length,8);
+  assert.equal(en.data.includedItems.length,7);
+  assert.doesNotMatch(JSON.stringify(en.data.includedItems),/video|vidéo/i);
+  assert.doesNotMatch(JSON.stringify([fr.data.includes,en.data.translations.en.includes]),/video|vidéo/i);
+  assert.deepEqual(h.server.readDB().kits[0].includes,legacy.includes);
   assert.deepEqual(en.data.includedItems,fr.data.includedItems);
   for (const [language,kit] of [['en',en.data],['fr',fr.data]]) {
     const markup=view(kit,language);
