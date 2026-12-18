@@ -87,6 +87,9 @@ async function check(browser,width,height,lang){
     assert.equal(await summary.evaluate(el=>el.open),false);
     await page.waitForFunction(()=>scrollY===0);
     if(height<600)await promo.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    assert.equal(await promo.inputValue(),'');
+    assert.equal(await promo.evaluate(el=>el.placeholder),'');
+    assert.equal(await loc('label[for="checkoutPromoInput"]').innerText(),lang==='fr'?'Code promo':'Promo code');
     await layout('promo');
     await promo.tap();
     await promo.fill('TEST5');
