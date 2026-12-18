@@ -190,6 +190,8 @@ function enhanceOrderSummary(){
     details.innerHTML='<summary><span><b></b><small></small></span><strong></strong></summary>';
     layout.prepend(details);moveNode(card,details);
   }
+  // Discounts can mount after the summary. Move the original controls so desktop can restore them.
+  moveNode(card.querySelector('#checkoutPromoBox'),layout,details.nextSibling);
   var total=checkoutTotal();
   setText(details.querySelector('summary b'),copy('Votre commande','Your order'));
   setText(details.querySelector('summary small'),total.complete?copy('Voir les articles, taxes et livraison','View items, taxes and shipping'):copy('Sous-total · frais à calculer','Subtotal · fees to be calculated'));

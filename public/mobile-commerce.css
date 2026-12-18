@@ -381,6 +381,10 @@
   .arty-mobile-order-summary[open]>summary::after{content:'⌃'}
   #page-checkout .arty-mobile-order-summary .checkout-summary-card{border:0;border-top:1px solid var(--border-light);border-radius:0;padding:16px}
   #page-checkout .arty-mobile-order-summary .checkout-summary-card>h3{display:none}
+  #page-checkout .checkout-layout>.checkout-promo-box{margin:0;padding:14px 16px;border-radius:18px}
+  #page-checkout .checkout-promo-label strong,#page-checkout .checkout-promo-controls button{font-size:.88rem}
+  #page-checkout .checkout-promo-controls button{background:#14666f;border-radius:14px}
+  #page-checkout .checkout-promo-status:empty{margin:0}
   #page-checkout .checkout-account-box{margin-bottom:18px}
   #page-checkout .checkout-submit{min-height:54px;border-radius:15px}
   #page-checkout :is(label[for=coName],label[for=coCity],label[for=coPostal],label[for=coProvince]):has(~ [aria-required=true])::after{content:" *";color:#a54121}

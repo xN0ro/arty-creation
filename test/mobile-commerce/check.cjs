@@ -39,7 +39,7 @@ async function create(width=390,{script=true,language='fr'}={}){
   else value=[];
   return new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
  };
- const files=['i18n-en.js','i18n-core.js','i18n-client.js','product-storefront.js','mobile-gestures.js','mobile.js','app.js','event-options.js','commerce-client.js'];if(script)files.push('mobile-commerce.js');
+ const files=['i18n-en.js','i18n-core.js','i18n-client.js','product-storefront.js','mobile-gestures.js','mobile.js','app.js','event-options.js','commerce-client.js'];if(script)files.push('mobile-commerce.js');files.push('discount-enhancements.js');
  for(const f of files)vm.runInContext(fs.readFileSync(repo+'/public/'+f,'utf8'),ctx,{filename:f});
  await sleep(120);
  return {w,d,errors,dom,run:code=>vm.runInContext(code,ctx),getRaf:()=>raf,async resize(value){w.innerWidth=value;queries.forEach(q=>q.listeners.forEach(fn=>fn({matches:q.matches})));w.dispatchEvent(new w.Event('resize'));await sleep(90)},async route(hash){w.location.hash=hash;await sleep(100)}};
@@ -63,6 +63,10 @@ async function create(width=390,{script=true,language='fr'}={}){
  d.querySelector('#cartSidebar').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await sleep(80);assert.equal(d.querySelector('#cartSidebar').inert,true);ok('Cart closes with Escape and removes hidden controls from focus');
  await a.route('#/checkout');await sleep(250);const summary=d.querySelector('.arty-mobile-order-summary');assert(summary);assert.equal(summary.open,false);assert(summary.querySelector('.checkout-summary-card'));assert(d.querySelector('.checkout-layout').firstElementChild===summary);
  assert.equal(d.querySelector('.arty-mobile-checkout-dock strong').textContent,d.querySelector('#checkoutCommerceTotals .checkout-commerce-total strong').textContent);ok('Collapsed order summary and dock share server-calculated totals');
+ const promo=d.querySelector('#checkoutPromoBox');
+ assert(promo);assert.equal(summary.nextElementSibling,promo);
+ promo.querySelector('input').value='TEST5';
+ ok('Promo field sits below the closed order summary');
  const province=d.querySelector('#coProvince');province.value='ON';province.dispatchEvent(new w.Event('change',{bubbles:true}));await sleep(350);assert.equal(d.querySelector('.arty-mobile-checkout-dock strong').textContent,d.querySelector('#checkoutCommerceTotals .checkout-commerce-total strong').textContent);assert(d.querySelector('#checkoutCommerceTotals').textContent.includes('HST'));ok('Destination tax changes reach the summary and dock');
  d.querySelector('.arty-mobile-checkout-dock button').click();await sleep(60);assert.equal(d.querySelectorAll('.arty-mobile-field-error').length,5);assert.equal(d.activeElement.id,'coName');ok('Missing checkout details show inline errors and focus the first field without creating an order');
  const name=d.querySelector('#coName');name.value='Mobile Test';name.dispatchEvent(new w.Event('input',{bubbles:true}));assert(!name.hasAttribute('aria-invalid'));ok('Corrected fields clear their error state');
@@ -71,8 +75,12 @@ async function create(width=390,{script=true,language='fr'}={}){
  stripe.disabled=false;d.querySelector('#stripePaymentPanel').style.display='none';d.querySelector('#placeOrderBtn').disabled=true;d.querySelector('#placeOrderBtn').textContent='Préparation du paiement…';await sleep(80);assert.equal(pay.textContent,'Préparation du paiement…');assert(pay.disabled);ok('Preparing payment cannot be submitted twice');
  let before=a.getRaf();await sleep(220);assert(a.getRaf()-before<=1,`idle RAF ${a.getRaf()-before}`);ok('Mobile script settles when idle instead of looping each frame');
  await a.resize(1440);assert.equal(d.querySelectorAll('[data-mobile-commerce]').length,0);assert(d.querySelector('#kitSearchInput').closest('.catalog-toolbar'));assert(d.querySelector('.checkout-summary-card').parentElement.classList.contains('checkout-layout'));
+ assert.equal(d.querySelector('.checkout-summary-card #checkoutPromoBox'),promo);
  assert.deepEqual([...d.querySelector('#page-home').children].slice(0,4).map(e=>e.classList[0]),['hero','why-section','popular-section','categories-section']);ok('Resizing to desktop restores original sections, summary and controls');
  await a.resize(390);assert(d.querySelector('.arty-mobile-order-summary'));assert(d.querySelector('#kitSearchInput').closest('.catalog-toolbar'));ok('Returning to mobile rebuilds enhancements once');
+ assert.equal(d.querySelector('.arty-mobile-order-summary + #checkoutPromoBox'),promo);
+ assert.equal(d.querySelectorAll('#checkoutPromoInput').length,1);
+ assert.equal(promo.querySelector('input').value,'TEST5');ok('One promo field keeps its value across price updates and desktop resizing');
  await a.route('#/paintings');assert.equal(d.querySelectorAll('.arty-mobile-checkout-dock').length,0);ok('Docks clean up when leaving checkout');
  assert.equal(a.errors.length,0,a.errors.join('\n'));
  const desktop=await create(1440);assert.equal(desktop.d.querySelectorAll('[data-mobile-commerce]').length,0);const untouched=await create(1440,{script:false});

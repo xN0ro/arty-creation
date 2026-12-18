@@ -16,10 +16,12 @@ const commerce={shipping:{enabled:true,defaultPrice:9.99,freeShippingEnabled:tru
 const config={commerce,stripeConfigured:true,ticketPaymentsConfigured:true,stripeMode:'test',
   stripePublishableKey:'pk_test_fixture',paymentProvider:'stripe'};
 const order={id:'ARTY-TEST-12345678',total:48.56};
-function quote({items,address}){
+function quote({items,address,promoCode}){
   const lines=items.map(i=>({...i,lineTotal:i.qty*i.price}));
   const subtotal=lines.reduce((n,i)=>n+i.lineTotal,0);
-  return {items:lines,subtotal,discountTotal:0,...calculateCommerceTotals(commerce,lines,subtotal,0,address)};
+  const promoCodeApplied=promoCode==='TEST5',discountTotal=promoCodeApplied?5:0;
+  return {items:lines,subtotal,discountTotal,promoCode,promoCodeApplied,promoDiscountTotal:discountTotal,
+    ...calculateCommerceTotals(commerce,lines,subtotal,discountTotal,address)};
 }
 async function check(browser,width,height,lang){
   const page=await browser.newPage({viewport:{width,height},isMobile:true,hasTouch:true,locale:lang+'-CA',serviceWorkers:'block'});
@@ -80,6 +82,20 @@ async function check(browser,width,height,lang){
     assert.match(await loc('#cartTotal').innerText(),/32[.,]98/);
     await layout('cart');
     await loc('#cartFooter .btn-orange').tap();
+    const promo=loc('#checkoutPromoInput'),summary=loc('.arty-mobile-order-summary');
+    await loc('.checkout-layout > #checkoutPromoBox #checkoutPromoInput').waitFor();
+    assert.equal(await summary.evaluate(el=>el.open),false);
+    await page.waitForFunction(()=>scrollY===0);
+    if(height<600)await promo.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+    await layout('promo');
+    await promo.tap();
+    await promo.fill('TEST5');
+    await loc('.checkout-promo-controls button').tap();
+    await loc('#checkoutPromoStatus.success').waitFor();
+    await loc('.arty-mobile-order-summary summary strong').filter({hasText:/43[.,]66/}).waitFor();
+    assert.equal(await summary.evaluate(el=>el.open),false);
+    await loc('.checkout-promo-remove').tap();
+    assert.equal(await promo.inputValue(),'');
     const create=loc('.checkout-account-actions .btn-orange');
     await create.waitFor();
     const style=await create.evaluate(e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).color,e.offsetHeight]);
@@ -90,6 +106,8 @@ async function check(browser,width,height,lang){
     await loc('#authModal .modal-close').first().tap();
     await loc('.arty-mobile-order-summary summary').tap();
     await loc('.checkout-commerce-total strong').filter({hasText:/49[.,]41/}).waitFor();
+    assert.equal(await promo.count(),1);
+    assert.ok(await promo.isVisible());
     await layout('summary');
     await loc('.arty-mobile-order-summary summary').tap();
     await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
